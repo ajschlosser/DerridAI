@@ -109,11 +109,17 @@ services:
       OLLAMA_STATUS_TIMEOUT_SECONDS: ${OLLAMA_STATUS_TIMEOUT_SECONDS:-3}
       OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-1800}
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-10m}
+      # Generation engine (OpenAI-compatible). Point these at Basalt on the host
+      # (:8080/v1) — see .env.example — or any other OpenAI-compatible server.
+      # The Ollama settings above remain for embeddings (bge-m3) and optional Ollama chat.
       OPENAI_COMPAT_BASE_URL: ${OPENAI_COMPAT_BASE_URL:-http://host.docker.internal:3001/v1}
       OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-auto}
       OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
       OPENAI_CONNECT_TIMEOUT_SECONDS: ${OPENAI_CONNECT_TIMEOUT_SECONDS:-10}
       OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-1800}
+      # Neutral reasoning-effort default sent to OpenAI-compatible engines (a Basalt
+      # pack may otherwise think by default). Empty omits the field entirely.
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-none}
       LLM_MAX_TEXT_CHARS: ${LLM_MAX_TEXT_CHARS:-50000}
       LLM_METADATA_NUM_PREDICT: ${LLM_METADATA_NUM_PREDICT:-768}
       LLM_TEXT_NUM_PREDICT: ${LLM_TEXT_NUM_PREDICT:-4096}

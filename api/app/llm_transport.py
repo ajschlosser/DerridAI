@@ -219,6 +219,11 @@ def chat_complete(
             }
         elif json_mode:
             body["response_format"] = {"type": "json_object"}
+        # Neutral reasoning-effort default for OpenAI-compatible engines such as
+        # Basalt, whose packs may otherwise think by default. Profile extra_options
+        # still override it; an empty LLM_REASONING_EFFORT stops sending the field.
+        if settings.llm_reasoning_effort:
+            body["reasoning_effort"] = settings.llm_reasoning_effort
         # Provider-specific extras may tune generation, but they must not override
         # transport-owned request shape or force structured output onto prose tasks.
         body.update(

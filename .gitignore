@@ -73,3 +73,6 @@ web/sdk/dist/
 
 # Native CLI build artifacts; release/repo binaries are promoted intentionally.
 dist/
+
+# Local scratch and planning notes; machine-local, never committed.
+.local/

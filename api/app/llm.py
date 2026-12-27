@@ -916,6 +916,10 @@ def _propose_openai(
             body["top_p"] = tuning.top_p
         if tuning.stop:
             body["stop"] = tuning.stop
+        # Neutral reasoning-effort default for OpenAI-compatible engines such as
+        # Basalt. Profile extra_options (merged below) still override it.
+        if settings.llm_reasoning_effort:
+            body["reasoning_effort"] = settings.llm_reasoning_effort
         body.update(extra)
 
         content = ""
@@ -1098,6 +1102,10 @@ def warmup_model(
             "temperature": 0,
             "max_tokens": 1,
         }
+        # Keep the warmup probe cheap and deterministic on reasoning-model engines
+        # such as Basalt instead of letting it think before the one-token reply.
+        if settings.llm_reasoning_effort:
+            body["reasoning_effort"] = settings.llm_reasoning_effort
         timeout = httpx.Timeout(
             connect=settings.openai_connect_timeout_seconds,
             read=min(settings.openai_timeout_seconds, 60.0),

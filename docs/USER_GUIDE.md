@@ -300,6 +300,17 @@ Dashboard LLM readiness reports every configured profile rather than only the mo
 
 Model-kind filters remain a UI discovery aid; the backend still sends a standard OpenAI-compatible `model` identifier.
 
+### Generation engine and embeddings
+
+The generation (chat) engine and the embedding provider are independent concerns. An
+OpenAI-compatible profile can point at a local engine such as Basalt — for example an
+endpoint of `http://host.docker.internal:8080/v1` with the model's alias as the model ID —
+while embeddings stay on Ollama (`bge-m3`). DerridAI sends a neutral `reasoning_effort` to
+OpenAI-compatible engines, controlled by `LLM_REASONING_EFFORT` (default `none`). Some
+engines think by default; `none` keeps structured scholarly output deterministic and cheap.
+Set the variable empty to omit the field for an endpoint that rejects it, or use a tier the
+engine supports (for example `low`/`medium`/`high`).
+
 ## Startup model warmup
 
 After workspace restoration and API health checks, the configured default model receives a minimal warmup request. Ollama warmup respects `keep_alive`.

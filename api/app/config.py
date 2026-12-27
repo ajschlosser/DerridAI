@@ -181,6 +181,15 @@ class Settings:
         1800.0,
     )
 
+    # Neutral reasoning-effort default for OpenAI-compatible generation engines
+    # (Basalt and other local Blackwell servers). A Basalt model pack may default
+    # to "high" thinking, which is slow and verbose for DerridAI's structured
+    # scholarly output, so generation sends reasoning_effort="none" unless a
+    # profile's extra_options overrides it. This is a standard OpenAI field; set
+    # the env var to an empty string to stop sending it for an endpoint that
+    # rejects the field, or to a tier the engine supports (low/medium/high/...).
+    llm_reasoning_effort: str = os.getenv("LLM_REASONING_EFFORT", "none").strip()
+
     llm_max_text_chars: int = _int_env("LLM_MAX_TEXT_CHARS", 50000)
     llm_metadata_num_predict: int = _int_env(
         "LLM_METADATA_NUM_PREDICT",
