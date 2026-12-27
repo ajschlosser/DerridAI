@@ -80,7 +80,7 @@ for (const scheme of ["light", "dark"] as const) {
       await page.goto(`/iframe.html?id=research-scope-suggestions--${id}&viewMode=story`);
       await expect(page.locator(".research-scope")).toBeVisible();
       if (id !== "custom-schema-fields") {
-        await page.getByRole("button", { name: "Suggest scope with Ollama" }).focus();
+        await page.getByRole("button", { name: "Suggest scope with the model" }).focus();
         await page.keyboard.press("Enter");
         if (id === "model-unavailable") await expect(page.getByRole("alert")).toBeVisible();
         else await expect(page.getByRole("status")).toContainText("Model-assisted proposal");

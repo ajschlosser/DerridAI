@@ -36,11 +36,11 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
-from . import experiment, operation_events
+from . import experiment, operation_events, provider_engines
 from .autofill import decide as decide_autofill
 from .autofill import in_audit_sample
 from .concurrency import provider_capacity_key, provider_limit
-from .config import APP_VERSION, settings
+from .config import APP_VERSION
 from .corpus_citations import _citation_strings
 from .corpus_llm_helpers import (
     StructuredOutputError,
@@ -143,9 +143,7 @@ def _metadata_task_fingerprint(
         provider, model, base_url, _secret, generation = _llm_config(configuration)
         providers[role] = {
             "provider": provider, "model": model,
-            "base_url": (base_url or (
-                settings.openai_compat_base_url if provider == "openai" else settings.ollama_base_url
-            )).rstrip("/"),
+            "base_url": provider_engines.default_base_url(provider, base_url).rstrip("/"),
             "provider_profile_id": configuration.get("provider_profile_id"),
             "model_version": configuration.get("model_version"),
             "generation": generation.model_dump(mode="json") if generation is not None else None,

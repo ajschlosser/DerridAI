@@ -22,7 +22,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from ..config import settings
+from .. import provider_engines
 from ..content_filter import admin_content_policy_view, public_content_policy_mirror
 from ..content_policy_generation import generate_policy_for_installed_language
 from ..http_auth import request_user, require_admin
@@ -87,7 +87,7 @@ def i18n_install_language(body: LanguageInstallRequest, request: Request) -> dic
         raise HTTPException(status_code=409, detail=f"Locale {code} is already installed. Edit the existing dictionary or remove it before reinstalling.")
     base = system_store.get_language("en-US") or {"dictionary": {}}
     dictionary = dict(base.get("dictionary") or {})
-    model = body.model or (settings.openai_compat_model if body.provider == "openai" else settings.ollama_model)
+    model = provider_engines.default_model(body.provider, body.model)
     if not model:
         raise HTTPException(status_code=400, detail="Select a model to translate the language dictionary.")
     try:

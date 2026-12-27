@@ -25,9 +25,9 @@ from typing import Any
 
 import httpx
 
+from . import provider_engines
 from .bibliography import _mla_book_citation, _mla_citation
 from .chroma_store import ChromaStore
-from .config import settings
 from .models import (
     PdfLlmRequest,
     RAGGradeRequest,
@@ -45,11 +45,7 @@ from .work_metadata_sources import (
 
 
 def _model_for(provider: str, model: str | None) -> str:
-    return model or (
-        settings.openai_compat_model
-        if provider == "openai"
-        else settings.ollama_model
-    )
+    return provider_engines.default_model(provider, model)
 
 
 def run_pdf_llm(

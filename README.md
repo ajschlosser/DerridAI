@@ -237,6 +237,8 @@ docker compose exec ollama ollama pull bge-m3:latest
 
 Then set `OLLAMA_BASE_URL=http://ollama:11434` in `.env`.
 
+Generation (chat) and embeddings are independent. Ollama remains the default generation engine (`OLLAMA_MODEL`) and the default embedding provider (`OLLAMA_EMBED_MODEL`). To generate with any OpenAI-compatible server instead — for example a local [Basalt](https://github.com/jesdga95/basalt) endpoint — set `OPENAI_COMPAT_BASE_URL` and `OPENAI_COMPAT_MODEL` (the bundled `.env.example` documents a host-run Basalt target) and select an OpenAI-compatible provider profile, while embeddings stay on Ollama. `LLM_REASONING_EFFORT=none` (the default) suppresses default-on reasoning in engines that think by default, keeping structured scholarly output deterministic and cheap.
+
 ### 4. Start DerridAI
 
 ```bash

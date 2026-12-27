@@ -120,7 +120,7 @@ describe("optional model suggestions", () => {
     });
     await settle();
     expect(resolveModel).not.toHaveBeenCalled();
-    const button = wrapper.findAll("button").find((item) => item.text().includes("Ollama"))!;
+    const button = wrapper.findAll("button").find((item) => item.text().includes("Suggest scope"))!;
     await button.trigger("click");
     await settle();
     expect(resolveModel).toHaveBeenCalledTimes(1);
@@ -161,7 +161,7 @@ describe("optional model suggestions", () => {
     await settle();
     await wrapper
       .findAll("button")
-      .find((item) => item.text().includes("Ollama"))!
+      .find((item) => item.text().includes("Suggest scope"))!
       .trigger("click");
     await wrapper.setProps({ collection: "B" });
     complete({

@@ -144,11 +144,9 @@ def resolve_research_filter(body: ResearchFilterResolveRequest, request: Request
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if profile is None:
-            raise HTTPException(status_code=403, detail="Select an administrator-approved Ollama profile")
+            raise HTTPException(status_code=403, detail="Select an administrator-approved provider profile")
     if body.provider_profile_id and profile is None:
-        raise HTTPException(status_code=403, detail="That approved Ollama profile is unavailable")
-    if profile is not None and profile.get("type") != "ollama":
-        raise HTTPException(status_code=422, detail="Scope suggestions require an Ollama profile")
+        raise HTTPException(status_code=403, detail="That approved provider profile is unavailable")
     inventory = research_filter_inventory(ResearchFilterInventoryRequest(collection=body.collection, locales=body.locales))
     catalog = inventory.get("fields", [])
     if not catalog:
@@ -160,6 +158,6 @@ def resolve_research_filter(body: ResearchFilterResolveRequest, request: Request
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=422, detail="The local model did not return a valid scope proposal") from exc
     except httpx.HTTPError as exc:
-        raise HTTPException(status_code=503, detail="The configured Ollama model is unavailable; install it locally or use explicit filters") from exc
+        raise HTTPException(status_code=503, detail="The configured model is unavailable; check the provider profile or use explicit filters") from exc
     finally:
         _model_slot.release()
