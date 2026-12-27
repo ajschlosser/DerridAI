@@ -72,9 +72,11 @@ export function createProviderProfiles(deps: Deps) {
         },
         {
           id: "openai-default",
-          name: "FreeLLM / OpenAI-compatible",
+          name: "OpenAI-compatible server",
           type: "openai",
-          base_url: state.appConfig.openai_base_url || "http://host.docker.internal:3001/v1",
+          // Follow the server-configured OpenAI-compatible endpoint; never hard-code a
+          // dead default here (the backend owns the configured fallback).
+          base_url: state.appConfig.openai_base_url || "",
           model: state.appConfig.openai_model || "auto",
           model_mode: state.appConfig.openai_model_mode || "auto",
           model_kind: state.appConfig.openai_model_kind || "any",
@@ -218,9 +220,9 @@ export function createProviderProfiles(deps: Deps) {
       type === "openai"
         ? {
             id: `openai-${uid()}`,
-            name: "New OpenAI-compatible / FreeLLM",
+            name: "New OpenAI-compatible",
             type: "openai",
-            base_url: "http://host.docker.internal:3001/v1",
+            base_url: state.appConfig.openai_base_url || "",
             model: "auto",
             model_mode: "auto",
             model_kind: "any",
