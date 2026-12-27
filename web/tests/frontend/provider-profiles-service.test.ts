@@ -171,4 +171,44 @@ describe("provider profiles service", () => {
     M.fns.removeProviderProfileForUi("a");
     expect(M.fns.getDefaultProviderProfileId()).toBe("b");
   });
+  it("tests and warms a passed working copy while an id still resolves the saved profile", async () => {
+    const M = world(
+      {
+        provider_profiles: [
+          { id: "a", type: "openai", name: "A", base_url: "http://saved/v1", api_key: "" },
+        ],
+        default_provider_profile: "a",
+      },
+      false,
+    );
+    M.fns.ensureProviderProfiles();
+    const edited = {
+      id: "a",
+      type: "openai",
+      name: "A",
+      base_url: "http://edited/v1",
+      api_key: "sk-new",
+    };
+
+    await M.fns.testProviderProfileForUi(edited);
+    const entries = M.log as Array<Array<unknown>>;
+    const testCall = entries.find((entry) => entry[1] === "/api/llm/status");
+    expect(JSON.parse(String(testCall?.[2]))).toEqual({
+      provider: "openai",
+      base_url: "http://edited/v1",
+      api_key: "sk-new",
+    });
+
+    await M.fns.warmProviderProfileForUi(edited);
+    expect(entries.find((entry) => entry[0] === "warm")).toEqual(["warm", "a", edited]);
+
+    // The id path keeps the historical behavior: saved values, warm without an override.
+    await M.fns.testProviderProfileForUi("a");
+    await M.fns.warmProviderProfileForUi("a");
+    const statusCalls = entries.filter((entry) => entry[1] === "/api/llm/status");
+    expect(JSON.parse(String(statusCalls.at(-1)?.[2]))).toMatchObject({
+      base_url: "http://saved/v1",
+    });
+    expect(entries.filter((entry) => entry[0] === "warm").at(-1)).toEqual(["warm", "a", undefined]);
+  });
 });

@@ -23,6 +23,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import ProvidersView from "../../src/views/ProvidersView.vue";
 
 const saved = vi.fn();
+const tested = vi.fn();
+const warmed = vi.fn();
 const profile = () => ({
   id: "p1",
   name: "Local Ollama",
@@ -39,6 +41,8 @@ vi.mock("../../src/domain/sharedProviderProfiles", () => ({
   getDefaultProviderProfileId: () => "p1",
   getWarmOnStartForUi: () => false,
   saveProviderProfilesForUi: (...args: unknown[]) => saved(...args),
+  testProviderProfileForUi: (...args: unknown[]) => tested(...args),
+  warmProviderProfileForUi: (...args: unknown[]) => warmed(...args),
   syncResearcherProviderProfiles: async () => undefined,
 }));
 vi.mock("../../src/domain/appBootstrap", () => ({ notifyToast: vi.fn() }));
@@ -61,6 +65,8 @@ async function mountView(query: Record<string, string> = {}) {
 describe("ProvidersView", () => {
   beforeEach(() => {
     saved.mockClear();
+    tested.mockClear();
+    warmed.mockClear();
   });
 
   it("renders local provider state on the first frame without a loading gate", async () => {
@@ -109,5 +115,21 @@ describe("ProvidersView", () => {
     await wrapper.get(".providers-save .btn:not(.primary)").trigger("click");
     expect(wrapper.find(".providers-save").exists()).toBe(false);
     expect(wrapper.get(".provider-title b").text()).toBe("Local Ollama");
+  });
+
+  it("tests and warms the card's current field values, not the last saved profile", async () => {
+    const { wrapper } = await mountView();
+    await flushPromises();
+    await wrapper.get(".provider-summary").trigger("click");
+    const endpoint = wrapper
+      .findAll("input.control")
+      .find((input) => (input.element as HTMLInputElement).value === "http://ollama:11434")!;
+    await endpoint.setValue("http://edited:9999");
+    await wrapper.get(".provider-row .btn.small").trigger("click");
+    await vi.waitFor(() => expect(tested).toHaveBeenCalledOnce());
+    expect(tested.mock.calls[0][0]).toMatchObject({ id: "p1", base_url: "http://edited:9999" });
+    await wrapper.get(".provider-card-footer .btn.small:not(.danger)").trigger("click");
+    await vi.waitFor(() => expect(warmed).toHaveBeenCalledOnce());
+    expect(warmed.mock.calls[0][0]).toMatchObject({ id: "p1", base_url: "http://edited:9999" });
   });
 });
