@@ -72,6 +72,11 @@ Root-level components are shared pieces that predate or span those domains. When
 ## Component rules
 
 - Reusable visual primitives belong in `ui/`; domain-specific behavior does not.
+- Ordinary form controls are composed from the native-semantic primitives (`UiInput`, `UiSelect`,
+  `UiTextarea`, `UiCheckbox`) with `UiField` for labelling/description/invalid relationships.
+  Feature code must not style raw `input`/`select`/`textarea`/checkbox elements or redeclare
+  ordinary-control height, padding, border, typography, focus, or invalid-state behaviour locally;
+  the Metadata Schemas regression test rejects reintroduced raw controls.
 - Route orchestration belongs in `views/`; reusable feature composition belongs here or in `features/`.
 - Move non-trivial state transitions and formatting into `domain/` when they can be framework-light.
 - Use composables for Vue reactivity, async coordination, and reusable lifecycle behavior.

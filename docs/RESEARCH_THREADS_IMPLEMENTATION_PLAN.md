@@ -904,6 +904,16 @@ Update this section as phases land; it is the single place that records progress
 - **Phase J completed (2026-10-05), on `feat/research-threads-f-j`.** Updated architecture/user guidance covers contextual follow-ups, pipeline v2, per-turn audit and the thread-first Library. Legacy import is a scoped composable with batching, retry and account-change tests. Recovered turns restore grades and owner-bound traces. First turns retain the original prompt template. Concurrent Library URL writes retain thread filters; obsolete disabled-follow-up messaging is removed.
 - **Final F-J validation:** 181 focused backend tests and the full 1,924-test frontend suite passed; three extracted-importer tests also passed. App/site/SDK and test typechecks, production and Storybook builds, touched-file ESLint/Ruff, locale parity, exact catalog regeneration and eight Chromium Research/Library tests passed. Browser coverage includes keyboard, narrow layouts, both themes and axe using stable theme colors. Refreshed master remains `152c0ffa`. Full backend: 2,607 passed, 33 failed, 28 skipped. Three relevant prompt/default characterization failures were corrected and passed afterward. All other 30 failing tests reproduced on master in the same environment, including Windows long-path publication errors and timed-out workers. Full regression remains red; Docker and full release preflight were not run.
 - **Remaining release work:** Review CI/full regression and verify Docker before release readiness. Phases F through J implementation is complete; this checkpoint does not claim a green release preflight.
+  - Review note (2026-12-27 docs review): all of the above has since merged to master —
+    `codex/research-thread-shell` via PRs #549/#552, `feat/research-threads-remaining` via #553,
+    `feat/research-threads-f-j` via #556 — so the "remaining release work" line is history, not an
+    open task. The backend modules (`research_thread_store.py`, `research_threads.py`,
+    `research_context.py`, `routers/research_threads.py`), the Research v2 `thread_context` /
+    `query.research_contextualize` stages, and the text-free `context_consumed` trace flag were
+    re-verified against code. The post-merge Research workspace redesign (thread-first layout,
+    per-turn inspectors, responsive workspace) is a separate follow-up workstream tracked in
+    RESEARCH_WORKSPACE_UX_IMPLEMENTATION_PLAN.md; this plan's phases A–J and acceptance criteria
+    are complete.
 
 ## 22. Detailed implementation sequence
 

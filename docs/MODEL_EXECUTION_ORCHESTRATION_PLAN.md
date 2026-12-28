@@ -20,6 +20,15 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Status: proposed implementation plan  
 Base: master@206a6c9e32b431222d44962272b4242714aa21ee (2026-10-04)  
+Review note (2026-12-27): still proposed and entirely unimplemented — none of the core contracts
+(`ModelTarget`, `ModelExecutionPolicy`, `ExecutionRequest`, `ModelCandidate`, `ExecutionResult`)
+exists in the codebase. The "Current baseline" section was re-verified and remains accurate
+(provider profiles, `concurrency.py` capacity authority, `graph_execution.py`, structured-call
+paths, two-role enrichment UI). The paused server-only metadata candidate-routing work
+(docs/METADATA_ENRICHMENT_ROUTING_PROGRESS.md) is complementary, not conflicting: it resolves
+fields from deterministic candidate sources, while this plan governs multi-model fan-out,
+escalation, and adjudication. Basalt and other new providers fit the plan's "another provider
+profile" abstraction.  
 Primary scope: provider delegation, metadata enrichment, validation-driven escalation, fan-out,
 adjudication, observability, and Pipeline Studio integration.  
 Related architecture: [ARCHITECTURE.md](ARCHITECTURE.md),

@@ -18,7 +18,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Metadata enrichment routing progress
 
-Updated: 2026-10-04. Branch: `codex/metadata-routing-policy-adapter`.
+Updated: 2026-10-04. Review note 2026-12-27: the implementation branch
+`codex/metadata-routing-policy-adapter` (and its continuation `task/metadata-routing-continuation`)
+are fully merged into `master`; every checkpoint below that claims a merged commit is on master,
+and no `metadata_candidate_*` module has changed since 2026-10-04. The work remains paused at the
+handoff below: candidate routing is still server-only and unregistered, adaptive production routing
+is still disabled, and the remaining activation gates (shadow/reviewer benchmarking, calibration,
+retrieval consolidation, reviewer-visible reconciliation) are open.
 
 This is the authoritative resume point for the revised Pipeline Studio candidate-routing implementation plan. Historical metadata enrichment now executes through the generic graph engine. Adaptive routing is not enabled; no latency improvement is claimed.
 

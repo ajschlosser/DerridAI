@@ -18,7 +18,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Progressive loading UX plan
 
-Status: workspace-by-workspace implementation and source audit complete on 2026-10-06. Final quality-gate validation is tracked on the completion branch; earlier checkpoint/resume notes below are historical. Source audit began 2026-10-02 at `origin/master` `ab2b097a`.
+Status: workspace-by-workspace implementation and source audit complete on 2026-10-06, merged as
+PR #579 ("Complete progressive-loading workspace audit"). Earlier checkpoint/resume notes below are
+historical. Source audit began 2026-10-02 at `origin/master` `ab2b097a`. Review note (2026-12-27):
+the workspace inventory and the interaction contract below remain the standing reference for
+loading boundaries ("future work should treat new loading boundaries as ordinary feature
+requirements"); the concise pointer document `PROGRESS.md` is marked for deletion in the docs
+review because this document supersedes it.
 
 ## Outcome
 
@@ -267,7 +273,12 @@ Stopping rule for this resumed run: the user clarified **20% remaining (80% used
 
 ### Completion handoff — 2026-10-06
 
-See [PROGRESS.md](PROGRESS.md) for the concise completion state. The workspace inventory and source-preview boundary are complete; earlier resume, stopping-rule, and “remaining work” notes below are historical records of the incremental implementation and should not be treated as current tasks. Final branch validation determines merge readiness. Production latency benchmarking is not claimed by this UX-boundary audit.
+See [PROGRESS.md](PROGRESS.md) for the concise completion state (note: that pointer document is
+marked for deletion in the 2026-12-27 docs review; this section and the status line above are the
+authoritative completion record). The workspace inventory and source-preview boundary are complete;
+earlier resume, stopping-rule, and “remaining work” notes below are historical records of the
+incremental implementation and should not be treated as current tasks. The completion branch
+landed as PR #579. Production latency benchmarking is not claimed by this UX-boundary audit.
 
 The Search increment also closed a correctness defect the loading audit exposed: `runSearchWorkspace` swallowed a failed corpus-database search into a toast and an empty result list, so a retrieval outage was presented as zero matching records. The failure reason now travels on the Search workspace snapshot as `search_error`, and the view reports it with Retry and withholds the result count. A failed read is not an empty corpus.
 

@@ -25,6 +25,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 This is an implementation handoff, not a release note. PR #368 landed typed stage ports, input-binding validation, latency/complexity analysis and a from-scratch builder. It deliberately did **not** make rewired pipelines executable. This document covers what remains: a generic executor (step 1), constant inputs (step 2), calibrating the declared complexities (step 3) and smaller follow-ups (step 4). These were items 2–5 of the “what is next” list in the PR discussion (item 1 was browser review); they are numbered 1–4 here. Verify every claim against the code before relying on it.
 
+> Review note (2026-12-27): re-verified against master. The §0 open items are unchanged —
+> deployment calibration has not been run (it needs a real deployment), the shared executor was
+> never extracted (only `vector_store_search` and `evidence_recovery` set `honours_bindings`,
+> matching AGENTS.md), and `evidence_suggestion`/`research` remain deliberately inspect-only for
+> changed bindings. `scope_size` recording and the tuning-port constants described as done were
+> confirmed in the code. Steps 2–4's completed work and the §2 decisions remain the design record
+> for this workstream.
+
 ## 0. What remains (read this first)
 
 Done in #375: shared `rewired_inputs` warning and its Studio notice (§2.4), store-search parallel branches with declared `concurrency` (§2.0), constant inputs on tuning ports (§3), diagram edge type labels and ordering-only edges (§5), code-read complexity corrections (§4), and assessments of `evidence_suggestion` (§2.2) and `research` (§2.3) as inspect-only for changed bindings.
@@ -175,7 +183,7 @@ Added later: `fetch_k`, `rrf_k`, `lambda_mult` and MMR `limit` (retrieval arithm
 
 - Work in a worktree if the main checkout is mid-rebase. `web/node_modules` must match the lockfile (`npm ci`); a hard-linked copy from an older checkout lacked `@tanstack/vue-query`.
 - `pipelineCatalogContract.json` is generated; regenerate it, never `git checkout` it after Prettier. `enUsDefaults.json`: add only new keys; regenerating wholesale from Python drops unrelated keys. i18n `t(key, fallback)` prefers the fallback.
-- Tests: `pytest -q -n auto --dist=worksteal`; mypy from `api/` with `--config-file ../mypy.ini` has a baseline of 7 errors in 5 pipeline files; Playwright needs `npm run build` and `build-storybook` first and `CI=1 STORYBOOK_PORT=6117 APP_PORT=5217`; its webServer start exceeds short foreground timeouts, so run it in the background. `npm run build` produces `web/sdk/dist/`, which trips the repo-wide Prettier check; remove it before checking.
+- Tests: `pytest -q -n auto --dist=worksteal`; mypy from `api/` with `--config-file ../mypy.ini` (as of 2026-10-01 there was a baseline of 7 errors in 5 pipeline files; later checkpoints report full mypy passing, so treat that baseline as obsolete); Playwright needs `npm run build` and `build-storybook` first and `CI=1 STORYBOOK_PORT=6117 APP_PORT=5217`; its webServer start exceeds short foreground timeouts, so run it in the background. `npm run build` produces `web/sdk/dist/`, which trips the repo-wide Prettier check; remove it before checking.
 - `UiButton` applies attributes to its wrapper span, not the button; give buttons accessible names through slot content.
 - Scripted string replacements can silently miss; assert that each landed (a missed dialog insertion was caught only by a test).
 - Keep `docs/USER_GUIDE.md` describing current behaviour only; update its "Building a pipeline" subsection when step 1 or 2 changes what users can do, and relax the inspect-only paragraph accordingly.

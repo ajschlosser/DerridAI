@@ -18,10 +18,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Concurrency Architecture and Corpus Builder Throughput Plan
 
-Status: active implementation Branch: `task/corpus-builder-concurrency` Base:
-`master@9f01334749bdca98915ce7f162f8d4b41855db3d` (2026-10-02) Primary scope: Corpus Builder;
-secondary scope: shared provider/job scheduling, retrieval, embeddings, reranking, extraction,
-observability, and benchmarking.
+Status: the shared capacity substrate (Phase A) and the first Corpus Builder/segmentation slices
+(Phases B–C) are implemented and merged into `master`; this document is the ongoing concurrency
+architecture contract plus the remaining roadmap (Phases B–F items still open). Original
+implementation branch: `task/corpus-builder-concurrency` (base
+`master@9f01334749bdca98915ce7f162f8d4b41855db3d`, 2026-10-02), fully merged. Primary scope: Corpus
+Builder; secondary scope: shared provider/job scheduling, retrieval, embeddings, reranking,
+extraction, observability, and benchmarking. Last reviewed against master: 2026-12-27.
 
 ## Goal
 
@@ -56,7 +59,11 @@ come before concurrency.
 
 ## Current baseline
 
-The current implementation already contains several concurrency mechanisms, but they are fragmented.
+The baseline below is the pre-implementation state recorded when this plan was written (2026-10);
+the fragmentation it describes has since been largely addressed on `master`. See "Current state"
+immediately after it for what is true today.
+
+### Baseline at planning time (2026-10)
 
 - `PdfCorpusBuildManager` has a background `ThreadPoolExecutor` (default two build workers).
 - Corpus Builder metadata enrichment uses a per-build `ThreadPoolExecutor` bounded by
@@ -79,6 +86,30 @@ provider_limited | exclusive`.
 The principal architectural defect is therefore not “no concurrency.” It is **concurrency without
 one capacity authority**. Several subsystems can each believe that the same provider still has
 capacity.
+
+### Current state (reviewed 2026-12-27)
+
+Implemented and merged on `master` since the plan was written:
+
+- `api/app/concurrency.py` is the process-wide `ConcurrencyCoordinator` with cancellable permits,
+  configured limits, snapshots, wait timing, and leak-safe context management.
+- `LLMJobManager`, `LLMToolJobManager`, `RAGJobManager`, Corpus Builder structured provider calls,
+  segmentation execution, metadata-enrichment execution, and enrichment reruns all acquire
+  provider/Ollama capacity through the coordinator instead of manager-local counters.
+- Corpus concurrency follows the provider contract's 1–64 range (the old 1–16 clamp is gone).
+- Built-in discourse/quotation/indexing metadata families execute concurrently from one shared
+  per-operation family-work pool; unknown/custom families remain exclusive.
+- Segmentation boundary-classifier batches and the bounded second-reader pass run concurrently
+  under provider capacity, with mutations applied in deterministic source order.
+
+Still fragmented / open (the subject of the remaining phases below):
+
+- Metadata exemplar retrieval keeps its own module-level `ThreadPoolExecutor`.
+- Pipeline `provider_limited` concurrency is operational only for the store-search executor's
+  opt-in parallel branches (`PIPELINE_PARALLEL_BRANCHES`, default off); other purposes remain
+  exclusive.
+- Extraction/ingestion has no concurrency capability declarations.
+- Queue/service-time telemetry, priority/aging scheduling, and the benchmark harness are not built.
 
 ## Non-negotiable invariants
 
@@ -415,7 +446,7 @@ Required tests:
 
 ## Implementation phases and progress
 
-Legend: `[ ]` not started, `[~]` in progress, `[x]` implemented on this branch.
+Legend: `[ ]` not started, `[~]` in progress, `[x]` implemented.
 
 ### Phase A — shared capacity substrate
 
@@ -463,7 +494,9 @@ Legend: `[ ]` not started, `[~]` in progress, `[x]` implemented on this branch.
 ### Phase D — retrieval/model resources
 
 - [ ] Route metadata precedent/retrieval fan-out through bounded resource policy.
-- [ ] Make Pipeline Studio `provider_limited` concurrency operational, not only declarative.
+- [~] Make Pipeline Studio `provider_limited` concurrency operational, not only declarative. (The
+      store-search executor can now overlap independent concurrency-safe branches via the opt-in
+      `PIPELINE_PARALLEL_BRANCHES` flag; other purposes remain exclusive.)
 - [ ] Add/verify model-inference resource gate for CrossEncoder-like work.
 - [ ] Prefer batch-first embedding/reranking, with bounded concurrent batches where useful.
 - [ ] Audit nested executors and remove multiplicative fan-out.
@@ -508,6 +541,9 @@ This effort is complete when all of the following are true:
    provenance, authority, and review-quality regression checks.
 
 ## Progress log
+
+Historical record of the implementation branch (2026-10); kept for provenance. Current state is
+described by the "Current state" section above and the phase checklists.
 
 ### 2026-10-01 / initial branch setup
 
