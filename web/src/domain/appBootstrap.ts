@@ -102,7 +102,6 @@ import "./sharedAnnotations";
 import { jobsState, touchJobs } from "../state/jobsState";
 import { resetWorkspaceGroupsForSessionChange } from "../state/workspaceState";
 import "./corpusCache";
-import "./sharedUrlState";
 import "./jobsUiComposition";
 import "./sharedStores";
 import "./sharedSession";

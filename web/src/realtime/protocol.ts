@@ -257,8 +257,6 @@ export type ClientMessage =
   | { type: "resync"; last_event_id?: number }
   | { type: "ping" };
 
-export const TERMINAL_JOB_STATUSES = new Set(["completed", "failed", "cancelled"]);
-
 export function isResourceEvent(frame: ServerFrame): frame is RealtimeEvent {
   return typeof (frame as RealtimeEvent).event_id === "number";
 }

@@ -19,10 +19,10 @@
 // Background jobs on the client: loading the job list, following it live over the realtime socket (with fallback
 // polling), cancelling, removing and clearing jobs, applying finished upserts, submitting LLM jobs and the progress
 // toasts and desktop notifications they raise. The runtime's state object and helpers are passed in as dependencies.
-import { isActiveJobStatus, jobIdsToPruneFromDock } from "./operationsDock";
+import { isActiveJobStatus, isTerminalJobStatus, jobIdsToPruneFromDock } from "./operationsDock";
 import { FALLBACK_POLL_MS, realtime as defaultRealtime } from "../realtime";
 import type { RealtimeClient } from "../realtime/client";
-import { TERMINAL_JOB_STATUSES, type JobEvent } from "../realtime/protocol";
+import type { JobEvent } from "../realtime/protocol";
 import { toast } from "../composables/notifications";
 import { registerJobsActions } from "./jobsActions";
 import { registerJobsPause } from "./jobsPause";
@@ -87,9 +87,9 @@ export function createJobsWorkspace(deps: Deps) {
     trf,
     updateOperationStackCount,
   } = deps;
-  // Which finished jobs already raised a notification, and the timers that hide their completion toasts.
+  // Which finished jobs already raised a notification. Pruned with the job itself so a
+  // reused job id can notify again.
   const jobCompletionNotified: Record<string, boolean> = {};
-  const completedJobToastTimers: Record<string, ReturnType<typeof setTimeout>> = {};
   /**
    * The single reconciliation path for job state. REST snapshots (bootstrap, resync, fallback polling,
    * explicit refresh) and realtime job events both end here, so toasts, desktop notifications,
@@ -131,6 +131,10 @@ export function createJobsWorkspace(deps: Deps) {
         delete state.upsertJobApplied[id];
         jobBookkeepingChanged = true;
       }
+    // Completion bookkeeping is in-memory only, but it must still die with the job:
+    // a reused job id has to be able to notify again.
+    for (const id of Object.keys(jobCompletionNotified))
+      if (!knownJobIds.has(id)) delete jobCompletionNotified[id];
     if (jobBookkeepingChanged) persistJobPreferences();
     if (researchPreferencesChanged) persistResearchPreferences();
     for (const job of state.jobs) await syncUpsertJobReceipts(job);
@@ -168,10 +172,12 @@ export function createJobsWorkspace(deps: Deps) {
     if (delay === null) return;
     const poll = async () => {
       state.jobsPollTimer = null;
+      const generation = runtimeGeneration;
       if (!state.jobs.some((job: Any) => ["queued", "running", "cancelling"].includes(job.status)))
         return;
       if (pollDelay() === null) return;
       await refreshJobs({ rerender: state.view === "home" });
+      if (generation !== runtimeGeneration) return; // paused while the snapshot was in flight
       const active = state.jobs.some((job: Any) =>
         ["queued", "running", "cancelling"].includes(job.status),
       );
@@ -189,12 +195,18 @@ export function createJobsWorkspace(deps: Deps) {
   // ---- realtime ---------------------------------------------------------------------------------
   let realtimeBound = false;
   let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+  // Bumped by pauseRuntime (logout, session expiry, account switch). Continuations that
+  // were already in flight when the runtime paused compare against it and must not
+  // re-arm polling or restart anything on the paused runtime.
+  let runtimeGeneration = 0;
   /** Coalesce bursts (terminal events, reconnects) into one authoritative REST snapshot. */
   function scheduleJobsResync(delay = 250) {
     if (resyncTimer) return;
     resyncTimer = setTimeout(async () => {
       resyncTimer = null;
+      const generation = runtimeGeneration;
       await refreshJobs({ rerender: state.view === "home" });
+      if (generation !== runtimeGeneration) return;
       startJobPolling();
     }, delay);
   }
@@ -211,7 +223,7 @@ export function createJobsWorkspace(deps: Deps) {
     );
     await reconcileJobs(next, { rerender: state.view === "home" });
     // Terminal events carry only a summary; results, errors and pending proposals come from REST.
-    if (summary.status && TERMINAL_JOB_STATUSES.has(summary.status)) scheduleJobsResync();
+    if (summary.status && isTerminalJobStatus(summary.status)) scheduleJobsResync();
   }
   /** Connect the realtime socket (after authentication) and follow the job feed. */
   function startRealtime() {
@@ -230,6 +242,7 @@ export function createJobsWorkspace(deps: Deps) {
     realtime.start();
   }
   function pauseRuntime() {
+    runtimeGeneration += 1;
     stopJobPolling();
     if (resyncTimer) {
       clearTimeout(resyncTimer);
@@ -256,8 +269,6 @@ export function createJobsWorkspace(deps: Deps) {
     delete state.jobApplied?.[jobId];
     delete state.upsertJobApplied?.[jobId];
     delete jobCompletionNotified[jobId];
-    clearTimeout(completedJobToastTimers[jobId]);
-    delete completedJobToastTimers[jobId];
     if (removeHistory && Array.isArray(state.ragConfig.run_history)) {
       state.ragConfig.run_history = state.ragConfig.run_history.filter(
         (item: Any) => item.job_id !== jobId,
@@ -488,7 +499,7 @@ export function createJobsWorkspace(deps: Deps) {
       const transitioned =
         previous.get(job.id) &&
         previous.get(job.id) !== job.status &&
-        ["completed", "cancelled", "failed"].includes(job.status);
+        isTerminalJobStatus(job.status);
       const panel = document.querySelector(`[data-job-operation="${CSS.escape(job.id)}"]`);
       if (panel || transitioned) ensureJobProgressCard(job);
       if (transitioned && !jobCompletionNotified[job.id]) {
@@ -527,7 +538,9 @@ export function createJobsWorkspace(deps: Deps) {
                   ? "danger"
                   : job.status === "completed"
                     ? "success"
-                    : "info",
+                    : job.status === "blocked"
+                      ? "warning"
+                      : "info",
             },
           );
         }
@@ -536,13 +549,17 @@ export function createJobsWorkspace(deps: Deps) {
             ? "operations.live_failed"
             : job.status === "cancelled"
               ? "operations.live_cancelled"
-              : "operations.live_completed";
+              : job.status === "blocked"
+                ? "operations.live_blocked"
+                : "operations.live_completed";
         const liveFallback =
           job.status === "failed"
             ? "{label} failed"
             : job.status === "cancelled"
               ? "{label} cancelled"
-              : "{label} completed";
+              : job.status === "blocked"
+                ? "{label} needs attention"
+                : "{label} completed";
         announceOperationDock(trf(liveKey, liveFallback, { label: jobLabel(job) }));
         maybeDesktopNotify(job);
       }

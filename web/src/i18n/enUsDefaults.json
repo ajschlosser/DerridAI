@@ -1747,6 +1747,7 @@
   "operations.drag_help": "Drag to move. Double-click or press Enter to switch between floating and top-bar modes. When floating, use Arrow keys to move; hold Shift for larger steps.",
   "operations.expand": "Show operations",
   "operations.failed_help": "Failed · {detail}",
+  "operations.live_blocked": "{label} needs attention",
   "operations.live_cancelled": "{label} cancelled",
   "operations.live_completed": "{label} completed",
   "operations.live_failed": "{label} failed",
