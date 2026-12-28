@@ -44,6 +44,11 @@ export function registerPdfLlmTaskHooks(next: { openLlmTaskLauncher: Fn; openPdf
 }
 const linkPdfPage = sharedPdfLinking.linkPdfPage;
 
+/** House error-detail pattern: a non-Error throw (or an empty message) must
+ * not render as "undefined" in a user-facing toast. */
+const errorDetail = (error: unknown): string =>
+  error instanceof Error && error.message ? error.message : String(error);
+
 async function currentPdfPageText() {
   const result = await extractPdfPageSmart(state.pdf.page);
   state.pdf.text = result.text;
@@ -161,7 +166,7 @@ export async function cleanPdfPageWithLlm() {
       },
     });
   } catch (error: Any) {
-    toast(trf("runtime.toast.llm_cleanup_prepare_failed", { detail: error.message }), {
+    toast(trf("runtime.toast.llm_cleanup_prepare_failed", { detail: errorDetail(error) }), {
       tone: "danger",
     });
   }
@@ -187,7 +192,9 @@ export async function draftPdfPageWithLlm() {
         llmTaskHooks.openPdfDraftRecord(result.record || {}),
     });
   } catch (error: Any) {
-    toast(trf("runtime.toast.draft_prepare_failed", { detail: error.message }), { tone: "danger" });
+    toast(trf("runtime.toast.draft_prepare_failed", { detail: errorDetail(error) }), {
+      tone: "danger",
+    });
   }
 }
 export async function linkPdfPageWithLlm() {
@@ -214,7 +221,7 @@ export async function linkPdfPageWithLlm() {
       onForegroundResult: async (result: Any) => applyPdfLinkMatch(result.match || {}),
     });
   } catch (error: Any) {
-    toast(trf("runtime.toast.record_matching_prepare_failed", { detail: error.message }), {
+    toast(trf("runtime.toast.record_matching_prepare_failed", { detail: errorDetail(error) }), {
       tone: "danger",
     });
   }
