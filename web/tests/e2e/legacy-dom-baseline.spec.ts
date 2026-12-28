@@ -222,6 +222,9 @@ async function rawMarkup(
       .replace(/\bresearch-filter-help-v-\d+\b/g, "research-filter-help-<id>")
       .replace(/\bresearch-filter-status-v-\d+\b/g, "research-filter-status-<id>")
       .replace(/\b\d{1,2}\/\d{1,2}\/\d{4},? \d{1,2}:\d{2}(:\d{2})?( [AP]M)?/g, "<date>")
+      // The thread workspace's sticky offset is measured from live layout by a ResizeObserver,
+      // so its pixel value belongs to the rendering machine, not to markup a person can see.
+      .replace(/--research-workspace-block-size: \d+px/g, "--research-workspace-block-size: <size>")
   );
 }
 
