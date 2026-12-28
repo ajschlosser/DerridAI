@@ -559,7 +559,6 @@ class PdfLlmRequest(BaseModel):
     generation: OllamaTouchupOptions | None = None
 
 
-
 class PdfPageLabelsPatch(BaseModel):
     labels: dict[int, str | None] = Field(default_factory=dict)
 
@@ -699,7 +698,6 @@ class PdfCorpusStageLimits(BaseModel):
     segmentation_window_tokens: int = Field(default=5000, ge=1024, le=24000)
 
 
-
 class PdfCorpusStageTimeouts(BaseModel):
     """Per-build wall-clock/read deadlines for corpus LLM stages, in seconds."""
     manifest: int = Field(default=300, ge=30, le=1800)
@@ -754,7 +752,6 @@ class PdfCorpusExperiment(BaseModel):
     recheck_rate: float = Field(default=0.0, ge=0.0, le=0.5)
     iaa_rate: float = Field(default=0.0, ge=0.0, le=1.0)
     model_version: str | None = Field(default=None, max_length=120)
-
 
 
 class PdfCorpusAutonomy(BaseModel):
