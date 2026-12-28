@@ -62,6 +62,10 @@ _CORPUS_SUMMARY_KEYS = (
     "rejected_count",
     "review_count",
     "review_queue_counts",
+    # The post-DI preparation-merge tail: its record counter is the only visible progress
+    # inside the flat progress window, so the bounded summary must carry it.
+    "preparation_merge_total",
+    "preparation_merge_completed",
     "metadata_total",
     "metadata_completed",
     "metadata_enriched_count",

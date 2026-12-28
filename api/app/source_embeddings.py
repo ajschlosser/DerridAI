@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any, cast
 
 from .config import settings
@@ -247,11 +247,16 @@ class SourceEmbeddingProjection:
         provider: str | None = None,
         model: str | None = None,
         prune: bool = True,
+        cancelled: Callable[[], bool] | None = None,
     ) -> dict[str, int]:
         """Synchronize one source snapshot, embedding only new or changed text.
 
         ``prune=False`` is for callers that provide a partial view (for example
         a record's reviewable blocks) rather than the complete source snapshot.
+
+        ``cancelled`` is an optional cooperative-cancellation probe: embedding a
+        whole book is bounded CPU work, and each provider batch is checked so a
+        cancel request unwinds between batches instead of after the full sync.
         """
 
         document_id = _normalise(source_document_id)
@@ -295,6 +300,7 @@ class SourceEmbeddingProjection:
                 resolved_provider,
                 resolved_model,
                 batch_size=batch_size,
+                cancelled=cancelled,
             )
             embedded = len({row["text_hash"] for row in fallback_pending})
             vector_by_hash = {
@@ -370,6 +376,7 @@ class SourceEmbeddingProjection:
             resolved_provider,
             resolved_model,
             batch_size=batch_size,
+            cancelled=cancelled,
         )
 
         # Write current source units before pruning stale ones. If an embedding
@@ -415,6 +422,7 @@ class SourceEmbeddingProjection:
         model: str | None,
         *,
         batch_size: int | None = None,
+        cancelled: Callable[[], bool] | None = None,
     ) -> tuple[list[list[float]], int]:
         if not rows:
             return [], 0
@@ -429,6 +437,8 @@ class SourceEmbeddingProjection:
         vectors: list[list[float]] = []
         batches = 0
         for start in range(0, len(unique), ceiling):
+            if cancelled is not None and cancelled():
+                raise InterruptedError("Corpus build cancelled")
             batch = unique[start : start + ceiling]
             batch_vectors = self.store.embeddings.embed(
                 [row["text"] for row in batch],

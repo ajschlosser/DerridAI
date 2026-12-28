@@ -25,6 +25,7 @@ import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
+from . import provider_engines
 from .chroma_store import ChromaStore
 from .claim_memory import ClaimMemoryIndex
 from .config import settings
@@ -1433,14 +1434,7 @@ def run_rag_pipeline(
             raise InterruptedError("RAG job cancelled.")
 
     provider = request.provider
-    model = (
-        request.model
-        or (
-            settings.openai_compat_model
-            if provider == "openai"
-            else settings.ollama_model
-        )
-    )
+    model = provider_engines.default_model(provider, request.model)
     effective_query_decomposition = (
         (request.query_decomposition or bool(thread_context)) and pipeline_plan.query_decomposition_available
     )

@@ -120,7 +120,7 @@ Alapértelmezett modellek:
 
 ```text
 gemma4:e2b
-bge-m3:latest
+qwen3-embedding:0.6b
 ```
 
 ### 2. Klónozás és konfigurálás
@@ -147,7 +147,7 @@ Ha az Ollama már fut a hoston:
 
 ```bash
 ollama pull gemma4:e2b
-ollama pull bge-m3:latest
+ollama pull qwen3-embedding:0.6b
 ```
 
 Alapértelmezett értékek:
@@ -155,7 +155,7 @@ Alapértelmezett értékek:
 ```env
 OLLAMA_BASE_URL=http://host.docker.internal:11434
 OLLAMA_MODEL=gemma4:e2b
-OLLAMA_EMBED_MODEL=bge-m3:latest
+OLLAMA_EMBED_MODEL=qwen3-embedding:0.6b
 EMBEDDING_PROVIDER=ollama
 ```
 
@@ -164,7 +164,7 @@ Vagy használja az opcionális Compose Ollama szolgáltatást:
 ```bash
 docker compose --profile ollama up -d ollama
 docker compose exec ollama ollama pull gemma4:e2b
-docker compose exec ollama ollama pull bge-m3:latest
+docker compose exec ollama ollama pull qwen3-embedding:0.6b
 ```
 
 Ezután: `OLLAMA_BASE_URL=http://ollama:11434`.

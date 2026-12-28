@@ -289,12 +289,19 @@ def test_model_endpoint_enforces_approved_profile_and_surfaces_failures(monkeypa
     with pytest.raises(HTTPException) as denied:
         routes.resolve_research_filter(request, None)
     assert denied.value.status_code == 403
+    # OpenAI-compatible profiles are accepted too: the endpoint no longer gates on
+    # the engine family, and the selected profile is what the adapter receives.
     monkeypatch.setattr(system_store, "researcher_profile", lambda key: {"type": "openai"})
-    with pytest.raises(HTTPException) as incompatible:
-        routes.resolve_research_filter(request.model_copy(update={"provider_profile_id": "approved"}), None)
-    assert incompatible.value.status_code == 422
-    monkeypatch.setattr(http_auth, "request_user", lambda request: SimpleNamespace(role="admin"))
     monkeypatch.setattr(routes, "research_filter_inventory", lambda body: {"fields": [{"key": "role", "type": "string", "values": ["witness"]}]})
+    seen: dict = {}
+    def propose(instructions, catalog, *, profile=None):
+        seen["profile"] = profile
+        return {"source": "model_assisted", "model": "Qwen4-35B-A3B", "expression": 'role = "witness"', "unresolved": []}
+    monkeypatch.setattr(research_filter_model, "resolve_with_local_model", propose)
+    resolved = routes.resolve_research_filter(request.model_copy(update={"provider_profile_id": "approved"}), None)
+    assert resolved["expression"] == 'role = "witness"'
+    assert seen["profile"]["type"] == "openai"
+    monkeypatch.setattr(http_auth, "request_user", lambda request: SimpleNamespace(role="admin"))
     def invalid(*args, **kwargs):
         raise ValueError("Invalid output")
     monkeypatch.setattr(research_filter_model, "resolve_with_local_model", invalid)
@@ -304,3 +311,93 @@ def test_model_endpoint_enforces_approved_profile_and_surfaces_failures(monkeypa
     # A previous failed inference released the concurrency slot.
     assert routes._model_slot.acquire(blocking=False)
     routes._model_slot.release()
+
+
+def _install_scope_fake_client(monkeypatch, payloads):
+    """Record the scope-model adapter's HTTP traffic; payloads are returned in order."""
+    captured: list[dict] = []
+    queue = list(payloads)
+
+    class _FakeResponse:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            return None
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            self._init_headers = kwargs.get("headers")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def post(self, url, headers=None, json=None):  # noqa: A002 - httpx shape
+            # httpx carries Client-level headers; record what the request actually sent.
+            captured.append({"url": url, "headers": headers or self._init_headers, "body": json})
+            return _FakeResponse(queue.pop(0) if queue else payloads[-1])
+
+    from app import research_filter_model
+    monkeypatch.setattr(research_filter_model.httpx, "Client", _FakeClient)
+    return captured
+
+
+def test_scope_model_openai_compatible_profile_uses_chat_completions(monkeypatch):
+    import dataclasses
+
+    from app import config, research_filter_model
+    monkeypatch.setattr(
+        research_filter_model,
+        "settings",
+        dataclasses.replace(config.settings, llm_reasoning_effort="none", openai_compat_api_key=""),
+    )
+    proposal = '{"predicates": [{"field": "role", "operator": "$eq", "value": "witness"}], "unresolved": []}'
+    captured = _install_scope_fake_client(monkeypatch, [
+        {"choices": [{"message": {"content": proposal}}]},
+        {"choices": [{"message": {"content": f"```json\n{proposal}\n```"}}]},
+    ])
+    catalog = [{"key": "role", "type": "string", "values": ["witness"]}]
+    profile = {"type": "openai", "model": "Qwen4-35B-A3B", "base_url": "http://127.0.0.1:8080/v1", "api_key": "sk-test"}
+
+    result = research_filter_model.resolve_with_local_model("only witnesses", catalog, profile=profile)
+    assert result["source"] == "model_assisted"
+    assert result["model"] == "Qwen4-35B-A3B"
+    assert result["expression"] == 'role = "witness"'
+    call = next(item for item in captured if "url" in item)
+    assert call["url"] == "http://127.0.0.1:8080/v1/chat/completions"
+    assert call["headers"]["Authorization"] == "Bearer sk-test"
+    body = call["body"]
+    assert body["response_format"] == {"type": "json_object"}
+    assert body["reasoning_effort"] == "none"
+    assert body["max_tokens"] == 1024
+    assert body["temperature"] == 0
+    # json_object only guarantees a JSON object, so the proposal schema travels in the prompt.
+    assert "predicates" in body["messages"][0]["content"]
+
+    # A server that ignores response_format and fences its JSON still parses.
+    fenced = research_filter_model.resolve_with_local_model("only witnesses", catalog, profile=profile)
+    assert fenced["expression"] == 'role = "witness"'
+
+
+def test_scope_model_ollama_profile_keeps_native_chat_request(monkeypatch):
+    from app import research_filter_model
+    proposal = '{"predicates": [], "unresolved": ["mainly early works"]}'
+    captured = _install_scope_fake_client(monkeypatch, [{"message": {"content": proposal}}])
+    catalog = [{"key": "role", "type": "string", "values": ["witness"]}]
+    profile = {"type": "ollama", "model": "gemma4:e2b", "base_url": "http://127.0.0.1:11434"}
+
+    result = research_filter_model.resolve_with_local_model("mainly early works", catalog, profile=profile)
+    assert result["unresolved"] == ["mainly early works"]
+    call = next(item for item in captured if "url" in item)
+    assert call["url"] == "http://127.0.0.1:11434/api/chat"
+    body = call["body"]
+    assert body["options"] == {"temperature": 0, "num_predict": 1024}
+    assert body["format"]["title"] == "ModelScopeProposal"
+    assert "reasoning_effort" not in body
+

@@ -25,6 +25,7 @@ import {
 } from "../../../api/corpus";
 import { registerExternalJob } from "../../../domain/jobsActions";
 import { followResource } from "../../../realtime/follow";
+import { corpusCurrentOperation, corpusStageLabel } from "../domain/workflowPresentation";
 import type {
   CorpusBuildEvent,
   CorpusBuildSummary,
@@ -118,6 +119,12 @@ export function useCorpusBuildLifecycleController(options: CorpusBuildLifecycleC
       patch.metadata_tasks_queued = summary.metadata_tasks_queued;
     if (summary.metadata_active_tasks !== undefined)
       patch.metadata_active_tasks = summary.metadata_active_tasks.map((task) => ({ ...task }));
+    // The preparation-merge tail keeps the bar inside one percentage point for minutes;
+    // this counter is what shows the pass working between authoritative REST reads.
+    if (summary.preparation_merge_total !== undefined)
+      patch.preparation_merge_total = summary.preparation_merge_total;
+    if (summary.preparation_merge_completed !== undefined)
+      patch.preparation_merge_completed = summary.preparation_merge_completed;
     Object.assign(build, patch);
     syncBuildInRail(build);
   }
@@ -126,6 +133,7 @@ export function useCorpusBuildLifecycleController(options: CorpusBuildLifecycleC
     const asset = options.assets.value.find((item) => item.asset_id === build.asset_id);
     const total = Math.max(1, Number(asset?.block_count || 1));
     const progress = Math.max(0, Math.min(1, Number(build.progress || 0)));
+    const presentationText = { t: options.t, tf: options.tf };
     registerExternalJob({
       id: build.build_id,
       build_id: build.build_id,
@@ -143,7 +151,11 @@ export function useCorpusBuildLifecycleController(options: CorpusBuildLifecycleC
               : "completed",
       raw_status: build.status,
       stage: build.stage,
-      stage_detail: build.stage,
+      // Name the live pass (merge-tail counter, metadata queue, segmentation candidates)
+      // like the build card does; server job summaries refine this between registrations.
+      stage_detail:
+        corpusCurrentOperation(build, presentationText) ||
+        corpusStageLabel(String(build.stage || ""), presentationText),
       source_filename: build.source_filename,
       progress,
       total,

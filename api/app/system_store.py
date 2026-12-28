@@ -27,6 +27,7 @@ from .config import settings as app_settings
 from .locales.en_us import EN_US as DEFAULT_EN_US
 from .locales.fr_ca import FR_CA as DEFAULT_FR_CA
 from .persistence import SQLiteJobRepository, system_repository
+from .provider_engines import PROVIDER_TYPES, default_concurrency
 
 _LOCALE_RE = re.compile(
     r"^(?P<language>[A-Za-z]{2,3})(?:-(?P<script>[A-Za-z]{4}))?(?:-(?P<region>[A-Za-z]{2}|[0-9]{3}))?(?:-(?P<variants>[A-Za-z0-9][A-Za-z0-9-]{0,24}))?$"
@@ -541,14 +542,14 @@ class SystemStore:
             profile_id = str(profile.get("id") or "").strip()
             if not profile_id or profile_id in seen:
                 continue
-            if profile.get("type") not in {"ollama", "openai"}:
+            if profile.get("type") not in PROVIDER_TYPES:
                 continue
             profile["id"] = profile_id
             if not str(profile.get("api_key") or "").strip() and profile_id in existing:
                 prior_secret = existing[profile_id].get("api_key")
                 if prior_secret:
                     profile["api_key"] = prior_secret
-            profile["max_concurrent_requests"] = max(1, min(64, int(profile.get("max_concurrent_requests") or (1 if profile["type"] == "ollama" else 32))))
+            profile["max_concurrent_requests"] = max(1, min(64, int(profile.get("max_concurrent_requests") or default_concurrency(profile["type"]))))
             normalized.append(profile)
             seen.add(profile_id)
         endpoint_limits: dict[str, int] = {}

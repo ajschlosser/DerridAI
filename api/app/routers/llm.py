@@ -21,6 +21,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
+from .. import provider_engines
 from ..llm import TouchupFailure, llm_status, propose_touchup, warmup_model
 from ..llm_tools import run_pdf_llm, run_rag_grade
 from ..models import (
@@ -44,7 +45,7 @@ def llm_status_endpoint(
     api_key: str | None = Query(default=None),
 ) -> dict[str, Any]:
     provider = provider.strip().lower()
-    if provider not in {"ollama", "openai"}:
+    if not provider_engines.is_valid(provider):
         raise HTTPException(status_code=400, detail="provider must be ollama or openai")
     return llm_status(
         provider,

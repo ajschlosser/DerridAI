@@ -2883,11 +2883,34 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
 
     def _persist_preparation_records(
         self, build_id: str, base: list[dict[str, Any]], workers: list[dict[str, Any]],
+        report_progress: tuple[float, float] | None = None,
     ) -> list[dict[str, Any]]:
-        """Merge optional preparation without replacing the canonical Record set."""
+        """Merge optional preparation without replacing the canonical Record set.
+
+        The per-record merge is unbounded IO work like the NLP passes, so check
+        cooperative cancellation at every record boundary. A caller that owns a
+        slice of the construction progress window passes it as
+        ``report_progress=(start, end)``: the loop then reports throttled
+        sub-progress inside that slice instead of leaving the bar frozen at the
+        stage floor while hundreds of records merge. Each slice is a fraction of
+        one percentage point, so whole-percent displays cannot show the motion;
+        the loop also publishes a live ``preparation_merge_total``/
+        ``preparation_merge_completed`` counter pair, which is what proves the
+        pass is working. Reports never lower the build's current progress, so a
+        resume that preserved a later value is not walked backwards. Callers
+        outside a running construction pass nothing and never write progress or
+        counters.
+        """
         baseline = {str(row["record_id"]): row for row in base}
         allowed = self._allowed_fields(build_id)
-        for worker in workers:
+        total = len(workers)
+        report_every = max(1, total // 20) if report_progress else 0
+        progress_low, progress_high = report_progress or (0.0, 0.0)
+        if report_progress and total:
+            self._update(build_id, preparation_merge_total=total, preparation_merge_completed=0)
+        for index, worker in enumerate(workers, start=1):
+            if self._cancelled(build_id):
+                raise InterruptedError("Corpus build cancelled")
             record_id = str(worker["record_id"])
             if record_id not in baseline:
                 raise ValueError("Preparation cannot introduce a new Record identity.")
@@ -2912,6 +2935,12 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                             break
                         raise
                     break
+            if report_progress and (index == total or index % report_every == 0):
+                changes: dict[str, Any] = {"preparation_merge_completed": index}
+                target = round(progress_low + (progress_high - progress_low) * (index / total), 6)
+                if target > float(self.repo.get_build(build_id).get("progress") or 0.0):
+                    changes["progress"] = target
+                self._update(build_id, **changes)
         return self.repo.load_records(build_id)
 
     def _reusable_document_intelligence(
@@ -2952,18 +2981,54 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         request: dict[str, Any],
     ) -> dict[str, Any]:
         """Refresh all text-bound linguistic projections without changing scholarly authority."""
+        if self._cancelled(build_id):
+            raise InterruptedError("Corpus build cancelled")
+        # A DI pass owns its own telemetry: clear the previous attempt's counters first so a
+        # resumed or rerun pass never presents the earlier run's progress as its own.
+        self._update(
+            build_id,
+            document_intelligence_total=0,
+            document_intelligence_annotated=0,
+            document_intelligence_phase="",
+            preparation_merge_total=0,
+            preparation_merge_completed=0,
+        )
+        profile = str(request.get("document_intelligence_profile") or "scholarly")
         context_epoch = self.repo.document_context(build_id, records)
         analysis_id = uuid.uuid4().hex
         schema = self._schema_for(build_id)
         language = str(manifest.get("language") or "")
-        annotation_results = [
-            annotate_record(record, schema, language=language)
-            for record in records
-        ]
+        # Per-record annotation and the whole-document pass are unbounded CPU work: neural NLP
+        # over every character of the source. Check cooperative cancellation at every record
+        # boundary so a cancel request unwinds within one record instead of after the full pass.
+        # The "none" profile is the reviewer's explicit Off decision, and analyze_document alone
+        # would still leave the equally unbounded per-record pass running, so both passes skip.
+        annotation_results = []
+        if profile != "none":
+            total = len(records)
+            # The stage owns progress 0.40-0.42 and the record pass is the part that takes
+            # minutes, so report sub-progress and a live counter inside it; the whole-document
+            # analysis is one uninterruptible call and stays flat. Persistence is throttled so
+            # the pass does not rewrite build.json for every record.
+            report_every = max(1, total // 20)
+            for index, record in enumerate(records, start=1):
+                if self._cancelled(build_id):
+                    raise InterruptedError("Corpus build cancelled")
+                annotation_results.append(annotate_record(record, schema, language=language))
+                if index == total or index % report_every == 0:
+                    self._update(
+                        build_id,
+                        progress=round(0.40 + 0.01 * (index / total), 6),
+                        document_intelligence_total=total,
+                        document_intelligence_annotated=index,
+                        document_intelligence_phase="annotating",
+                    )
         linguistic_annotations = annotation_run_summary(annotation_results)
-        build = self.repo.get_build(build_id)
-        build["linguistic_annotations"] = linguistic_annotations
-        self.repo.save_build(build)
+        self._update(
+            build_id,
+            linguistic_annotations=linguistic_annotations,
+            document_intelligence_phase="analyzing" if profile != "none" else "",
+        )
         try:
             analysis = analyze_document(
                 records,
@@ -2971,6 +3036,11 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 language=language,
                 request=request,
             )
+            # The whole-document pass is one uninterruptible NLP call. A cancel request that
+            # arrived during it is honored here, before projection and graph work is spent on
+            # an analysis the reviewer no longer wants.
+            if self._cancelled(build_id):
+                raise InterruptedError("Corpus build cancelled")
             analysis["analysis_id"] = analysis_id
             analysis["document_context_epoch"] = context_epoch
             if context_epoch is None or self.repo.document_context(build_id) != context_epoch:
@@ -3013,6 +3083,10 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             for warning in analysis.get("warnings") or []:
                 self._append_warning(build_id, str(warning))
             return analysis
+        except InterruptedError:
+            # Optional derived analysis must not fail corpus work, but cancellation is the
+            # reviewer's decision: let it unwind the build instead of recording "unavailable".
+            raise
         except Exception as exc:  # noqa: BLE001 - optional derived analysis must not fail corpus work
             for record in records:
                 record.pop("document_intelligence", None)
@@ -4257,6 +4331,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         request: dict[str, Any],
         source_quality: dict[str, Any],
         pages: list[dict[str, Any]] | None,
+        report_progress: tuple[float, float] | None = None,
     ) -> dict[str, Any]:
         """Score illegibility, flag source problems, and compute the 10% trash ratio.
 
@@ -4331,7 +4406,9 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                     "Source extraction issue: inspect the affected source, correct the reviewed "
                     "record text when appropriate, or rebuild/re-extract the source before acceptance."
                 )
-        records[:] = self._persist_preparation_records(build_id, preparation_base, records)
+        records[:] = self._persist_preparation_records(
+            build_id, preparation_base, records, report_progress=report_progress,
+        )
         trash_quality = _trash_quality_report(records, source_quality)
         current_build = self.repo.get_build(build_id)
         current_build["trash_quality"] = trash_quality
@@ -4762,7 +4839,13 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                     # A build-specific page subset must not delete embeddings for
                     # source units outside that build's documentary scope.
                     prune=not scoped_source,
+                    # Embedding a whole book's source units is bounded CPU work;
+                    # check cancellation between provider batches so a cancel
+                    # request unwinds instead of finishing the full projection.
+                    cancelled=lambda: self._cancelled(build_id),
                 )
+            except InterruptedError:
+                raise
             except Exception as exc:
                 source_embedding_projection = {
                     "status": "unavailable", "error": f"{type(exc).__name__}: {exc}"[:300],
@@ -4776,7 +4859,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             current_build["source_unit_embedding_projection"] = source_embedding_projection
             self.repo.save_build(current_build)
             memory_prefill = (
-                prefill_records(records, source_blocks, nlp_schema, self._progressive_metadata_index, build_id=build_id, registry=build_registry(self.repo, build_id, schema=nlp_schema), request=request)
+                prefill_records(records, source_blocks, nlp_schema, self._progressive_metadata_index, build_id=build_id, registry=build_registry(self.repo, build_id, schema=nlp_schema), request=request, cancelled=lambda: self._cancelled(build_id))
                 if bool(request.get("memory_prefill", True))
                 else {"status": "disabled"}
             )
@@ -4846,15 +4929,35 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         )
         if reusable_intelligence is None:
             self._run_document_intelligence(build_id, records, manifest, request)
-            self._update(build_id, document_intelligence_resume_reused=False)
+            # The stage is complete: clear the live phase so the reviewer-facing detail
+            # does not keep claiming annotation/analysis while the merge passes below run.
+            self._update(build_id, document_intelligence_resume_reused=False, document_intelligence_phase="")
         else:
             # Resume should return to unfinished enrichment, not redo a whole-document
             # NLP pass whose source text, topology and DI configuration are unchanged.
-            self._update(build_id, document_intelligence_resume_reused=True)
+            # Reuse completes the stage immediately, so the previous attempt's live
+            # counters must not linger as if annotation were still running.
+            self._update(
+                build_id,
+                document_intelligence_resume_reused=True,
+                document_intelligence_total=0,
+                document_intelligence_annotated=0,
+                document_intelligence_phase="",
+                preparation_merge_total=0,
+                preparation_merge_completed=0,
+            )
 
-        records = self._persist_preparation_records(build_id, preparation_base, records)
+        # The construction window after the document-intelligence stage floor owns
+        # 0.41-0.42: the DI record pass reports up to 0.41 and enrichment takes the
+        # 0.42 floor. Both merge passes are hundreds of unbounded per-record writes,
+        # so each reports throttled sub-progress inside its half instead of letting
+        # the bar freeze at the stage floor for minutes.
+        records = self._persist_preparation_records(
+            build_id, preparation_base, records, report_progress=(0.41, 0.415),
+        )
         trash_quality = self._apply_source_illegibility(
             build_id, records, request, source_quality, source_pages,
+            report_progress=(0.415, 0.42),
         )
         self._update(
             build_id, stage="enriching",
@@ -4862,6 +4965,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             boundary_count=len(boundaries), record_count=len(records),
             source_problem_count=sum(1 for record in records if record.get("source_quality_issues")),
             trash_quality=trash_quality,
+            preparation_merge_total=0, preparation_merge_completed=0,
             review_available_at=self.repo.get_build(build_id).get("review_available_at") or iso_now(),
         )
 
@@ -5681,6 +5785,14 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             and build.get("text_review_available_at")
             and (build.get("topology_validation") or {}).get("valid") is True
         ):
+            return
+        # A paused, cancelled, or interrupted build is a resumable suspension owned by the
+        # build manager: the worker — not a review click — chooses the next status, stage,
+        # and progress when it settles or resumes. Reviewing records while suspended is
+        # supported (the record aggregates still update), but rewriting the suspension into
+        # a review handoff fabricated a 0.90 progress that survived the next resume and read
+        # as a stuck build while the worker was actually mid-construction.
+        if str(build.get("status") or "") in {"cancelled", "interrupted"}:
             return
         reviewed_count = min(build["record_count"], build["accepted_count"] + build["rejected_count"])
         review_fraction = reviewed_count / max(1, build["record_count"])

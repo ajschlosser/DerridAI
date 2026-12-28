@@ -22,7 +22,8 @@ lose text, and always leave a state a human can review or resume.
 How: replaces `chat_complete` so the "LLM" returns broken or empty replies on demand, then runs
 the manager's segmentation/enrichment/run steps on synthetic blocks in a temp repository.
 Note: at import this file installs a stub `app.rag` module (via setdefault) so these tests do not
-need vector-store dependencies; `_blocks` and `_build` are shared helpers below.
+need vector-store dependencies; attributes the stub omits fall through to the real module so
+other imports in the same process keep working. `_blocks` and `_build` are shared helpers below.
 """
 
 from __future__ import annotations
@@ -51,6 +52,30 @@ rag_stub._citation_strings = lambda record: (
 )
 rag_stub.chat_complete = lambda **kwargs: "{}"
 rag_stub.run_rag_pipeline = lambda *args, **kwargs: {}
+
+# Keep the stub from shadowing the real module for everyone else: attributes
+# it does not define fall through to the real app.rag (loaded on first miss),
+# so a test module importing app.main in the same worker still sees every
+# helper llm_tools and the routers pull from app.rag.
+_real_rag = None
+
+
+def _rag_stub_getattr(name):
+    global _real_rag
+    if _real_rag is None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "app._rag_real", str(ROOT / "api" / "app" / "rag.py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules.setdefault("app._rag_real", module)
+        spec.loader.exec_module(module)
+        _real_rag = module
+    return getattr(_real_rag, name)
+
+
+rag_stub.__getattr__ = _rag_stub_getattr
 sys.modules.setdefault("app.rag", rag_stub)
 from app import corpus_builder as cb
 from app import corpus_segmentation_execution as cse
@@ -994,3 +1019,270 @@ def test_worker_progress_cannot_erase_cancelling_stage(tmp_path):
         assert terminal["stage"] == "cancelled"
     finally:
         manager._executor.shutdown(wait=True)
+
+
+def test_document_intelligence_refuses_to_start_when_cancelled(monkeypatch, tmp_path: Path):
+    """A build already marked for cancellation does no NLP work at all.
+
+    The document-intelligence stage used to start its whole-document pass even when a cancel
+    request had already been acknowledged; the refusal keeps the cancel prompt and cheap.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(10))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=10)
+    build.update(status="running", stage="document_intelligence")
+    repo.save_build(build)
+    manager.cancel(build["build_id"])
+    annotated = []
+    monkeypatch.setattr(cb, "annotate_record", lambda record, schema, *, language="": annotated.append(record) or {})
+    try:
+        with pytest.raises(InterruptedError):
+            manager._run_document_intelligence(build["build_id"], [{"record_id": "r1", "text": "x"}], {}, {})
+        assert not annotated
+    finally:
+        manager._executor.shutdown(wait=True)
+
+
+def test_document_intelligence_cancellation_unwinds_the_build(monkeypatch, tmp_path: Path):
+    """A cancel request during per-record NLP annotation ends the build as cancelled.
+
+    The stage runs unbounded neural NLP over the whole source; without cooperative checks the
+    acknowledged cancel would sit unanswered until every record had been annotated.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(30))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=30)
+    build_id = build["build_id"]
+    annotated = []
+
+    def cancel_on_first_record(record, schema, *, language=""):
+        annotated.append(record)
+        manager.cancel(build_id)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(cb, "annotate_record", cancel_on_first_record)
+    try:
+        manager._run(build_id, {"provider": "ollama", "model": "test"})
+    finally:
+        manager._executor.shutdown(wait=True)
+    refreshed = repo.get_build(build_id)
+    assert annotated, "annotation must have started before the cancel arrived"
+    assert refreshed["status"] == "cancelled"
+    assert refreshed["stage"] == "cancelled"
+    assert refreshed["resumable"] is True
+    assert not refreshed.get("pause_requested")
+
+
+def test_document_intelligence_cancellation_during_whole_document_pass_propagates(monkeypatch, tmp_path: Path):
+    """A cancel arriving during the uninterruptible whole-document call still unwinds.
+
+    The optional-analysis error handler records provider failures as "unavailable"; it must
+    not swallow a cancellation the same way.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(30))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=30)
+    build_id = build["build_id"]
+
+    def cancel_during_pass(records, **kwargs):
+        manager.cancel(build_id)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(cb, "analyze_document", cancel_during_pass)
+    try:
+        manager._run(build_id, {"provider": "ollama", "model": "test"})
+    finally:
+        manager._executor.shutdown(wait=True)
+    refreshed = repo.get_build(build_id)
+    assert refreshed["status"] == "cancelled"
+    assert refreshed["stage"] == "cancelled"
+    assert refreshed.get("error") == "Corpus build cancelled"
+    checkpoint = repo.load_checkpoint(build_id, "document_intelligence", {})
+    assert not checkpoint or checkpoint.get("status") != "unavailable"
+
+
+def test_document_intelligence_none_profile_skips_record_annotation(monkeypatch, tmp_path: Path):
+    """The "Off" profile skips the per-record pass too, not just the whole-document analysis.
+
+    ``analyze_document`` returns immediately for profile "none", but the per-record annotation
+    loop is the same unbounded CPU work over the source. Leaving it running meant "Off" still
+    cost minutes of NLP and filled records with candidates the reviewer had turned off.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(10))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=10)
+    build_id = build["build_id"]
+    # Stale counters from an earlier attempt must not survive into a new DI pass.
+    build.update(
+        status="running", stage="document_intelligence",
+        document_intelligence_total=414, document_intelligence_annotated=60,
+        document_intelligence_phase="annotating",
+    )
+    repo.save_build(build)
+    annotated = []
+    monkeypatch.setattr(
+        cb, "annotate_record",
+        lambda record, schema, *, language="": annotated.append(record["record_id"]) or {},
+    )
+    analyzed = []
+
+    def spy_analyze(records, **kwargs):
+        analyzed.append(len(records))
+        return {"status": "skipped", "profile": "none"}
+
+    monkeypatch.setattr(cb, "analyze_document", spy_analyze)
+    monkeypatch.setattr(cb, "project_annotations_to_records", lambda records, analysis: {})
+    monkeypatch.setattr(cb, "build_semantic_content_graph", lambda records, analysis, **kwargs: {"summary": {}})
+    monkeypatch.setattr(cb, "build_registry", lambda *args, **kwargs: {})
+    try:
+        manager._run_document_intelligence(
+            build_id,
+            [{"record_id": "r1", "text": "x"}, {"record_id": "r2", "text": "y"}],
+            {},
+            {"document_intelligence_profile": "none"},
+        )
+    finally:
+        manager._executor.shutdown(wait=True)
+    assert not annotated, "the Off profile must not spend per-record NLP"
+    assert analyzed == [2], "the stage must still run to completion with a skipped analysis"
+    refreshed = repo.get_build(build_id)
+    assert refreshed.get("document_intelligence_phase") == ""
+    assert refreshed.get("document_intelligence_total") == 0, "stale counters must not survive the pass"
+    assert refreshed.get("document_intelligence_annotated") == 0
+
+
+def test_document_intelligence_record_pass_reports_live_progress(monkeypatch, tmp_path: Path):
+    """The record pass reports sub-progress and a live counter instead of freezing at the stage floor.
+
+    The DI stage used to sit at its 0.40 floor for the whole minutes-long annotation pass,
+    which read as a hung build. The loop now advances progress inside its 0.40-0.41 slice and
+    persists an annotated-records counter the operations surface can show.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(50))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=50)
+    build_id = build["build_id"]
+    build.update(status="running", stage="document_intelligence", progress=0.40)
+    repo.save_build(build)
+    seen = []
+    real_update = manager._update
+
+    def spy_update(bid, **changes):
+        # The pass starts by clearing stale telemetry; only counted loop reports carry progress.
+        if "document_intelligence_annotated" in changes and changes.get("progress") is not None:
+            seen.append((
+                changes["document_intelligence_annotated"],
+                changes.get("progress"),
+                changes.get("document_intelligence_phase"),
+            ))
+        return real_update(bid, **changes)
+
+    monkeypatch.setattr(manager, "_update", spy_update)
+    monkeypatch.setattr(cb, "annotate_record", lambda record, schema, *, language="": {"status": "ok"})
+    monkeypatch.setattr(
+        cb, "analyze_document",
+        lambda records, **kwargs: {"status": "ok", "profile": "scholarly"},
+    )
+    monkeypatch.setattr(cb, "project_annotations_to_records", lambda records, analysis: {})
+    monkeypatch.setattr(cb, "build_semantic_content_graph", lambda records, analysis, **kwargs: {"summary": {}})
+    monkeypatch.setattr(cb, "build_registry", lambda *args, **kwargs: {})
+    records = [{"record_id": f"r{i}", "text": f"text {i}"} for i in range(50)]
+    try:
+        manager._run_document_intelligence(build_id, records, {}, {})
+    finally:
+        manager._executor.shutdown(wait=True)
+    # report_every = 50 // 20 = 2: a checkpoint every second record, plus the final one.
+    assert [done for done, _, _ in seen] == list(range(2, 51, 2))
+    progresses = [progress for _, progress, _ in seen]
+    assert all(0.40 <= progress <= 0.41 for progress in progresses)
+    assert progresses == pytest.approx(sorted(progresses)), "sub-progress must be monotonic"
+    assert progresses[-1] == pytest.approx(0.41)
+    assert {phase for _, _, phase in seen} == {"annotating"}
+    refreshed = repo.get_build(build_id)
+    assert refreshed["document_intelligence_total"] == 50
+    assert refreshed["document_intelligence_annotated"] == 50
+    assert refreshed["document_intelligence_phase"] == "analyzing"
+    assert refreshed["linguistic_annotations"]
+
+
+def test_document_intelligence_stage_detail_reports_the_record_counter():
+    """The operations row names the DI sub-phase instead of only the bare stage name."""
+    running = {"status": "running", "stage": "document_intelligence", "build_id": "b1"}
+    annotating = cb._operation_from_build({
+        **running,
+        "document_intelligence_phase": "annotating",
+        "document_intelligence_total": 414,
+        "document_intelligence_annotated": 123,
+    })
+    assert annotating["stage_detail"] == "Document intelligence: annotated 123/414 records"
+    analyzing = cb._operation_from_build({**running, "document_intelligence_phase": "analyzing"})
+    assert analyzing["stage_detail"] == "Document intelligence: whole-document analysis"
+    # After DI clears its phase, the preparation-merge tail reports its own counter:
+    # the bar sits inside one percentage point there, so the row must name the pass.
+    merge_tail = cb._operation_from_build({
+        **running,
+        "preparation_merge_total": 414,
+        "preparation_merge_completed": 200,
+    })
+    assert merge_tail["stage_detail"] == "Finalizing record preparation: 200/414 records"
+    # The same counter rides the operation summary so the realtime plane can carry it.
+    assert merge_tail["preparation_merge_total"] == 414
+    assert merge_tail["preparation_merge_completed"] == 200
+    generic = cb._operation_from_build(dict(running))
+    assert generic["stage_detail"] == "document intelligence"
+    assert generic["preparation_merge_total"] == 0
+    assert generic["preparation_merge_completed"] == 0
+
+
+def test_cancellation_during_source_embedding_unwinds_the_build(monkeypatch, tmp_path: Path):
+    """A cancel during source-unit embedding ends the build as cancelled.
+
+    The projection's generic failure handler reports an unavailable index and continues the
+    build; it must not swallow a cancellation the same way.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(30))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=30)
+    build_id = build["build_id"]
+
+    class CancelledProjection:
+        def __init__(self, store):
+            self.store = types.SimpleNamespace(default_embedding_spec=lambda: ("ollama", "bge-m3"))
+
+        def sync(self, *args, **kwargs):
+            raise InterruptedError("Corpus build cancelled")
+
+    monkeypatch.setattr(cb, "SourceEmbeddingProjection", CancelledProjection)
+    try:
+        manager._run(build_id, {"provider": "ollama", "model": "test"})
+    finally:
+        manager._executor.shutdown(wait=True)
+    refreshed = repo.get_build(build_id)
+    assert refreshed["status"] == "cancelled"
+    assert refreshed["stage"] == "cancelled"
+    assert refreshed.get("error") == "Corpus build cancelled"
+
+
+def test_rag_stub_falls_through_to_the_real_module():
+    # The stub isolates these tests from vector-store dependencies, but it must
+    # not shadow the real module: helpers that llm_tools and the routers import
+    # from app.rag without the stub defining them (structured_chat_complete,
+    # extract_evidence_ids, ...) have to resolve, or importing app.main in the
+    # same process breaks.
+    assert callable(rag_stub.chat_complete)
+    assert callable(rag_stub.structured_chat_complete)
+    assert callable(rag_stub.extract_evidence_ids)
+    with pytest.raises(AttributeError):
+        rag_stub.no_such_rag_helper

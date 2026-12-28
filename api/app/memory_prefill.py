@@ -41,6 +41,7 @@ import json
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -175,12 +176,17 @@ def prefill_records(
     time_budget: float = 90.0,
     registry: Any = None,
     request: dict[str, Any] | None = None,
+    cancelled: Callable[[], bool] | None = None,
 ) -> dict[str, Any]:
     """Pre-fill ``records`` in place. Returns a summary; never raises.
 
     Votes are grouped by semantic identity (``push the boundaries`` and ``pushing the
     boundaries`` are one bucket when the field matches lemmas), so restatements agree
     instead of splitting the vote. ``registry`` supplies this build's reviewed aliases.
+
+    ``cancelled`` is the one exception to "never raises": a cooperative cancellation
+    request propagates as ``InterruptedError`` instead of being reported as an
+    unavailable store.
     """
     started = time.monotonic()
     summary: dict[str, Any] = {"status": "ok", "spans": 0, "prefilled": 0, "hinted": 0, "truncated": False, "error": ""}
@@ -253,6 +259,7 @@ def prefill_records(
                 provider=provider,
                 model=model,
                 prune=False,
+                cancelled=cancelled,
             )
             vectors_by_document[document_id] = source_projection.embeddings_for(
                 document_id,
@@ -279,6 +286,8 @@ def prefill_records(
         candidate_rows = 0
         similarities: list[float] = []
         for start in range(0, len(texts), BATCH):
+            if cancelled is not None and cancelled():
+                raise InterruptedError("Corpus build cancelled")
             if time.monotonic() - started > time_budget:
                 summary["truncated"] = True
                 break
@@ -393,6 +402,10 @@ def prefill_records(
             "output_count": hint_count,
             "parameters": {"limit": plan.hint_limit, "min_similarity": plan.hint_min_similarity},
         }
+    except InterruptedError:
+        # Pre-fill is advisory, but cancellation is the reviewer's decision: let it
+        # unwind the build instead of reporting it as an unavailable store.
+        raise
     except Exception as exc:  # unreachable store or embedder: report it, never block the build
         logger.warning("Metadata-memory pre-fill unavailable", exc_info=True)
         summary.update(status="unavailable", error=f"{type(exc).__name__}: {exc}"[:300])

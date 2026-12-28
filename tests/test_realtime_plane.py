@@ -521,6 +521,37 @@ def test_corpus_build_notes_become_corpus_and_operations_events():
     assert "sk-secret" not in str([event.payload for event in seen])
 
 
+def test_corpus_build_merge_tail_counters_reach_the_realtime_plane():
+    """The post-DI merge tail's record counter rides the bounded corpus and job summaries.
+
+    The tail keeps the progress bar inside one percentage point for minutes; without the
+    live counter on the summary plane the watching card cannot show the pass working.
+    """
+    broker = EventBroker()
+    seen = _collect(broker)
+    observer = RealtimeObserver(broker, managers=lambda: [], interval=0.01)
+    observer.tick()
+    base = {
+        "id": "build-tail", "type": "pdf_corpus", "status": "running", "raw_status": "running",
+        "stage": "document_intelligence", "progress": 0.415, "review_count": 0,
+    }
+    operation_events.note_corpus_build({**base, "preparation_merge_total": 414, "preparation_merge_completed": 0})
+    observer.tick()
+    operation_events.note_corpus_build({**base, "preparation_merge_total": 414, "preparation_merge_completed": 200})
+    observer.tick()
+    corpus_progress = [
+        event
+        for event in seen
+        if event.resource_type == "corpus_build" and event.type == "corpus.progress"
+    ]
+    assert len(corpus_progress) == 1
+    build_summary = corpus_progress[-1].payload["build"]
+    assert build_summary["preparation_merge_total"] == 414
+    assert build_summary["preparation_merge_completed"] == 200
+    job_progress = [event for event in seen if event.resource_type == "job" and event.type == "job.progress"]
+    assert job_progress[-1].payload["job"]["preparation_merge_completed"] == 200
+
+
 def test_model_activity_events_carry_only_operational_state():
     broker = EventBroker()
     seen = _collect(broker)

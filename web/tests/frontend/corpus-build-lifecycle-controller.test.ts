@@ -197,6 +197,29 @@ describe("Corpus Builder lifecycle controller", () => {
     );
   });
 
+  it("names the live pass in the operations row instead of the bare stage", () => {
+    const state = setup();
+    state.currentBuild.value = {
+      ...build(),
+      status: "running",
+      stage: "document_intelligence",
+      preparation_merge_total: 414,
+      preparation_merge_completed: 200,
+    };
+    state.controller.registerBuildOperation(state.currentBuild.value);
+    expect(runtime.registerExternalJob).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        stage_detail: "pdf_corpus.progress.finalizing_records",
+      }),
+    );
+    // Stages without dedicated telemetry fall back to the humanized stage label.
+    state.currentBuild.value = { ...build(), status: "running", stage: "preparing" };
+    state.controller.registerBuildOperation(state.currentBuild.value);
+    expect(runtime.registerExternalJob).toHaveBeenLastCalledWith(
+      expect.objectContaining({ stage_detail: "pdf_corpus.stage.preparing" }),
+    );
+  });
+
   it("selects the requested build while refreshing the build rail", async () => {
     corpusBuilderApi.listBuilds.mockResolvedValue({
       items: [build("build-1"), build("build-2")],
@@ -349,6 +372,43 @@ describe("Corpus Builder lifecycle controller", () => {
     ]);
     expect(state.currentBuild.value?.needs_review_count).toBe(1);
     expect(state.currentBuild.value?.review_queue_counts?.issues).toBe(1);
+
+    state.controller.stopPolling();
+  });
+
+  it("applies the preparation-merge tail counter in place from the bounded summary", async () => {
+    const running = {
+      ...build("build-1"),
+      status: "running",
+      stage: "document_intelligence",
+      progress: 0.41,
+    };
+    const state = setup();
+    state.selectedBuildId.value = "build-1";
+    state.currentBuild.value = running;
+
+    state.controller.startPolling();
+    const subscription = lastRecordEventSubscription(subscribeSpy);
+    subscription?.handler({
+      type: "corpus.progress",
+      resource_type: "corpus_build",
+      resource_id: "build-1",
+      payload: {
+        build: {
+          id: "build-1",
+          raw_status: "running",
+          stage: "document_intelligence",
+          progress: 0.415,
+          preparation_merge_total: 414,
+          preparation_merge_completed: 200,
+        },
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(corpusBuilderApi.build).not.toHaveBeenCalled();
+    expect(state.currentBuild.value?.preparation_merge_total).toBe(414);
+    expect(state.currentBuild.value?.preparation_merge_completed).toBe(200);
 
     state.controller.stopPolling();
   });

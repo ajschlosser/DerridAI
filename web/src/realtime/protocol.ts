@@ -89,6 +89,8 @@ export interface CorpusBuildSummary {
     task?: string;
     started_at?: string | null;
   }>;
+  preparation_merge_total?: number;
+  preparation_merge_completed?: number;
   progress?: number;
   [key: string]: unknown;
 }

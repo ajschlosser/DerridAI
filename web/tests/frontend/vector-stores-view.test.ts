@@ -315,7 +315,7 @@ describe("Vector Stores loading boundaries", () => {
     systemApi.researcherProviders.mockResolvedValue({ profiles: [{ id: "p", name: "Provider" }] });
     const { wrapper } = await mountView("admin");
     await wrapper.get("#vector-section-tab-settings").trigger("click");
-    const model = wrapper.get<HTMLInputElement>('input[placeholder="bge-m3:latest"]');
+    const model = wrapper.get<HTMLInputElement>('input[placeholder="qwen3-embedding:0.6b"]');
     await model.setValue("unsaved-model");
     chromaApi.collections.mockResolvedValue([{ ...collection, description: "updated" }]);
     await queryClient.invalidateQueries({ queryKey: ["data", "vector_collections"] });

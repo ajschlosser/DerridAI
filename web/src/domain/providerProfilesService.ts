@@ -30,7 +30,7 @@ interface Deps {
   persistPrefs: () => void;
   uid: () => string;
   isResearcher: () => boolean;
-  warmupProviderProfile: (profileId?: string | null) => Promise<unknown>;
+  warmupProviderProfile: (profileId?: string | null, override?: Loose | null) => Promise<unknown>;
 }
 
 export function createProviderProfiles(deps: Deps) {
@@ -72,9 +72,11 @@ export function createProviderProfiles(deps: Deps) {
         },
         {
           id: "openai-default",
-          name: "FreeLLM / OpenAI-compatible",
+          name: "OpenAI-compatible server",
           type: "openai",
-          base_url: state.appConfig.openai_base_url || "http://host.docker.internal:3001/v1",
+          // Follow the server-configured OpenAI-compatible endpoint; never hard-code a
+          // dead default here (the backend owns the configured fallback).
+          base_url: state.appConfig.openai_base_url || "",
           model: state.appConfig.openai_model || "auto",
           model_mode: state.appConfig.openai_model_mode || "auto",
           model_kind: state.appConfig.openai_model_kind || "any",
@@ -218,9 +220,9 @@ export function createProviderProfiles(deps: Deps) {
       type === "openai"
         ? {
             id: `openai-${uid()}`,
-            name: "New OpenAI-compatible / FreeLLM",
+            name: "New OpenAI-compatible",
             type: "openai",
-            base_url: "http://host.docker.internal:3001/v1",
+            base_url: state.appConfig.openai_base_url || "",
             model: "auto",
             model_mode: "auto",
             model_kind: "any",
@@ -281,8 +283,11 @@ export function createProviderProfiles(deps: Deps) {
     if (profile) state.appConfig.chat_provider = profile.type;
     persistPrefs();
   }
-  async function testProviderProfileForUi(profileId: string) {
-    const profile = providerProfile(profileId);
+  // Test/Warm accept either a profile id (the saved profile, with the historical
+  // first-profile fallback) or the caller's working copy, so the Providers view can
+  // exercise the values on screen instead of silently testing the last saved state.
+  async function testProviderProfileForUi(profileRef: string | Loose) {
+    const profile = typeof profileRef === "string" ? providerProfile(profileRef) : profileRef;
     if (!profile) throw new Error("The selected provider profile is no longer available.");
     const result = await api("/api/llm/status", {
       method: "POST",
@@ -295,10 +300,12 @@ export function createProviderProfiles(deps: Deps) {
     state.providerStatuses[profile.id] = result;
     return cloneAuditValue(result);
   }
-  async function warmProviderProfileForUi(profileId: string) {
-    const profile = providerProfile(profileId);
+  async function warmProviderProfileForUi(profileRef: string | Loose) {
+    const profile = typeof profileRef === "string" ? providerProfile(profileRef) : profileRef;
     if (!profile) throw new Error("The selected provider profile is no longer available.");
-    await warmupProviderProfile(profile.id);
+    // An id keeps the warm-up service's own saved-profile lookup; a working copy is
+    // passed through as an override so warming uses the values on screen.
+    await warmupProviderProfile(profile.id, typeof profileRef === "string" ? undefined : profile);
     return cloneAuditValue(state.providerWarmups?.[profile.id] || {});
   }
   function getWarmOnStartForUi() {

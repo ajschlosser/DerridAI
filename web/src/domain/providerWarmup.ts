@@ -31,8 +31,12 @@ interface Deps {
 
 export function createProviderWarmup(deps: Deps) {
   const { state, api, providerDisplayName, providerProfile, providerRequestConfig } = deps;
-  async function warmupProviderProfile(profileId: string | null = null) {
-    const profile = providerProfile(profileId || state.appConfig.default_provider_profile);
+  // `override` lets a caller warm the values it is showing (for example a profile card's
+  // unsaved edits); without it the saved profile is resolved by id, as before.
+  async function warmupProviderProfile(profileId: string | null = null, override?: Loose | null) {
+    const profile =
+      (override && typeof override === "object" && override.id ? override : null) ||
+      providerProfile(profileId || state.appConfig.default_provider_profile);
     if (!profile) return;
     const current = state.providerWarmups?.[profile.id] || {};
     if (current.status === "running") return;

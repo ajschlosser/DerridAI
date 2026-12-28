@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from . import provider_engines
 from .config import settings
 from .models import OllamaTouchupOptions
 from .structured_completion import (
@@ -549,15 +550,10 @@ def propose_touchup(
         )
 
     provider = (provider or "ollama").strip().lower()
-    if provider not in {"ollama", "openai"}:
+    if not provider_engines.is_valid(provider):
         raise TouchupFailure(422, f"Unsupported LLM provider: {provider}")
 
-    default_model = (
-        settings.openai_compat_model
-        if provider == "openai"
-        else settings.ollama_model
-    )
-    selected_model = (model or default_model).strip()
+    selected_model = provider_engines.default_model(provider, model).strip()
     if not selected_model:
         raise TouchupFailure(
             422,
@@ -916,6 +912,10 @@ def _propose_openai(
             body["top_p"] = tuning.top_p
         if tuning.stop:
             body["stop"] = tuning.stop
+        # Neutral reasoning-effort default for OpenAI-compatible engines such as
+        # Basalt. Profile extra_options (merged below) still override it.
+        if settings.llm_reasoning_effort:
+            body["reasoning_effort"] = settings.llm_reasoning_effort
         body.update(extra)
 
         content = ""
@@ -1075,14 +1075,7 @@ def warmup_model(
     num_ctx: int | None = None,
 ) -> dict[str, Any]:
     provider = (provider or "ollama").strip().lower()
-    selected_model = (
-        model
-        or (
-            settings.openai_compat_model
-            if provider == "openai"
-            else settings.ollama_model
-        )
-    ).strip()
+    selected_model = provider_engines.default_model(provider, model).strip()
     if not selected_model:
         raise TouchupFailure(422, "No model was selected for warmup.")
 
@@ -1098,6 +1091,10 @@ def warmup_model(
             "temperature": 0,
             "max_tokens": 1,
         }
+        # Keep the warmup probe cheap and deterministic on reasoning-model engines
+        # such as Basalt instead of letting it think before the one-token reply.
+        if settings.llm_reasoning_effort:
+            body["reasoning_effort"] = settings.llm_reasoning_effort
         timeout = httpx.Timeout(
             connect=settings.openai_connect_timeout_seconds,
             read=min(settings.openai_timeout_seconds, 60.0),

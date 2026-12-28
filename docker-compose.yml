@@ -102,18 +102,24 @@ services:
       CHROMA_DATABASE: ${CHROMA_DATABASE:-default_database}
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-gemma4:e2b}
-      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-bge-m3:latest}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-qwen3-embedding:0.6b}
       OLLAMA_EMBED_BATCH_SIZE: ${OLLAMA_EMBED_BATCH_SIZE:-256}
       API_BATCH_SIZE: ${API_BATCH_SIZE:-128}
       OLLAMA_CONNECT_TIMEOUT_SECONDS: ${OLLAMA_CONNECT_TIMEOUT_SECONDS:-8}
       OLLAMA_STATUS_TIMEOUT_SECONDS: ${OLLAMA_STATUS_TIMEOUT_SECONDS:-3}
       OLLAMA_TIMEOUT_SECONDS: ${OLLAMA_TIMEOUT_SECONDS:-1800}
       OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-10m}
+      # Generation engine (OpenAI-compatible). Point these at Basalt on the host
+      # (:8080/v1) — see .env.example — or any other OpenAI-compatible server.
+      # The Ollama settings above remain for embeddings (qwen3-embedding) and optional Ollama chat.
       OPENAI_COMPAT_BASE_URL: ${OPENAI_COMPAT_BASE_URL:-http://host.docker.internal:3001/v1}
       OPENAI_COMPAT_MODEL: ${OPENAI_COMPAT_MODEL:-auto}
       OPENAI_COMPAT_API_KEY: ${OPENAI_COMPAT_API_KEY:-}
       OPENAI_CONNECT_TIMEOUT_SECONDS: ${OPENAI_CONNECT_TIMEOUT_SECONDS:-10}
       OPENAI_TIMEOUT_SECONDS: ${OPENAI_TIMEOUT_SECONDS:-1800}
+      # Neutral reasoning-effort default sent to OpenAI-compatible engines (a Basalt
+      # pack may otherwise think by default). Empty omits the field entirely.
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-none}
       LLM_MAX_TEXT_CHARS: ${LLM_MAX_TEXT_CHARS:-50000}
       LLM_METADATA_NUM_PREDICT: ${LLM_METADATA_NUM_PREDICT:-768}
       LLM_TEXT_NUM_PREDICT: ${LLM_TEXT_NUM_PREDICT:-4096}
@@ -193,7 +199,17 @@ services:
       - "${OLLAMA_PORT:-11434}:11434"
     volumes:
       - ./data/ollama:/root/.ollama
-    gpus: all
+    # Direct CDI device request instead of `gpus: all`: Docker 29.x's gpus-to-CDI
+    # conversion fails with "AMD CDI spec not found" on hosts whose only GPU is
+    # NVIDIA, even when /var/run/cdi/nvidia.yaml is valid. The CDI device works.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: cdi
+              device_ids:
+                - nvidia.com/gpu=all
+              capabilities: ["gpu"]
     restart: unless-stopped
 
   # Opt-in Chroma server. Run with:

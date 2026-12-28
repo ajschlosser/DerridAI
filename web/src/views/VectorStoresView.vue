@@ -484,7 +484,7 @@ function openCreate() {
     defaultProvider:
       (config.appConfig as { embedding_provider?: string })?.embedding_provider || "ollama",
     defaultModel:
-      (config.appConfig as { embedding_model?: string })?.embedding_model || "bge-m3:latest",
+      (config.appConfig as { embedding_model?: string })?.embedding_model || "qwen3-embedding:0.6b",
     installedModels: models,
     providerProfiles: providerProfiles.value,
   } as never);
@@ -1398,7 +1398,7 @@ onBeforeUnmount(() => {
                         class="control"
                         v-model="embeddingModel"
                         :disabled="contractLocked || !embeddingProvider.startsWith('profile:')"
-                        placeholder="bge-m3:latest"
+                        placeholder="qwen3-embedding:0.6b"
                       />
                     </UiField>
                     <UiButton

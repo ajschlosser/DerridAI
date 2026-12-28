@@ -205,8 +205,10 @@ async function run(profile: ProviderProfile, action: "test" | "warm") {
   setBusy(profile.id, action);
   error.value = "";
   try {
-    if (action === "test") await testProviderProfileForUi(profile.id);
-    else await warmProviderProfileForUi(profile.id);
+    // Pass the card's working copy, not just its id: the buttons must exercise the
+    // values on screen. Id-only calls silently tested the last saved profile.
+    if (action === "test") await testProviderProfileForUi(profile);
+    else await warmProviderProfileForUi(profile);
     refreshStatuses();
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc);

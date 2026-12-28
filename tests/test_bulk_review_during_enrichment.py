@@ -83,6 +83,34 @@ def test_bulk_review_is_allowed_during_enrichment_and_marks_human_touch(tmp_path
     assert all('__review__' in row.get('human_touched_fields',[]) for row in rows)
 
 
+@pytest.mark.parametrize("suspended", [
+    {"status": "cancelled", "stage": "paused", "paused": True},
+    {"status": "cancelled", "stage": "cancelled", "paused": False},
+    {"status": "interrupted", "stage": "interrupted", "interrupted_stage": "enriching"},
+])
+def test_review_while_suspended_keeps_the_build_lifecycle(tmp_path: Path, suspended: dict):
+    """A review decision on a suspended build updates record facts but never the lifecycle.
+
+    Why: pause, cancel, and interrupt settle a resumable build as a suspension owned by the
+    build manager. The review handoff branch used to rewrite any of those suspensions into
+    awaiting_review/review with a fabricated 0.90 progress, and the next resume kept that
+    value — the bar read as stuck at 90% while the worker was actually mid-construction.
+    """
+    repo, build = install(tmp_path)
+    build_id = build["build_id"]
+    suspended_build = repo.get_build(build_id)
+    suspended_build.update({**suspended, "resumable": True, "progress": 0.4014})
+    repo.save_build(suspended_build)
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    result = manager.review_decision(build_id, "r1", "rejected", expected_revision=1)
+    assert result["record"]["rejected"] is True
+    after = repo.get_build(build_id)
+    assert (after["status"], after["stage"], after["progress"]) == (
+        suspended["status"], suspended["stage"], 0.4014,
+    )
+    assert after["rejected_count"] == 1, "record-level facts must still update while suspended"
+
+
 def test_bulk_accept_persists_promoted_metadata_memory(tmp_path:Path, monkeypatch):
     """Bulk acceptance is a human confirmation and must feed semantic-memory projection."""
 

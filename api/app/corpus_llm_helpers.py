@@ -29,7 +29,7 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
-from .config import settings
+from . import provider_engines
 from .llm_failures import FailureDisposition, combine_failure_dispositions
 from .models import OllamaTouchupOptions
 from .structured_json import parse_json_object
@@ -122,7 +122,7 @@ def _is_transport_error(exc: Exception) -> bool:
 
 def _llm_config(request: dict[str, Any]) -> tuple[str, str, str | None, str | None, OllamaTouchupOptions | None]:
     provider = str(request.get("provider") or "ollama")
-    model = str(request.get("model") or (settings.openai_compat_model if provider == "openai" else settings.ollama_model))
+    model = provider_engines.default_model(provider, request.get("model"))
     generation = request.get("generation")
     if isinstance(generation, dict):
         generation = OllamaTouchupOptions.model_validate(generation)

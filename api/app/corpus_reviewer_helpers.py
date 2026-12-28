@@ -152,7 +152,30 @@ def _operation_from_build(build: dict[str, Any]) -> dict[str, Any]:
         )
     else:
         metadata_stage_detail = None
-    if metadata_stage_detail:
+    # The document-intelligence record pass is minutes of CPU-bound NLP over one stage floor;
+    # the live counter says it is working instead of letting the row look frozen.
+    di_total = int(build.get("document_intelligence_total") or 0)
+    di_annotated = int(build.get("document_intelligence_annotated") or 0)
+    di_phase = str(build.get("document_intelligence_phase") or "")
+    # After the DI stage clears its phase, the two preparation merges own the tail:
+    # their progress slices round to a single percentage point, so the live
+    # merged-record counter is what shows the pass working instead of frozen.
+    merge_total = int(build.get("preparation_merge_total") or 0)
+    merge_completed = int(build.get("preparation_merge_completed") or 0)
+    if raw_status in {"queued", "running"} and str(build.get("stage") or "") == "document_intelligence":
+        if di_phase == "annotating" and di_total:
+            di_stage_detail = f"Document intelligence: annotated {min(di_annotated, di_total)}/{di_total} records"
+        elif di_phase == "analyzing":
+            di_stage_detail = "Document intelligence: whole-document analysis"
+        elif merge_total:
+            di_stage_detail = f"Finalizing record preparation: {min(merge_completed, merge_total)}/{merge_total} records"
+        else:
+            di_stage_detail = None
+    else:
+        di_stage_detail = None
+    if di_stage_detail:
+        operation_stage_detail = di_stage_detail
+    elif metadata_stage_detail:
         operation_stage_detail = metadata_stage_detail
     elif raw_status in {"queued", "running"} and build.get("retrying_segmentation"):
         operation_stage_detail = f"Retrying {len(unresolved)} unresolved segmentation region(s)"
@@ -190,6 +213,10 @@ def _operation_from_build(build: dict[str, Any]) -> dict[str, Any]:
         "metadata_tasks_skipped": metadata_skipped,
         "metadata_tasks_running": metadata_running,
         "metadata_tasks_queued": metadata_queued,
+        # The preparation-merge tail reports its live record counter here so the realtime
+        # plane carries it to the watching build card between authoritative REST reads.
+        "preparation_merge_total": merge_total,
+        "preparation_merge_completed": merge_completed,
         "metadata_started_at": build.get("metadata_started_at"),
         "metadata_last_progress_at": build.get("metadata_last_progress_at"),
         "unresolved_regions": len(unresolved),

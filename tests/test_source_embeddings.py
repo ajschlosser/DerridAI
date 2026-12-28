@@ -394,3 +394,18 @@ def test_projection_does_not_prune_previous_rows_before_replacement_upserts_succ
 
     assert old_storage_id in store.collection.rows
     assert store.collection.delete_batch_sizes == []
+
+
+def test_sync_stops_between_embedding_batches_when_cancelled():
+    store = FakeStore()
+    projection = SourceEmbeddingProjection(store)
+    projection._batch_size = lambda: 2
+    source = [block(f"b{i}", f"Distinct source text number {i}.") for i in range(5)]
+
+    def cancelled():
+        return len(store.embeddings.calls) >= 1
+
+    with pytest.raises(InterruptedError):
+        projection.sync("doc-1", source, provider="ollama", model="m", cancelled=cancelled)
+    # The first batch was embedded; the probe then stopped the sync before the second batch.
+    assert len(store.embeddings.calls) == 1

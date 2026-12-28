@@ -116,6 +116,23 @@ describe("workflow presentation", () => {
     );
   });
 
+  it("names the preparation-merge tail instead of enrichment while the counter is live", () => {
+    expect(
+      corpusPrimaryStatus(
+        build({
+          stage: "document_intelligence",
+          preparation_merge_total: 414,
+          preparation_merge_completed: 200,
+        }),
+        text,
+      ),
+    ).toMatchObject({ label: "Finalizing record preparation", tone: "info", progress: 0.4 });
+    // Without the live counter the stage still reads as enrichment work.
+    expect(corpusPrimaryStatus(build({ stage: "document_intelligence" }), text).label).toBe(
+      "Enriching metadata",
+    );
+  });
+
   it("describes the current operation only from real telemetry", () => {
     expect(
       corpusCurrentOperation(
@@ -127,6 +144,19 @@ describe("workflow presentation", () => {
         text,
       ),
     ).toContain('"completed":83,"total":247');
+    expect(
+      corpusCurrentOperation(
+        build({
+          stage: "document_intelligence",
+          preparation_merge_total: 414,
+          preparation_merge_completed: 200,
+        }),
+        text,
+      ),
+    ).toContain('"completed":200,"total":414');
+    expect(corpusCurrentOperation(build({ stage: "document_intelligence" }), text)).toBe(
+      "pdf_corpus.progress.document_intelligence_detail",
+    );
     expect(corpusCurrentOperation(build({ stage: "enriching" }), text)).toBe("");
     expect(corpusCurrentOperation(null, text)).toBe("");
   });
