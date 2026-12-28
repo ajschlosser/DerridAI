@@ -126,6 +126,23 @@ describe("HelpCenterView URL state", () => {
     expect(question.get("summary").attributes("tabindex")).toBeUndefined();
   });
 
+  it("keeps a hash anchor open when an old search query hides it", async () => {
+    // The anchor target is filtered out while the stale query is active, so
+    // openFromHash clears the query; the auto-open watcher must not leave the
+    // anchored item collapsed once the query is gone.
+    const { wrapper, router } = await mountView({ q: "stale" });
+    await flushPromises();
+    expect(wrapper.find("#help-question-breadcrumbs").exists()).toBe(false);
+
+    await router.push({ name: "help", query: { q: "stale" }, hash: "#help-question-breadcrumbs" });
+    await flushPromises();
+    await flushPromises();
+
+    expect(router.currentRoute.value.query.q).toBeUndefined();
+    const question = wrapper.get("#help-question-breadcrumbs");
+    expect((question.element as HTMLDetailsElement).open).toBe(true);
+  });
+
   it("highlights matches, expands all, and clears the search from the field", async () => {
     const { wrapper, router } = await mountView({ q: "bread" });
     await flushPromises();
