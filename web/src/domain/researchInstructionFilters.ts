@@ -388,7 +388,9 @@ function interpretSentence(
   }
 
   const speaker = speakerClause(out, sentence);
-  let handled = numericClauses(out, sentence) || speaker;
+  // Both clause collectors report through `out`; soft preferences were already
+  // skipped above, so nothing here needs a handled flag.
+  numericClauses(out, sentence);
 
   const markers = [...sentence.matchAll(MARKER)];
   if (markers.length && !speaker) {
@@ -404,9 +406,7 @@ function interpretSentence(
         Boolean(marker[2]),
       );
     });
-    handled = true;
   }
-  if (!handled && SOFT_MARKERS.test(sentence)) out.skip(sentence, "soft_preference");
 }
 
 export function interpretResearchInstructionFilters(

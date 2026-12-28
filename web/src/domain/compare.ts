@@ -135,9 +135,28 @@ export function prettyRecord(record: Record<string, unknown> | null): string {
   return JSON.stringify(record, null, 2);
 }
 
+/** Semantic equality, not serialization equality: the same plain object written
+ * with different key order is the same value. Arrays stay order-sensitive. */
+function deepCompareValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, index) => deepCompareValue(item, b[index]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const leftKeys = Object.keys(left);
+  if (leftKeys.length !== Object.keys(right).length) return false;
+  return leftKeys.every(
+    (key) =>
+      Object.prototype.hasOwnProperty.call(right, key) && deepCompareValue(left[key], right[key]),
+  );
+}
+
 export function sameCompareValue(a: unknown, b: unknown): boolean {
   try {
-    return JSON.stringify(a) === JSON.stringify(b);
+    return deepCompareValue(a, b);
   } catch {
     return Object.is(a, b);
   }

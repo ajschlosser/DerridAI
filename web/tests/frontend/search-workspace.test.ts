@@ -132,4 +132,68 @@ describe("search workspace commands", () => {
     expect(ctx.state.storeSearchResults).toEqual([]);
     expect(ctx.state.globalPage).toBe(1);
   });
+
+  it("ignores a stale database search response when a newer run is in flight", async () => {
+    const state = createRuntimeState() as unknown as Record<string, any>;
+    state.globalSearchMode = "database";
+    state.activeStore = "store1";
+    state.globalSearch = "hospitality";
+    state.reviewSelection = new Set();
+    const gates: Array<(value: unknown) => void> = [];
+    const api = vi.fn(
+      (_path: string, options: RequestInit) =>
+        new Promise((resolve) => {
+          gates.push(resolve as (value: unknown) => void);
+          void options;
+        }),
+    );
+    const deps = new Proxy(
+      {
+        state,
+        api,
+        refreshStores: vi.fn(async () => undefined),
+        recordStores: vi.fn(() => [{ name: "store1" }]),
+        dbSearchWhere: vi.fn(() => ({})),
+        canAccessPage: vi.fn(() => true),
+        isResearcher: vi.fn(() => false),
+        label: vi.fn((key: string) => key),
+        tr: vi.fn((_key: string, fallback = "") => fallback),
+        searchRecordMatchesFacets: vi.fn(() => true),
+        buildSearchFacets: vi.fn(() => []),
+        searchSuggestions: vi.fn(() => []),
+        dbSearchFilterDescriptors: vi.fn(() => []),
+        getTableColumns: vi.fn(() => []),
+        searchColumnOptions: vi.fn((value: unknown) => value),
+        tableAvailableFields: vi.fn(() => []),
+        selectedEvidenceEntries: vi.fn(() => []),
+        persistSearchPreferences: vi.fn(),
+        syncUrl: vi.fn(),
+      },
+      {
+        get: (target: Record<string, unknown>, name: string) =>
+          name in target ? target[name] : vi.fn(() => undefined),
+      },
+    );
+    const workspace = createSearchWorkspace(deps as never) as Record<
+      string,
+      (...args: unknown[]) => Promise<unknown>
+    >;
+
+    const first = workspace.runSearchWorkspace({ silent: true });
+    const second = workspace.runSearchWorkspace({ silent: true });
+    for (let i = 0; i < 8; i += 1) await Promise.resolve(); // both requests reach the API
+    expect(api).toHaveBeenCalledTimes(2);
+    expect(state.storeSearchLoading).toBe(true);
+
+    // The newer query's response arrives first, then the stale one resolves.
+    gates[1]?.({ results: [{ record: { record_id: "new", text: "n" } }] });
+    await second;
+    expect(state.storeSearchResults).toEqual([{ record: { record_id: "new", text: "n" } }]);
+
+    gates[0]?.({ results: [{ record: { record_id: "old", text: "o" } }] });
+    await first;
+    // The stale response must not overwrite the newer results or the loading flag.
+    expect(state.storeSearchResults).toEqual([{ record: { record_id: "new", text: "n" } }]);
+    expect(state.storeSearchLoading).toBe(false);
+  });
 });
