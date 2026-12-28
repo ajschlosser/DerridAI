@@ -205,6 +205,29 @@ describe("realtime client", () => {
     expect(rt.status).toBe("reconnecting");
   });
 
+  it("ignores a late close event from a socket the client already superseded", () => {
+    const rt = client();
+    rt.start();
+    latest().ready(0, 2);
+    // Heartbeat timeout: the client closes the silent socket itself and reconnects.
+    vi.advanceTimersByTime(6100);
+    expect(latest().closedWith).toBe(4000);
+    vi.runOnlyPendingTimers();
+    const fresh = latest();
+    expect(MockSocket.instances).toHaveLength(2);
+    fresh.ready(0, 2);
+    expect(rt.status).toBe("connected");
+    // Browsers can deliver the close event of a locally closed socket long after the
+    // client moved on; it must not tear down, de-grade, or replace the new connection.
+    const stale = MockSocket.instances[0];
+    stale.onclose?.({ code: 1006, reason: "" });
+    expect(rt.status).toBe("connected");
+    expect(MockSocket.instances).toHaveLength(2);
+    // The replacement connection keeps its health-check cadence.
+    vi.advanceTimersByTime(1600);
+    expect(fresh.sent.some((frame) => frame.type === "ping")).toBe(true);
+  });
+
   it("unsubscribes a topic when its last handler leaves", () => {
     const rt = client();
     rt.start();
