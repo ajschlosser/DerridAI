@@ -147,6 +147,73 @@ def test_record_decision_preserves_evidence_span_provenance(tmp_path: Path, monk
     assert store.list_semantic_memory_dirty("metadata_exemplars", scope_id="build-1")
 
 
+def test_record_decision_zero_character_offsets_survive_legacy_bridging(tmp_path: Path, monkeypatch):
+    # Zero is a legitimate character offset (the first block of a source
+    # document), so the legacy-field fallback must test for absence rather
+    # than falsiness; the current field also wins over a conflicting legacy
+    # value when both are present.
+    import app.provenance_memory as memory_module
+    import app.system_store as store_module
+
+    repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(store_module, "system_repository", repository)
+    store = SystemStore()
+    monkeypatch.setattr(memory_module, "system_store", store)
+
+    schema = MetadataSchema(
+        id="schema-1",
+        name="Notes",
+        groups=[SchemaGroup(key="discourse", label="Discourse", intro="Read it.")],
+        fields=[SchemaField(name="mood", label="Mood")],
+    )
+    record = {
+        "record_id": "r1",
+        "record_revision": 1,
+        "source_document_id": "asset-1",
+        "source_block_ids": ["b0", "b1", "b2"],
+        "source_spans": [
+            {
+                "source_document_id": "asset-1",
+                "source_unit_id": "b0",
+                "char_start": 0,
+                "char_end": 30,
+            },
+            {
+                "source_document_id": "asset-1",
+                "source_unit_id": "b1",
+                "start": 12,
+                "end": 40,
+            },
+            {
+                "source_document_id": "asset-1",
+                "source_unit_id": "b2",
+                "char_start": 0,
+                "start": 12,
+            },
+        ],
+        "metadata_evidence": {"mood": {"block_ids": ["b0", "b1", "b2"]}},
+    }
+
+    binding = persist_record_decision(
+        record=record,
+        schema=schema,
+        field_name="mood",
+        value="critical",
+    )
+
+    spans = {tuple(span.source_unit_ids): span for span in binding.evidence}
+    first = spans[("b0",)]
+    assert first.character_start == 0
+    assert first.character_end == 30
+    # A span without the current fields still bridges from the legacy shape.
+    second = spans[("b1",)]
+    assert second.character_start == 12
+    assert second.character_end == 40
+    # The authoritative zero wins over the conflicting legacy value.
+    third = spans[("b2",)]
+    assert third.character_start == 0
+
+
 def test_research_memory_reads_are_owner_scoped(tmp_path: Path):
     repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
     repository.put_response_memory({
