@@ -380,7 +380,6 @@ CURRENT REVIEWED RECORD TEXT:
         # metadata state. A stale worker counter must never manufacture blockers.
         metadata_remaining = int(issue_summary.get("records_incomplete") or 0) if issue_summary_present else max(0, metadata_total - metadata_completed)
         validation = build.get("validation") if isinstance(build.get("validation"), dict) else {}
-        _ = build.get("source_quality") if isinstance(build.get("source_quality"), dict) else {}
         publication = build.get("publication") if isinstance(build.get("publication"), dict) else None
         running = str(build.get("status") or "") in {"queued", "running"}
         stage = str(build.get("stage") or "")
