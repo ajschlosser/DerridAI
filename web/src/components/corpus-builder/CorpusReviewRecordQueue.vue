@@ -61,9 +61,12 @@ const emit = defineEmits<{
 
 const i18n = useI18nStore();
 const queueRoot = ref<HTMLElement | null>(null);
-const llmProcessedHelp = i18n.t(
-  "pdf_corpus.llm_processed_help",
-  "The metadata enrichment run finished for this record; it is now waiting for human review.",
+// A computed so the tooltip follows a locale switch while the queue stays mounted.
+const llmProcessedHelp = computed(() =>
+  i18n.t(
+    "pdf_corpus.llm_processed_help",
+    "The metadata enrichment run finished for this record; it is now waiting for human review.",
+  ),
 );
 
 const completedQueue = computed(() => {
