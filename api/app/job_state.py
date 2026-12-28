@@ -230,21 +230,31 @@ class PersistentJobStateMixin:
             if jobs:
                 job_repository.upsert_many(jobs)
 
+    def _record_checkpoint_failure(self, exc: Exception) -> None:
+        """Surface a failed checkpoint on active jobs; the loop retries next tick.
+
+        Persistence is allowed to degrade temporarily, but the failure must
+        remain visible. The trail stays bounded like every other warnings
+        list: a sustained failure must not grow the durable payload once per
+        checkpoint tick.
+        """
+        detail = f"Durable job checkpoint failed and will be retried: {exc}"
+        with self._lock:
+            for job in self._jobs.values():
+                if str(job.get("status") or "") in self.ACTIVE_STATUSES:
+                    warnings = job.setdefault("warnings", [])
+                    if detail not in warnings[-3:]:
+                        warnings.append(detail)
+                    if len(warnings) > 200:
+                        del warnings[:-200]
+
     def _persistence_loop(self) -> None:
         while True:
             time.sleep(1.0)
             try:
                 self._checkpoint_active_jobs()
             except Exception as exc:
-                # Persistence is allowed to degrade temporarily, but the failure
-                # must remain visible on active jobs and retry on the next tick.
-                detail = f"Durable job checkpoint failed and will be retried: {exc}"
-                with self._lock:
-                    for job in self._jobs.values():
-                        if str(job.get("status") or "") in self.ACTIVE_STATUSES:
-                            warnings = job.setdefault("warnings", [])
-                            if detail not in warnings[-3:]:
-                                warnings.append(detail)
+                self._record_checkpoint_failure(exc)
 
     def _remember_terminal_summary(self, job: JobPayload) -> None:
         summary = job_realtime_summary(job)
