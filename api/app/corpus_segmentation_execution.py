@@ -458,7 +458,6 @@ Return one decision for the exact boundary id. `signals` should contain compact 
         ).strip() or None
         threshold=float(profile.get("min_boundary_confidence") or 0.72)
         sizing_policy=_record_sizing_policy(request,profile)
-        _=sizing_policy["absolute_record_chars"]
         index_by_id={str(block.get("block_id") or ""):i for i,block in enumerate(blocks)}
         candidates=(
             _deterministic_boundary_candidates(blocks,profile,language)
@@ -475,7 +474,6 @@ Return one decision for the exact boundary id. `signals` should contain compact 
         deterministic_split_count=0
         deterministic_keep_count=0
         for candidate in candidates:
-            i=int(candidate.get("index") or 0)
             route=_candidate_route(candidate,profile)
             if route=="split":
                 accepted.append({**candidate,"decision":"split","confidence":1.0,"changes":[],"source":"deterministic_structural_split"})
