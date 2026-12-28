@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections import defaultdict, deque
+from collections import deque
 from typing import Any, Literal
 
 from .contracts import input_ports
@@ -127,7 +127,6 @@ class PipelineService:
         )
 
         ordering_only = ordering_only_edges(pipeline, self.registry)
-        incoming: dict[str, set[str]] = defaultdict(set)
         for stage in pipeline.stages:
             fallback_targets = {
                 stage.on_empty,
@@ -136,7 +135,6 @@ class PipelineService:
                 stage.on_error,
             } - set(stage.next)
             for target in stage.edge_targets():
-                incoming[target].add(stage.id)
                 source_spec = strategy_specs.get(stage.id)
                 target_spec = strategy_specs.get(target)
                 if source_spec is None or target_spec is None:
