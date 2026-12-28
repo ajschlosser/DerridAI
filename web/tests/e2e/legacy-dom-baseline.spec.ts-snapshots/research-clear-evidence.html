@@ -14,7 +14,21 @@
 </div>
 </div>
 </header>
-<button type="button" class="btn" aria-expanded="false" aria-controls="research-thread-browser">Research threads</button>
+<section class="research-thread-navigation research-thread-workspace-layout" aria-labelledby="research-threads-title" style="--research-workspace-block-size: <size>;">
+<h2 class="research-thread-index-title" id="research-threads-title">Research threads</h2>
+<button type="button" class="btn research-thread-list-toggle" aria-controls="research-thread-sidebar" aria-expanded="false">Research threads</button>
+<div id="research-thread-sidebar" class="research-thread-sidebar">
+<button type="button" class="btn">New question</button>
+<label>Search thread titles and questions <input type="search" maxlength="200" value="">
+</label>
+<label class="research-thread-archive-filter">
+<input type="checkbox"> Include archived threads</label>
+<nav class="research-thread-index" aria-label="Research threads">
+</nav>
+<p role="status">No research threads yet. Saved responses remain available in the Response Library.</p>
+</div>
+<div class="research-thread-primary">
+<div class="research-thread-workspace">
 <section class="research-composer-v031 card" aria-labelledby="research-compose-title">
 <header class="research-composer-heading">
 <div>
@@ -82,7 +96,7 @@
 </div>
 </section>
 </details>
-<fieldset class="research-compose-context">
+<fieldset id="researchComposerSettings" class="research-compose-context">
 <legend class="sr-only">Research context</legend>
 <div class="research-pipeline-action research-pipeline-context">
 <span>Pipeline chain</span>
@@ -104,7 +118,7 @@
 <span>Research profile</span>
 <select class="control" value="ollama-default">
 <option value="ollama-default">Local Ollama</option>
-<option value="openai-default">FreeLLM / OpenAI-compatible</option>
+<option value="openai-default">OpenAI-compatible server</option>
 </select>
 <small>gemma4:e2b</small>
 </label>
@@ -181,6 +195,9 @@
 </div>
 </aside>
 </div>
+</div>
+</div>
+</section>
 <dialog class="research-settings-dialog research-settings-studio-dialog" aria-labelledby="research-settings-title">
 <div class="research-settings-studio-shell">
 <header class="research-settings-studio-head">
