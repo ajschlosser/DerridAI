@@ -160,8 +160,22 @@ async def pdf_extract(
     page: int | None = Query(default=None, ge=1),
 ) -> dict[str, Any]:
     try:
-        data = await file.read()
-        return extract_pdf_text(data, page=page)
+        # The same upload ceiling as every other source-ingestion route: a
+        # quick text extraction must not buffer an unbounded upload in memory.
+        limit = settings.pdf_max_upload_mb * 1024 * 1024
+        chunks: list[bytes] = []
+        total = 0
+        while chunk := await file.read(1024 * 1024):
+            total += len(chunk)
+            if total > limit:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Source exceeds the {settings.pdf_max_upload_mb} MiB upload limit",
+                )
+            chunks.append(chunk)
+        return extract_pdf_text(b"".join(chunks), page=page)
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -229,6 +243,10 @@ async def create_pdf_asset(
             ),
             audio_diarization=audio_diarization,
         )
+    except HTTPException:
+        # The streaming size ceiling above answers 413; a broad handler must
+        # not mask it as a server error.
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -1036,7 +1054,6 @@ def patch_pdf_corpus_provider_profile(build_id: str, body: PdfCorpusProviderSwit
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
 
 
 @router.post("/api/pdf/corpus-builds/{build_id}/manifest/regenerate")
