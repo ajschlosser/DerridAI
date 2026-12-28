@@ -2884,10 +2884,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
     def _persist_preparation_records(
         self, build_id: str, base: list[dict[str, Any]], workers: list[dict[str, Any]],
     ) -> list[dict[str, Any]]:
-        """Merge optional preparation without replacing the canonical Record set."""
+        """Merge optional preparation without replacing the canonical Record set.
+
+        The per-record merge is unbounded IO work like the NLP passes, so check
+        cooperative cancellation at every record boundary.
+        """
         baseline = {str(row["record_id"]): row for row in base}
         allowed = self._allowed_fields(build_id)
         for worker in workers:
+            if self._cancelled(build_id):
+                raise InterruptedError("Corpus build cancelled")
             record_id = str(worker["record_id"])
             if record_id not in baseline:
                 raise ValueError("Preparation cannot introduce a new Record identity.")
@@ -2952,14 +2958,20 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         request: dict[str, Any],
     ) -> dict[str, Any]:
         """Refresh all text-bound linguistic projections without changing scholarly authority."""
+        if self._cancelled(build_id):
+            raise InterruptedError("Corpus build cancelled")
         context_epoch = self.repo.document_context(build_id, records)
         analysis_id = uuid.uuid4().hex
         schema = self._schema_for(build_id)
         language = str(manifest.get("language") or "")
-        annotation_results = [
-            annotate_record(record, schema, language=language)
-            for record in records
-        ]
+        # Per-record annotation is unbounded CPU work over the source: check cooperative
+        # cancellation at every record boundary so a cancel request unwinds within one
+        # record instead of after the full pass.
+        annotation_results = []
+        for record in records:
+            if self._cancelled(build_id):
+                raise InterruptedError("Corpus build cancelled")
+            annotation_results.append(annotate_record(record, schema, language=language))
         linguistic_annotations = annotation_run_summary(annotation_results)
         build = self.repo.get_build(build_id)
         build["linguistic_annotations"] = linguistic_annotations
@@ -2971,6 +2983,11 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 language=language,
                 request=request,
             )
+            # The whole-document pass is one uninterruptible NLP call. A cancel request that
+            # arrived during it is honored here, before projection and graph work is spent on
+            # an analysis the reviewer no longer wants.
+            if self._cancelled(build_id):
+                raise InterruptedError("Corpus build cancelled")
             analysis["analysis_id"] = analysis_id
             analysis["document_context_epoch"] = context_epoch
             if context_epoch is None or self.repo.document_context(build_id) != context_epoch:
@@ -3013,6 +3030,10 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             for warning in analysis.get("warnings") or []:
                 self._append_warning(build_id, str(warning))
             return analysis
+        except InterruptedError:
+            # Optional derived analysis must not fail corpus work, but cancellation is the
+            # reviewer's decision: let it unwind the build instead of recording "unavailable".
+            raise
         except Exception as exc:  # noqa: BLE001 - optional derived analysis must not fail corpus work
             for record in records:
                 record.pop("document_intelligence", None)
@@ -4762,7 +4783,13 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                     # A build-specific page subset must not delete embeddings for
                     # source units outside that build's documentary scope.
                     prune=not scoped_source,
+                    # Embedding a whole book's source units is bounded CPU work;
+                    # check cancellation between provider batches so a cancel
+                    # request unwinds instead of finishing the full projection.
+                    cancelled=lambda: self._cancelled(build_id),
                 )
+            except InterruptedError:
+                raise
             except Exception as exc:
                 source_embedding_projection = {
                     "status": "unavailable", "error": f"{type(exc).__name__}: {exc}"[:300],
@@ -4776,7 +4803,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             current_build["source_unit_embedding_projection"] = source_embedding_projection
             self.repo.save_build(current_build)
             memory_prefill = (
-                prefill_records(records, source_blocks, nlp_schema, self._progressive_metadata_index, build_id=build_id, registry=build_registry(self.repo, build_id, schema=nlp_schema), request=request)
+                prefill_records(records, source_blocks, nlp_schema, self._progressive_metadata_index, build_id=build_id, registry=build_registry(self.repo, build_id, schema=nlp_schema), request=request, cancelled=lambda: self._cancelled(build_id))
                 if bool(request.get("memory_prefill", True))
                 else {"status": "disabled"}
             )

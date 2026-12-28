@@ -994,3 +994,120 @@ def test_worker_progress_cannot_erase_cancelling_stage(tmp_path):
         assert terminal["stage"] == "cancelled"
     finally:
         manager._executor.shutdown(wait=True)
+
+
+def test_document_intelligence_refuses_to_start_when_cancelled(monkeypatch, tmp_path: Path):
+    """A build already marked for cancellation does no NLP work at all.
+
+    The document-intelligence stage used to start its whole-document pass even when a cancel
+    request had already been acknowledged; the refusal keeps the cancel prompt and cheap.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(10))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=10)
+    build.update(status="running", stage="document_intelligence")
+    repo.save_build(build)
+    manager.cancel(build["build_id"])
+    annotated = []
+    monkeypatch.setattr(cb, "annotate_record", lambda record, schema, *, language="": annotated.append(record) or {})
+    try:
+        with pytest.raises(InterruptedError):
+            manager._run_document_intelligence(build["build_id"], [{"record_id": "r1", "text": "x"}], {}, {})
+        assert not annotated
+    finally:
+        manager._executor.shutdown(wait=True)
+
+
+def test_document_intelligence_cancellation_unwinds_the_build(monkeypatch, tmp_path: Path):
+    """A cancel request during per-record NLP annotation ends the build as cancelled.
+
+    The stage runs unbounded neural NLP over the whole source; without cooperative checks the
+    acknowledged cancel would sit unanswered until every record had been annotated.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(30))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=30)
+    build_id = build["build_id"]
+    annotated = []
+
+    def cancel_on_first_record(record, schema, *, language=""):
+        annotated.append(record)
+        manager.cancel(build_id)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(cb, "annotate_record", cancel_on_first_record)
+    try:
+        manager._run(build_id, {"provider": "ollama", "model": "test"})
+    finally:
+        manager._executor.shutdown(wait=True)
+    refreshed = repo.get_build(build_id)
+    assert annotated, "annotation must have started before the cancel arrived"
+    assert refreshed["status"] == "cancelled"
+    assert refreshed["stage"] == "cancelled"
+    assert refreshed["resumable"] is True
+    assert not refreshed.get("pause_requested")
+
+
+def test_document_intelligence_cancellation_during_whole_document_pass_propagates(monkeypatch, tmp_path: Path):
+    """A cancel arriving during the uninterruptible whole-document call still unwinds.
+
+    The optional-analysis error handler records provider failures as "unavailable"; it must
+    not swallow a cancellation the same way.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(30))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=30)
+    build_id = build["build_id"]
+
+    def cancel_during_pass(records, **kwargs):
+        manager.cancel(build_id)
+        return {"status": "ok"}
+
+    monkeypatch.setattr(cb, "analyze_document", cancel_during_pass)
+    try:
+        manager._run(build_id, {"provider": "ollama", "model": "test"})
+    finally:
+        manager._executor.shutdown(wait=True)
+    refreshed = repo.get_build(build_id)
+    assert refreshed["status"] == "cancelled"
+    assert refreshed["stage"] == "cancelled"
+    assert refreshed.get("error") == "Corpus build cancelled"
+    checkpoint = repo.load_checkpoint(build_id, "document_intelligence", {})
+    assert not checkpoint or checkpoint.get("status") != "unavailable"
+
+
+def test_cancellation_during_source_embedding_unwinds_the_build(monkeypatch, tmp_path: Path):
+    """A cancel during source-unit embedding ends the build as cancelled.
+
+    The projection's generic failure handler reports an unavailable index and continues the
+    build; it must not swallow a cancellation the same way.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(30))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=30)
+    build_id = build["build_id"]
+
+    class CancelledProjection:
+        def __init__(self, store):
+            self.store = types.SimpleNamespace(default_embedding_spec=lambda: ("ollama", "bge-m3"))
+
+        def sync(self, *args, **kwargs):
+            raise InterruptedError("Corpus build cancelled")
+
+    monkeypatch.setattr(cb, "SourceEmbeddingProjection", CancelledProjection)
+    try:
+        manager._run(build_id, {"provider": "ollama", "model": "test"})
+    finally:
+        manager._executor.shutdown(wait=True)
+    refreshed = repo.get_build(build_id)
+    assert refreshed["status"] == "cancelled"
+    assert refreshed["stage"] == "cancelled"
+    assert refreshed.get("error") == "Corpus build cancelled"

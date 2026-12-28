@@ -219,3 +219,11 @@ def test_adjudication_cache_dedupes_equivalent_prior_values(monkeypatch):
     row = cache.suggestions(record_id="r1", text="t", field="speaker", cardinality="single")
     assert row["latest_value"] == "J.P. Dingus"  # exactly what the reviewer chose
     assert len(row["prior_values"]) == 2
+
+
+def test_cancellation_propagates_instead_of_being_reported_unavailable():
+    with pytest.raises(InterruptedError):
+        mp.prefill_records(
+            records(), BLOCKS, default_schema(), FakeIndex([]),
+            build_id="b-new", cancelled=lambda: True,
+        )

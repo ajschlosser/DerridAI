@@ -331,6 +331,36 @@ def test_repeated_conflicts_fail_visibly_without_partial_row_write(prepared, mon
     assert repo.load_records(bid) == base
 
 
+def test_cancelled_build_unwinds_the_preparation_merge_without_writing(prepared):
+    """The merge loop is unbounded per-record IO, so a cancel must unwind at a boundary."""
+    repo, bid, manager = prepared
+    base = repo.load_records(bid)
+    build = repo.get_build(bid)
+    build["cancel_requested"] = True
+    repo.save_build(build)
+    with pytest.raises(InterruptedError, match="cancelled"):
+        manager._persist_preparation_records(bid, base, annotate(base))
+    assert repo.load_records(bid) == base
+
+
+def test_preparation_merge_stops_at_the_next_record_after_cancellation(prepared, monkeypatch):
+    repo, bid, manager = prepared
+    base = repo.load_records(bid)
+    checks = 0
+
+    def cancel_after_first_record(_build_id):
+        nonlocal checks
+        checks += 1
+        return checks > 1
+
+    monkeypatch.setattr(manager, "_cancelled", cancel_after_first_record)
+    with pytest.raises(InterruptedError, match="cancelled"):
+        manager._persist_preparation_records(bid, base, annotate(base))
+    rows = repo.load_records(bid)
+    assert rows[0]["document_intelligence"]["status"] == "ready"
+    assert "document_intelligence" not in rows[1]
+
+
 @pytest.mark.parametrize("change", ["text", "revision", "source", "identity"])
 def test_preparation_cannot_mutate_documentary_contract(prepared, change):
     repo, bid, manager = prepared
