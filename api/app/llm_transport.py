@@ -467,7 +467,7 @@ def chat_complete(
             fallback["format"] = "json"
             status, content, detail, finish_reason = ollama_stream_once(fallback)
         if status >= 400:
-            raise RuntimeError(f"Ollama returned HTTP {status}: {detail}")
+            raise _provider_request_error_from_raw(status, detail, prefix="Ollama")
         return complete(content, finish_reason)
 
     with httpx.Client(timeout=timeout) as client:
