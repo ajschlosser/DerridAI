@@ -1183,8 +1183,7 @@ def migrate_record_assertions(record: dict[str, Any], schema: Any | None = None)
             status_assertion_id = str(status.get("assertion_id") or "")
             if status_assertion_id:
                 continue
-        existing_named = existing_current if existing_current is not None else None
-        field_id = existing_named.field_id if existing_named is not None else field_identity(name, schema)
+        field_id = existing_current.field_id if existing_current is not None else field_identity(name, schema)
         value = record.get(name)
         assertion = _legacy_assertion(record, name, value, status, schema=schema, evidence=evidence_map.get(name))
         if assertion is not None and assertion.field_id != field_id:
@@ -1287,6 +1286,13 @@ def validate_projection(record: dict[str, Any]) -> list[str]:
     for field_id in _assertions(record):
         assertion = current_assertion(record, field_id)
         if assertion is None or not assertion.field_name:
+            continue
+        if assertion.container_field_id is not None:
+            # Repeatable member assertions are authoritative provenance for the
+            # structured container, not additional top-level fields; they carry
+            # the container's field_name but project into its rows (see
+            # project_record_assertions), so a top-level drift comparison would
+            # compare a member value against the whole container projection.
             continue
         if assertion.value_status == "present":
             expected = assertion.value
