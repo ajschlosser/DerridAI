@@ -53,7 +53,6 @@ class DataResource:
         return bool(self.capability) and self.capability in subscriber.capabilities
 
 
-
 def follows_any_resource(subscriber: Subscriber) -> bool:
     """Whether the subscriber may follow at least one data resource."""
     return any(spec.allows(subscriber) for spec in DATA_RESOURCES.values())
