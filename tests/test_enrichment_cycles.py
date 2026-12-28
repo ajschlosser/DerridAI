@@ -78,6 +78,23 @@ def test_trash_quality_counts_high_text_noise() -> None:
     assert report["noise_unusable_threshold"] == 45
 
 
+def test_trash_quality_survives_malformed_noise_threshold() -> None:
+    """A non-numeric persisted threshold falls back to the default instead of crashing.
+
+    The score parse already guards TypeError/ValueError and
+    threshold_from_records guards the same way; the report must not raise on a
+    corrupted text_noise dict.
+    """
+    rows = [
+        {"record_id": "good", "text": "A sufficiently legible scholarly passage with normal words."},
+        {"record_id": "noisy", "text": "enough letters here to skip sparse-text heuristics on this row",
+         "text_noise": {"score": 80, "threshold": "corrupted"}},
+    ]
+    report = cb._trash_quality_report(rows)
+    assert report["trash_record_count"] == 1
+    assert "high_text_noise" in report["records"][0]["reasons"]
+
+
 
 class InlineExecutor:
     """Runs submitted work immediately so worker behavior is deterministic."""
