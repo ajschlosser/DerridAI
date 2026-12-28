@@ -2960,22 +2960,52 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         """Refresh all text-bound linguistic projections without changing scholarly authority."""
         if self._cancelled(build_id):
             raise InterruptedError("Corpus build cancelled")
+        # A DI pass owns its own telemetry: clear the previous attempt's counters first so a
+        # resumed or rerun pass never presents the earlier run's progress as its own.
+        self._update(
+            build_id,
+            document_intelligence_total=0,
+            document_intelligence_annotated=0,
+            document_intelligence_phase="",
+            preparation_merge_total=0,
+            preparation_merge_completed=0,
+        )
+        profile = str(request.get("document_intelligence_profile") or "scholarly")
         context_epoch = self.repo.document_context(build_id, records)
         analysis_id = uuid.uuid4().hex
         schema = self._schema_for(build_id)
         language = str(manifest.get("language") or "")
-        # Per-record annotation is unbounded CPU work over the source: check cooperative
-        # cancellation at every record boundary so a cancel request unwinds within one
-        # record instead of after the full pass.
+        # Per-record annotation and the whole-document pass are unbounded CPU work: neural NLP
+        # over every character of the source. Check cooperative cancellation at every record
+        # boundary so a cancel request unwinds within one record instead of after the full pass.
+        # The "none" profile is the reviewer's explicit Off decision, and analyze_document alone
+        # would still leave the equally unbounded per-record pass running, so both passes skip.
         annotation_results = []
-        for record in records:
-            if self._cancelled(build_id):
-                raise InterruptedError("Corpus build cancelled")
-            annotation_results.append(annotate_record(record, schema, language=language))
+        if profile != "none":
+            total = len(records)
+            # The stage owns progress 0.40-0.42 and the record pass is the part that takes
+            # minutes, so report sub-progress and a live counter inside it; the whole-document
+            # analysis is one uninterruptible call and stays flat. Persistence is throttled so
+            # the pass does not rewrite build.json for every record.
+            report_every = max(1, total // 20)
+            for index, record in enumerate(records, start=1):
+                if self._cancelled(build_id):
+                    raise InterruptedError("Corpus build cancelled")
+                annotation_results.append(annotate_record(record, schema, language=language))
+                if index == total or index % report_every == 0:
+                    self._update(
+                        build_id,
+                        progress=round(0.40 + 0.01 * (index / total), 6),
+                        document_intelligence_total=total,
+                        document_intelligence_annotated=index,
+                        document_intelligence_phase="annotating",
+                    )
         linguistic_annotations = annotation_run_summary(annotation_results)
-        build = self.repo.get_build(build_id)
-        build["linguistic_annotations"] = linguistic_annotations
-        self.repo.save_build(build)
+        self._update(
+            build_id,
+            linguistic_annotations=linguistic_annotations,
+            document_intelligence_phase="analyzing" if profile != "none" else "",
+        )
         try:
             analysis = analyze_document(
                 records,

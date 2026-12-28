@@ -1082,6 +1082,114 @@ def test_document_intelligence_cancellation_during_whole_document_pass_propagate
     assert not checkpoint or checkpoint.get("status") != "unavailable"
 
 
+def test_document_intelligence_none_profile_skips_record_annotation(monkeypatch, tmp_path: Path):
+    """The "Off" profile skips the per-record pass too, not just the whole-document analysis.
+
+    ``analyze_document`` returns immediately for profile "none", but the per-record annotation
+    loop is the same unbounded CPU work over the source. Leaving it running meant "Off" still
+    cost minutes of NLP and filled records with candidates the reviewer had turned off.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(10))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=10)
+    build_id = build["build_id"]
+    # Stale counters from an earlier attempt must not survive into a new DI pass.
+    build.update(
+        status="running", stage="document_intelligence",
+        document_intelligence_total=414, document_intelligence_annotated=60,
+        document_intelligence_phase="annotating",
+    )
+    repo.save_build(build)
+    annotated = []
+    monkeypatch.setattr(
+        cb, "annotate_record",
+        lambda record, schema, *, language="": annotated.append(record["record_id"]) or {},
+    )
+    analyzed = []
+
+    def spy_analyze(records, **kwargs):
+        analyzed.append(len(records))
+        return {"status": "skipped", "profile": "none"}
+
+    monkeypatch.setattr(cb, "analyze_document", spy_analyze)
+    monkeypatch.setattr(cb, "project_annotations_to_records", lambda records, analysis: {})
+    monkeypatch.setattr(cb, "build_semantic_content_graph", lambda records, analysis, **kwargs: {"summary": {}})
+    monkeypatch.setattr(cb, "build_registry", lambda *args, **kwargs: {})
+    try:
+        manager._run_document_intelligence(
+            build_id,
+            [{"record_id": "r1", "text": "x"}, {"record_id": "r2", "text": "y"}],
+            {},
+            {"document_intelligence_profile": "none"},
+        )
+    finally:
+        manager._executor.shutdown(wait=True)
+    assert not annotated, "the Off profile must not spend per-record NLP"
+    assert analyzed == [2], "the stage must still run to completion with a skipped analysis"
+    refreshed = repo.get_build(build_id)
+    assert refreshed.get("document_intelligence_phase") == ""
+    assert refreshed.get("document_intelligence_total") == 0, "stale counters must not survive the pass"
+    assert refreshed.get("document_intelligence_annotated") == 0
+
+
+def test_document_intelligence_record_pass_reports_live_progress(monkeypatch, tmp_path: Path):
+    """The record pass reports sub-progress and a live counter instead of freezing at the stage floor.
+
+    The DI stage used to sit at its 0.40 floor for the whole minutes-long annotation pass,
+    which read as a hung build. The loop now advances progress inside its 0.40-0.41 slice and
+    persists an annotated-records counter the operations surface can show.
+    """
+    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    _install_asset(repo, _blocks(50))
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build = _build(repo, blocks=50)
+    build_id = build["build_id"]
+    build.update(status="running", stage="document_intelligence", progress=0.40)
+    repo.save_build(build)
+    seen = []
+    real_update = manager._update
+
+    def spy_update(bid, **changes):
+        # The pass starts by clearing stale telemetry; only counted loop reports carry progress.
+        if "document_intelligence_annotated" in changes and changes.get("progress") is not None:
+            seen.append((
+                changes["document_intelligence_annotated"],
+                changes.get("progress"),
+                changes.get("document_intelligence_phase"),
+            ))
+        return real_update(bid, **changes)
+
+    monkeypatch.setattr(manager, "_update", spy_update)
+    monkeypatch.setattr(cb, "annotate_record", lambda record, schema, *, language="": {"status": "ok"})
+    monkeypatch.setattr(
+        cb, "analyze_document",
+        lambda records, **kwargs: {"status": "ok", "profile": "scholarly"},
+    )
+    monkeypatch.setattr(cb, "project_annotations_to_records", lambda records, analysis: {})
+    monkeypatch.setattr(cb, "build_semantic_content_graph", lambda records, analysis, **kwargs: {"summary": {}})
+    monkeypatch.setattr(cb, "build_registry", lambda *args, **kwargs: {})
+    records = [{"record_id": f"r{i}", "text": f"text {i}"} for i in range(50)]
+    try:
+        manager._run_document_intelligence(build_id, records, {}, {})
+    finally:
+        manager._executor.shutdown(wait=True)
+    # report_every = 50 // 20 = 2: a checkpoint every second record, plus the final one.
+    assert [done for done, _, _ in seen] == list(range(2, 51, 2))
+    progresses = [progress for _, progress, _ in seen]
+    assert all(0.40 <= progress <= 0.41 for progress in progresses)
+    assert progresses == pytest.approx(sorted(progresses)), "sub-progress must be monotonic"
+    assert progresses[-1] == pytest.approx(0.41)
+    assert {phase for _, _, phase in seen} == {"annotating"}
+    refreshed = repo.get_build(build_id)
+    assert refreshed["document_intelligence_total"] == 50
+    assert refreshed["document_intelligence_annotated"] == 50
+    assert refreshed["document_intelligence_phase"] == "analyzing"
+    assert refreshed["linguistic_annotations"]
+
+
 def test_cancellation_during_source_embedding_unwinds_the_build(monkeypatch, tmp_path: Path):
     """A cancel during source-unit embedding ends the build as cancelled.
 
