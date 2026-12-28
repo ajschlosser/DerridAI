@@ -283,6 +283,7 @@ class ReviewActionsMixin:
         self.repo.save_checkpoint(build_id, "review_history", {"undo": undo[-40:], "redo": []})
 
 
+    # Backward-compatible internal alias for older call sites in this source tree.
     def _save_review_undo(self, build_id: str, records: list[dict[str, Any]], *, action: str, selected_record_id: str) -> None:
         self._push_review_history(build_id, records, action=action, selected_record_id=selected_record_id)
 

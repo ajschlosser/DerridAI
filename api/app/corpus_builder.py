@@ -648,60 +648,6 @@ def apply_automatic_text_cleanup(records: list[dict[str, Any]], rules: list[str]
     }
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def metric_stage_of(schema_name: str) -> str:
     """Which part of a build a model call belongs to, for words in the UI."""
     return (
@@ -3505,16 +3451,6 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             if offset >= listing["total"]:
                 break
 
-
-
-
-
-
-
-
-
-
-
     def _adaptive_family_should_skip(self, build_id: str | None, family: str, request: dict[str, Any]) -> tuple[bool, str]:
         # A selective user-requested rerun is an explicit instruction and must
         # bypass the build's automatic low-yield routing policy.
@@ -4270,28 +4206,6 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             "applied_missing_fields": applied,
         }
         return manifest
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     def _llm_text_noise_pass(
         self,
@@ -5963,12 +5877,6 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         if layout.get("main_text_pdf_start") == start_page:
             return
         self.repo.update_document_layout(asset_id, {**layout, "main_text_pdf_start": start_page})
-
-
-
-
-    # Backward-compatible internal alias for older call sites in this source tree.
-
 
     def create_unfinished_export(self, build_id: str) -> dict[str, Any]:
         """Create an inspectable point-in-time archive without publishing it.

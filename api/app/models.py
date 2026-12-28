@@ -683,8 +683,6 @@ class PdfCorpusProviderConfig(BaseModel):
     generation: OllamaTouchupOptions | None = None
 
 
-
-
 class PdfCorpusStageLimits(BaseModel):
     """Per-build structured-output budgets for corpus construction stages.
 

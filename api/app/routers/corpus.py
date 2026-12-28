@@ -400,8 +400,6 @@ def patch_audio_voice_assignments(asset_id: str, body: PdfAudioVoiceAssignments)
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-
-
 @router.patch("/api/pdf/assets/{asset_id}/page-labels")
 def patch_pdf_asset_page_labels(asset_id: str, body: PdfPageLabelsPatch) -> dict[str, Any]:
     try:
@@ -1515,8 +1513,6 @@ def undo_pdf_corpus_review_edit(build_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-
-
 @router.post("/api/pdf/corpus-builds/{build_id}/review/redo")
 def redo_pdf_corpus_review_edit(build_id: str) -> dict[str, Any]:
     try:
@@ -1535,8 +1531,6 @@ def merge_pdf_corpus_record(build_id: str, record_id: str, body: PdfCorpusRecord
         raise HTTPException(status_code=404, detail="Corpus record not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
 
 
 @router.get("/api/pdf/corpus-builds/{build_id}/retired-records")
