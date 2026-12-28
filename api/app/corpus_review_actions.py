@@ -374,13 +374,16 @@ class ReviewActionsMixin:
         previous_record = json.loads(json.dumps(target))
         self._assert_human_review_available(build_id, target)
         current_revision = self._assert_record_revision(target, expected_revision)
-        self._push_record_review_history(build_id, action="disposition", record_id=record_id, previous_record=previous_record)
         profile = self._profile_for(build_id)
         _sync_record_metadata_state(target, profile)
         if disposition == "accepted" and target.get("source_quality_issues"):
             raise ValueError("Resolve the source extraction problem before accepting this record.")
         if disposition == "accepted" and (list(target.get("metadata_review_fields") or []) or list(target.get("metadata_incomplete_fields") or [])):
             raise ValueError("Resolve the queued record metadata before accepting this record.")
+        # Snapshot only an operation that will actually be applied: a blocked
+        # acceptance raises here, and an undo entry for it would later be
+        # applied as a no-op revision bump.
+        self._push_record_review_history(build_id, action="disposition", record_id=record_id, previous_record=previous_record)
         promoted_fields: list[str] = []
         if disposition == "accepted":
             schema = self._schema_for(build_id)
@@ -674,10 +677,12 @@ class ReviewActionsMixin:
         previous_record = json.loads(json.dumps(target))
         self._assert_human_review_available(build_id, target, text_only=True)
         current_revision = self._assert_record_revision(target, expected_revision)
-        self._push_record_review_history(build_id, action="text_edit", record_id=record_id, previous_record=previous_record)
         cleaned = str(text or "").strip()
         if not cleaned:
             raise ValueError("Reviewed record text cannot be empty.")
+        # Snapshot only after the edit will be applied; a rejected empty save
+        # must leave no undo entry.
+        self._push_record_review_history(build_id, action="text_edit", record_id=record_id, previous_record=previous_record)
         if "source_extracted_text" not in target:
             target["source_extracted_text"] = str(target.get("text") or "")
         previous = str(target.get("text") or "")
@@ -1643,7 +1648,6 @@ class ReviewActionsMixin:
         current_revision = int(target.get("record_revision") or 1)
         if expected_revision is not None and current_revision != int(expected_revision):
             raise ValueError("This record changed after it was opened. Reload it before editing evidence.")
-        self._push_record_review_history(build_id, action="evidence_edit", record_id=record_id, previous_record=previous_record)
         allowed_ids = set(map(str, target.get("source_unit_ids") or []))
         allowed_ids.update(map(str, target.get("source_block_ids") or []))
         unique_ids = list(dict.fromkeys(map(str, block_ids)))
@@ -1658,6 +1662,9 @@ class ReviewActionsMixin:
             unknown = [i for i in external_ids if i not in asset_ids]
             if unknown:
                 raise ValueError("Evidence blocks must come from this build's source: " + ", ".join(unknown[:10]))
+        # Snapshot only after every binding validation passed; a rejected
+        # binding must leave no undo entry.
+        self._push_record_review_history(build_id, action="evidence_edit", record_id=record_id, previous_record=previous_record)
         knowledge = source_kind == "reviewer_knowledge"
         if knowledge:
             # The reviewer answers from their own knowledge: no span is cited, and the entry says so plainly.
