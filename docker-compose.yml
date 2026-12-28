@@ -199,7 +199,17 @@ services:
       - "${OLLAMA_PORT:-11434}:11434"
     volumes:
       - ./data/ollama:/root/.ollama
-    gpus: all
+    # Direct CDI device request instead of `gpus: all`: Docker 29.x's gpus-to-CDI
+    # conversion fails with "AMD CDI spec not found" on hosts whose only GPU is
+    # NVIDIA, even when /var/run/cdi/nvidia.yaml is valid. The CDI device works.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: cdi
+              device_ids:
+                - nvidia.com/gpu=all
+              capabilities: ["gpu"]
     restart: unless-stopped
 
   # Opt-in Chroma server. Run with:
