@@ -108,7 +108,7 @@ describe("db presence upsert Chroma ids", () => {
     ];
     const state = {
       activeStore: "f2-cache-store",
-      upsertIgnored: {},
+      upsertIgnored: {} as Record<string, Record<string, string>>,
       files: [file],
       upsertJobApplied: undefined,
       storePresence: undefined,

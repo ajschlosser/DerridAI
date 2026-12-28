@@ -174,7 +174,7 @@ describe("search workspace commands", () => {
           name in target ? target[name] : vi.fn(() => undefined),
       },
     );
-    const workspace = createSearchWorkspace(deps as never) as Record<
+    const workspace = createSearchWorkspace(deps as never) as unknown as Record<
       string,
       (...args: unknown[]) => Promise<unknown>
     >;
