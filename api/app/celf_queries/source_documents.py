@@ -33,7 +33,7 @@ from ..services import capture_store
 from .access import AccessContext, InvalidQuery, NotFound
 
 MAX_SOURCE_UNIT_PAGE = 1000
-MAX_DOCUMENT_PAGE_PAGE = 500
+MAX_DOCUMENT_PAGES_PER_PAGE = 500
 MAX_SOURCE_UNIT_IDS = 500
 
 
@@ -234,7 +234,7 @@ def document_pages(
     )
     pages = list(payload.get("pages") or [])
     offset = max(0, int(offset))
-    limit = max(1, min(MAX_DOCUMENT_PAGE_PAGE, int(limit)))
+    limit = max(1, min(MAX_DOCUMENT_PAGES_PER_PAGE, int(limit)))
     return {
         "items": pages[offset : offset + limit],
         "total": len(pages),

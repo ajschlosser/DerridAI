@@ -14,6 +14,13 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
+"""Generate the fixed publication-acceptance fixtures (local HTML, provider HTML, nginx bundle).
+
+Uses in-memory fixture sources instead of a real corpus so acceptance runs are
+deterministic and never touch production stores. Run
+``scripts/check_publication_artifacts.sh`` against the nginx bundle afterwards.
+"""
+
 from __future__ import annotations
 
 import argparse

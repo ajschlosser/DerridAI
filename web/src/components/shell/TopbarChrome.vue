@@ -56,7 +56,12 @@ const emit = defineEmits<{
 const compact = useMatchMedia("(max-width: 650px)");
 const i18n = useI18nStore();
 const helpOpen = ref(false);
-const storedOperationsMode = localStorage.getItem("derridai.operations-dock-mode");
+let storedOperationsMode: string | null = null;
+try {
+  storedOperationsMode = localStorage.getItem("derridai.operations-dock-mode");
+} catch {
+  // Browser storage can be unavailable in hardened/private contexts.
+}
 const operationsDocked = ref(storedOperationsMode !== "floating");
 document.documentElement.dataset.operationsDockMode = operationsDocked.value
   ? "docked"
@@ -185,7 +190,11 @@ function handleOperationsClick(event: MouseEvent) {
 function setOperationsMode(mode: "floating" | "docked") {
   clearOperationsClickTimer();
   operationsDocked.value = mode === "docked";
-  localStorage.setItem("derridai.operations-dock-mode", mode);
+  try {
+    localStorage.setItem("derridai.operations-dock-mode", mode);
+  } catch {
+    // Browser storage can be unavailable in hardened/private contexts.
+  }
   document.documentElement.dataset.operationsDockMode = mode;
   setOperationsOpen(false);
   if (mode === "docked") collapseOperationsForDockedMode();

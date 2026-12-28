@@ -92,6 +92,8 @@ def backfill_field_evidence(value: Any, blocks: list[dict[str, Any]]) -> dict[st
         "method": METHOD,
         "score": picks[0]["score"],
     }
+
+
 _TOKEN = re.compile(r"\w+", re.UNICODE)
 
 

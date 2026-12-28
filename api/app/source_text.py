@@ -266,7 +266,6 @@ def _blocks_with_detected_pages(
     markers = detection.markers
     marker_lines = {m.line for m in markers if m.standalone}
     inline_lines = sorted({m.line for m in markers if not m.standalone})
-    by_line = {m.line: m.value for m in markers}
     ordered = sorted(markers, key=lambda m: m.line)
     end_convention = detection.convention == "end"
 
@@ -349,7 +348,6 @@ def _blocks_with_detected_pages(
     close_page()
     if not any(block["type"] == "paragraph" for block in blocks):
         return None
-    del by_line
     return blocks, pages
 
 

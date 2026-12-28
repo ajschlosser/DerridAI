@@ -137,20 +137,28 @@ class UpsertJobManager(PersistentJobStateMixin):
         for job_id in to_resume:
             self._executor.submit(self._run_from_spool, job_id)
 
+    def _active_job(self) -> dict[str, Any] | None:
+        """The resident job holding the single-sync admission slot (under lock)."""
+        return next((
+            job for job in self._jobs.values()
+            if job.get("status") in {"queued", "running", "cancelling"}
+        ), None)
+
+    @staticmethod
+    def _admission_error(active: dict[str, Any]) -> str:
+        return (
+            f"Another vector sync is already active ({active.get('label') or active.get('id')}). "
+            "Wait for it to finish or cancel it before starting another sync."
+        )
+
     def create(self, body: UpsertJobCreate, *, owner: str | None = None) -> dict[str, Any]:
         # Large corpus syncs are durable background operations. Admit only one
         # full-record payload at a time so a queue of huge browser submissions
         # cannot retain several corpora in process memory simultaneously.
         with self._lock:
-            active = next((
-                job for job in self._jobs.values()
-                if job.get("status") in {"queued", "running", "cancelling"}
-            ), None)
+            active = self._active_job()
             if active is not None:
-                raise ValueError(
-                    f"Another vector sync is already active ({active.get('label') or active.get('id')}). "
-                    "Wait for it to finish or cancel it before starting another sync."
-                )
+                raise ValueError(self._admission_error(active))
         job_id = str(uuid.uuid4())
         snapshot_hasher = hashlib.sha256()
         source_works = list(dict.fromkeys([*(body.source_works or []), *[
@@ -212,13 +220,29 @@ class UpsertJobManager(PersistentJobStateMixin):
         # summary, while the spool makes large builds restart-resumable without
         # retaining an entire corpus payload in the executor closure.
         self._write_spool(job_id, body)
+        rejection = ""
+        with self._lock:
+            # Authoritative admission. The early check above is only a fast
+            # path: the spool write runs without the lock, so two concurrent
+            # creates could both pass it. This re-check and the insert share
+            # one critical section, so at most one create is admitted.
+            active = self._active_job()
+            if active is not None:
+                rejection = self._admission_error(active)
+            else:
+                self._jobs[job_id] = job
+        if rejection:
+            self._remove_spool(job_id)
+            raise ValueError(rejection)
         try:
             self._store.set_build_status(body.store_name, "queued")
-            with self._lock:
-                self._jobs[job_id] = job
             self._persist_job(job_id)
             self._executor.submit(self._run_from_spool, job_id)
         except Exception as exc:
+            # Never leave an admitted job behind without a spool or an
+            # executor task: it would block every later sync as a phantom.
+            with self._lock:
+                self._jobs.pop(job_id, None)
             self._remove_spool(job_id)
             try:
                 self._store.fail_sync(body.store_name, "Vector build could not be queued.")

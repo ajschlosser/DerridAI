@@ -32,6 +32,16 @@ function liveClient() {
   return client;
 }
 
+/** Drive the client down to fallback polling, the sequence the poll tests share. */
+async function toFallback(client: RealtimeClient) {
+  MockSocket.instances[0].serverClose(1006);
+  for (let i = 0; i < 3; i += 1) {
+    MockSocket.instances[MockSocket.instances.length - 1].serverClose(1006);
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(client.live).toBe(false);
+}
+
 describe("followResource", () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -70,11 +80,7 @@ describe("followResource", () => {
     expect(refresh).not.toHaveBeenCalled();
 
     // A transport failure still falls back to the authoritative read path.
-    MockSocket.instances[0].serverClose(1006);
-    for (let i = 0; i < 3; i += 1) {
-      MockSocket.instances[MockSocket.instances.length - 1].serverClose(1006);
-      await vi.advanceTimersByTimeAsync(0);
-    }
+    await toFallback(client);
     await vi.advanceTimersByTimeAsync(1000);
     expect(refresh).toHaveBeenCalledTimes(1);
   });
@@ -84,12 +90,7 @@ describe("followResource", () => {
     let done = false;
     const refresh = vi.fn(async () => {});
     followResource({ client, topic: "job:a", refresh, fallbackMs: 1000, isDone: () => done });
-    MockSocket.instances[0].serverClose(1006);
-    for (let i = 0; i < 3; i += 1) {
-      MockSocket.instances[MockSocket.instances.length - 1].serverClose(1006);
-      await vi.advanceTimersByTimeAsync(0);
-    }
-    expect(client.live).toBe(false);
+    await toFallback(client);
     await vi.advanceTimersByTimeAsync(1000);
     expect(refresh).toHaveBeenCalledTimes(1);
     done = true;
@@ -107,5 +108,43 @@ describe("followResource", () => {
     MockSocket.instances[0].frame(jobEvent(1, 1, { id: "a" }));
     await vi.advanceTimersByTimeAsync(1000);
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("survives a rejecting refresh and keeps the fallback chain alive", async () => {
+    const client = liveClient();
+    let calls = 0;
+    const refresh = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) throw new Error("transient network failure");
+    });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    followResource({ client, topic: "job:a", refresh, fallbackMs: 1000 });
+    await toFallback(client);
+    // The first fallback tick rejects; the chain must re-arm for the next tick.
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toBe(2);
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("stops following when isDone turns true during a refresh", async () => {
+    const client = liveClient();
+    let done = false;
+    let calls = 0;
+    const refresh = vi.fn(async () => {
+      calls += 1;
+      if (calls === 2) done = true;
+    });
+    followResource({ client, topic: "job:a", refresh, fallbackMs: 1000, isDone: () => done });
+    await toFallback(client);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toBe(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toBe(2);
+    // isDone stopped the follow: no third refresh runs.
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(calls).toBe(2);
   });
 });

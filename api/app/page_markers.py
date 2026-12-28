@@ -219,7 +219,6 @@ def _running_header_candidates(lines: list[str]) -> list[Candidate]:
     return [Candidate(0, i, n, "header", False, True, 0.8) for i, n, title in rows if title in common]
 
 
-
 def _best_chain(
     candidates: list[Candidate],
     max_gap: int = 12,
@@ -419,7 +418,6 @@ MAX_LLM_CANDIDATES = 120
 _LLM_LINE = re.compile(r"(?:\d|\b(?:page|pg|p)\b|^[ivxlcdm]{1,8}[.)]?$)", re.I)
 
 
-
 def llm_candidates(
     text: str,
     limit: int = MAX_LLM_CANDIDATES,
@@ -498,7 +496,6 @@ def _value_in(line: str) -> tuple[int, bool] | None:
         if value:
             return value, False
     return None
-
 
 
 def detect_with_llm(text: str, ask: Any) -> Detection:

@@ -225,8 +225,6 @@ merely because it discusses the same concept. Return empty IDs if unsupported.""
     return {"mode": body.mode, "match": match, "model": model}
 
 
-
-
 def _catalog_text(value: Any) -> str:
     if value is None:
         return ""

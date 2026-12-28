@@ -40,7 +40,13 @@ export const useI18nStore = defineStore("i18n", () => {
   const browserLocale = ref("");
   const missingBrowserLocale = ref("");
   const browserTimeZone = ref(detectBrowserTimeZone());
-  const timeZonePreference = ref(localStorage.getItem(TIME_ZONE_STORAGE_KEY) || AUTO_TIME_ZONE);
+  let storedTimeZonePreference = AUTO_TIME_ZONE;
+  try {
+    storedTimeZonePreference = localStorage.getItem(TIME_ZONE_STORAGE_KEY) || AUTO_TIME_ZONE;
+  } catch {
+    // Browser storage can be unavailable in hardened/private contexts.
+  }
+  const timeZonePreference = ref(storedTimeZonePreference);
   const timeZone = computed(() => resolveTimeZone(timeZonePreference.value, browserTimeZone.value));
   const timeZones = computed(() => supportedTimeZones(browserTimeZone.value));
   const languages = ref<LanguageInfo[]>([]);
@@ -110,7 +116,11 @@ export const useI18nStore = defineStore("i18n", () => {
       dictionary.value = data.dictionary || {};
       baseDictionary.value = base.dictionary || {};
       if (options.persist !== false) {
-        localStorage.setItem(LOCALE_STORAGE_KEY, data.code);
+        try {
+          localStorage.setItem(LOCALE_STORAGE_KEY, data.code);
+        } catch {
+          // Browser storage can be unavailable in hardened/private contexts.
+        }
         missingBrowserLocale.value = "";
       }
       document.documentElement.lang = data.code;
@@ -137,13 +147,22 @@ export const useI18nStore = defineStore("i18n", () => {
       requested === AUTO_TIME_ZONE || supportedTimeZones(browserTimeZone.value).includes(requested)
         ? requested
         : AUTO_TIME_ZONE;
-    localStorage.setItem(TIME_ZONE_STORAGE_KEY, timeZonePreference.value);
+    try {
+      localStorage.setItem(TIME_ZONE_STORAGE_KEY, timeZonePreference.value);
+    } catch {
+      // Browser storage can be unavailable in hardened/private contexts.
+    }
     document.documentElement.dataset.timeZone = timeZone.value;
   }
 
   async function refreshLanguagesFromEvent() {
     await loadLanguages();
-    const saved = localStorage.getItem(LOCALE_STORAGE_KEY) || "";
+    let saved = "";
+    try {
+      saved = localStorage.getItem(LOCALE_STORAGE_KEY) || "";
+    } catch {
+      // Browser storage can be unavailable in hardened/private contexts.
+    }
     const savedLanguage = languages.value.find(
       (item) => item.code.toLowerCase() === saved.toLowerCase(),
     );
@@ -170,7 +189,12 @@ export const useI18nStore = defineStore("i18n", () => {
     await loadLanguages();
     browserTimeZone.value = detectBrowserTimeZone();
     document.documentElement.dataset.timeZone = timeZone.value;
-    const saved = localStorage.getItem(LOCALE_STORAGE_KEY) || "";
+    let saved = "";
+    try {
+      saved = localStorage.getItem(LOCALE_STORAGE_KEY) || "";
+    } catch {
+      // Browser storage can be unavailable in hardened/private contexts.
+    }
     const savedLanguage = languages.value.find(
       (item) => item.code.toLowerCase() === saved.toLowerCase(),
     );

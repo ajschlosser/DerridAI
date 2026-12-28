@@ -547,7 +547,5 @@ class SourceEmbeddingProjection:
         return [float(value) for value in vector]
 
 
-
-
 SourceBlockEmbeddingProjection = SourceEmbeddingProjection
 source_block_embedding_identity = embedding_identity

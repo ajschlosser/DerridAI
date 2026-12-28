@@ -78,6 +78,23 @@ def test_trash_quality_counts_high_text_noise() -> None:
     assert report["noise_unusable_threshold"] == 45
 
 
+def test_trash_quality_survives_malformed_noise_threshold() -> None:
+    """A non-numeric persisted threshold falls back to the default instead of crashing.
+
+    The score parse already guards TypeError/ValueError and
+    threshold_from_records guards the same way; the report must not raise on a
+    corrupted text_noise dict.
+    """
+    rows = [
+        {"record_id": "good", "text": "A sufficiently legible scholarly passage with normal words."},
+        {"record_id": "noisy", "text": "enough letters here to skip sparse-text heuristics on this row",
+         "text_noise": {"score": 80, "threshold": "corrupted"}},
+    ]
+    report = cb._trash_quality_report(rows)
+    assert report["trash_record_count"] == 1
+    assert "high_text_noise" in report["records"][0]["reasons"]
+
+
 
 class InlineExecutor:
     """Runs submitted work immediately so worker behavior is deterministic."""
@@ -555,3 +572,64 @@ def test_pending_llm_proposals_are_preserved_as_dispute_candidates(tmp_path: Pat
     assert dispute["candidates"][1]["pass"] == 2
     assert dispute["candidates"][1]["verification_status"] == "pending_review"
     assert dispute["candidates"][1]["confidence"] == 0.4
+
+
+def test_dispute_candidate_model_does_not_leak_into_later_informational_events(tmp_path: Path):
+    """A keep_both dispute's per-candidate model must stay local to that candidate.
+
+    The informational agreement/duplicate events report the run's request model.
+    When the request carries no model, a dispute candidate whose own status names
+    a model must not leak it into a later field's agreement event: the shared
+    ``model_name`` was being reassigned while building the dispute candidate.
+    """
+    live = {
+        "record_id": "r1",
+        "text": "record 1",
+        "stance": "neutral",
+        "quoted_author": "Derrida",
+        "metadata_field_status": {
+            "stance": {
+                "status": "unresolved", "method": "llm", "confidence": 0.5,
+                "value_source": "llm", "verification_status": "pending_review",
+            },
+            "quoted_author": {"status": "model_inferred", "method": "llm", "confidence": 0.9},
+        },
+    }
+    manager, repo, build_id = make_manager(tmp_path, [live])
+    current = repo.load_records(build_id)[0]
+
+    candidate = dict(current)
+    candidate["stance"] = "critical"
+    candidate["quoted_author"] = "Derrida"  # unchanged -> an agreement event
+    candidate["metadata_field_status"] = {
+        "stance": {
+            "status": "unresolved", "method": "llm", "confidence": 0.5,
+            "value_source": "llm", "verification_status": "pending_review",
+            "model": "model-X",
+        },
+        "quoted_author": {"status": "model_inferred", "method": "llm", "confidence": 0.9},
+    }
+
+    # Family order is deterministic: discourse (stance, the dispute) is merged
+    # before quotation (quoted_author, the agreement). The request has no model.
+    result = manager._merge_enrichment_candidate(
+        current,
+        candidate,
+        ["discourse", "quotation"],
+        "run-leak",
+        {"provider": "ollama"},
+        manager._profile_for(build_id),
+        schema=manager._schema_for(build_id),
+        pass_number=1,
+    )
+
+    assert result["outcome"] == "disputed"
+    # The dispute candidate keeps its own model.
+    dispute = current["metadata_disputes"][0]
+    assert dispute["candidates"][1]["model"] == "model-X"
+    # The later agreement event reports the request's model (absent -> None),
+    # not the dispute candidate's leaked "model-X".
+    informational = current["metadata_enrichment_history"][-1]["informational"]
+    agreement = next(e for e in informational if e["field"] == "quoted_author")
+    assert agreement["kind"] == "agreement"
+    assert agreement["model"] is None

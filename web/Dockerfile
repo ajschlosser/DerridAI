@@ -18,8 +18,10 @@
 FROM node:22-alpine AS build
 
 WORKDIR /app
-COPY package.json .
-RUN npm install
+# Copy the lockfile and use npm ci so the image build resolves exactly what
+# CI tested (every quality-gate job runs npm ci against this lockfile).
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 
 COPY . .
 ARG GIT_COMMIT=

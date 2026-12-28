@@ -28,10 +28,9 @@ import json
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-
 
 ROOT = Path(__file__).resolve().parents[1]
 API_ROOT = ROOT / "api"
@@ -116,7 +115,7 @@ def _write_manifest(
         "packaging": f"nuitka-{mode}",
         "python": sys.version.split()[0],
         "nuitka": nuitka_version,
-        "created_at": datetime.now(timezone.utc).isoformat(),
+        "created_at": datetime.now(UTC).isoformat(),
         "artifact": primary.name,
         "artifact_path": str(primary.relative_to(output_dir)),
         "sha256": sha256_file(primary),
@@ -179,7 +178,9 @@ def main() -> int:
         "--assume-yes-for-downloads",
         str(API_ROOT / "derridai_cli.py"),
     ]
-    completed = subprocess.run(command, cwd=API_ROOT, check=False)
+    # Local build invocation: the command is assembled from repo paths and fixed
+    # Nuitka flags, never from untrusted input.
+    completed = subprocess.run(command, cwd=API_ROOT, check=False)  # noqa: S603
     if completed.returncode != 0:
         return int(completed.returncode)
 

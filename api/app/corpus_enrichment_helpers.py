@@ -29,6 +29,7 @@ from typing import Any
 
 from .corpus_metadata import MANIFEST_INHERITED_FIELDS
 from .corpus_record_quality import iso_now
+from .corpus_review_state import _effective_disposition
 from .field_assertions import (
     current_assertion_by_name,
     current_assertions,
@@ -297,7 +298,7 @@ def _enrichment_pass_indices(records: list[dict[str, Any]], scope: str, record_i
     for index, record in enumerate(records):
         if selected and str(record.get("record_id") or "") not in selected:
             continue
-        disposition = str(record.get("review_disposition") or ("accepted" if record.get("accepted") else "rejected" if record.get("rejected") else "pending"))
+        disposition = _effective_disposition(record)
         if disposition == "rejected" or (scope == "accepted" and disposition != "accepted") or (scope == "pending" and disposition != "pending"):
             continue
         indices.append(index)

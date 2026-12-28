@@ -556,23 +556,23 @@ export function createOperationDock(deps: Deps) {
         actions.push(`<span class="cancel-pending">${esc(tr("operations.cancelling"))}</span>`);
       else
         actions.push(
-          `<button type="button" class="btn tiny danger" data-toast-cancel-job="${job.id}">${esc(tr("ui.cancel"))}</button>`,
+          `<button type="button" class="btn tiny danger" data-toast-cancel-job="${esc(job.id)}">${esc(tr("ui.cancel"))}</button>`,
         );
     } else {
       if (canOpenResult)
         actions.push(
-          `<button type="button" class="btn tiny primary" data-toast-open-result="${job.id}">${esc(resultActionLabel)}</button>`,
+          `<button type="button" class="btn tiny primary" data-toast-open-result="${esc(job.id)}">${esc(resultActionLabel)}</button>`,
         );
       if (job.type === "llm" && pending > 0)
         actions.push(
-          `<button type="button" class="btn tiny primary" data-toast-review-results="${job.id}">${esc(trf("operations.review_available", { count: pending }))}</button>`,
+          `<button type="button" class="btn tiny primary" data-toast-review-results="${esc(job.id)}">${esc(trf("operations.review_available", { count: pending }))}</button>`,
         );
       actions.push(
-        `<button type="button" class="btn tiny" data-toast-dismiss-job="${job.id}">${esc(tr("ui.dismiss"))}</button>`,
+        `<button type="button" class="btn tiny" data-toast-dismiss-job="${esc(job.id)}">${esc(tr("ui.dismiss"))}</button>`,
       );
     }
     actions.push(
-      `<button type="button" class="btn tiny" data-toast-open-details="${job.id}">${esc(tr("operations.open_details"))}</button>`,
+      `<button type="button" class="btn tiny" data-toast-open-details="${esc(job.id)}">${esc(tr("operations.open_details"))}</button>`,
     );
     panel.innerHTML = `<div class="operation-progress-head"><div><b>${esc(jobLabel(job))}</b>${provider ? `<small class="operation-progress-provider">${esc(provider)}</small>` : ""}</div><span class="operation-status-badge" data-tone="${esc(tone)}"><span class="operation-status-dot" aria-hidden="true"></span>${esc(statusLabel)}</span></div><div class="operation-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(jobProgressText(job, "of"))}"><i style="width:${pct}%"></i></div><div class="operation-progress-detail">${detailHtml}</div><div class="operation-toast-actions">${actions.join("")}${active ? '<div class="spinner small-spinner"></div>' : ""}</div>`;
     panel

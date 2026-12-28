@@ -31,17 +31,9 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
-
-
-
-
-
-
-
-
-
-
 
 
 def test_translation_pipeline_has_json_repair_bisection_and_plain_text_last_resort(monkeypatch):
@@ -108,4 +100,84 @@ def test_translation_pipeline_accepts_common_nested_translation_wrapper(monkeypa
     )
     assert translated == {key: f"FR {value}" for key, value in source.items()}
     assert stats["failed_count"] == 0
+
+
+def test_translation_signal_excludes_keys_the_model_never_delivered(monkeypatch):
+    """Undelivered keys are failure bookkeeping, not translation signal.
+
+    Why: the changed/candidate ratio drives the copy-repair pass and the
+    "effectively untranslated" guard. Counting keys the provider never
+    returned as changed inflates the ratio and can mask both guards exactly
+    when structural failures co-occur with copied English.
+    How: ui.c was never delivered and ui.b came back as a verbatim copy; only
+    delivered keys count toward the signal.
+    """
+    rag_stub = ModuleType("app.rag")
+    rag_stub._extract_json = lambda raw: json.loads(raw)
+    rag_stub.chat_complete = lambda **kwargs: "{}"
+    monkeypatch.setitem(sys.modules, "app.rag", rag_stub)
+    sys.modules.pop("app.i18n_translation", None)
+    module = importlib.import_module("app.i18n_translation")
+
+    source = {
+        "ui.a": "Save the current interface setting",
+        "ui.b": "Cancel the current operation",
+        "ui.c": "Delete the current selection",
+    }
+    translated = {
+        "ui.a": "Guardar la configuración actual de la interfaz",
+        "ui.b": "Cancel the current operation",
+    }
+    changed, candidates, unchanged_keys = module._translation_signal(source, translated)
+    assert changed == 1
+    assert candidates == 2
+    assert unchanged_keys == ["ui.b"]
+
+
+def test_structural_failures_do_not_mask_the_unchanged_english_guards(monkeypatch):
+    """Copied English plus a few structural failures must still trip both guards.
+
+    Why: undelivered keys counted as "changed" signal pushed changed/candidate
+    above the repair threshold and unchanged_ratio below the untranslated
+    threshold, so a model that copied English while failing 3 of 40 keys
+    installed a dictionary that was mostly English copies with only a fallback
+    warning.
+    How: 40 strings; 6 come back translated, 3 are omitted from every JSON
+    response (the plain-text fallback returns empty text for them), and the
+    remaining 31 are copied verbatim. Expect LanguageTranslationError with the
+    unchanged-English message and honest delivered-only signal counts.
+    """
+    rag_stub = ModuleType("app.rag")
+    rag_stub._extract_json = lambda raw: json.loads(raw)
+    rag_stub.chat_complete = lambda **kwargs: "{}"
+    monkeypatch.setitem(sys.modules, "app.rag", rag_stub)
+    sys.modules.pop("app.i18n_translation", None)
+    module = importlib.import_module("app.i18n_translation")
+
+    translated_indices = {3, 10, 17, 24, 31, 38}
+    omitted_indices = {5, 19, 33}
+    source = {f"ui.phrase_{i}": f"Interface phrase number {i} that stays in English" for i in range(40)}
+    omitted_texts = {source[f"ui.phrase_{i}"] for i in omitted_indices}
+
+    def copyish_chat(**kwargs):
+        if kwargs.get("json_mode") is False:
+            text = kwargs["prompt"].rsplit("\n\n", 1)[-1]
+            return "" if text in omitted_texts else text
+        batch = json.loads(kwargs["prompt"].split("SOURCE (en-US):\n", 1)[1])
+        response = {}
+        for key, value in batch.items():
+            index = int(key.rsplit("_", 1)[1])
+            if index in omitted_indices:
+                continue
+            response[key] = f"ES {value}" if index in translated_indices else value
+        return json.dumps(response)
+
+    monkeypatch.setattr(module, "chat_complete", copyish_chat)
+    with pytest.raises(module.LanguageTranslationError, match="mostly unchanged English") as excinfo:
+        module.translate_english_dictionary(
+            code="es-MX", dictionary=source, provider="ollama", model="translator", base_url=None, api_key=None
+        )
+    assert excinfo.value.stats["changed_count"] == 6
+    assert excinfo.value.stats["candidate_count"] == 37
+
 

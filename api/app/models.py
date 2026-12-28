@@ -559,7 +559,6 @@ class PdfLlmRequest(BaseModel):
     generation: OllamaTouchupOptions | None = None
 
 
-
 class PdfPageLabelsPatch(BaseModel):
     labels: dict[int, str | None] = Field(default_factory=dict)
 
@@ -683,8 +682,6 @@ class PdfCorpusProviderConfig(BaseModel):
     generation: OllamaTouchupOptions | None = None
 
 
-
-
 class PdfCorpusStageLimits(BaseModel):
     """Per-build structured-output budgets for corpus construction stages.
 
@@ -699,7 +696,6 @@ class PdfCorpusStageLimits(BaseModel):
     quotation_num_predict: int = Field(default=1500, ge=256, le=8192)
     indexing_num_predict: int = Field(default=1200, ge=256, le=8192)
     segmentation_window_tokens: int = Field(default=5000, ge=1024, le=24000)
-
 
 
 class PdfCorpusStageTimeouts(BaseModel):
@@ -756,7 +752,6 @@ class PdfCorpusExperiment(BaseModel):
     recheck_rate: float = Field(default=0.0, ge=0.0, le=0.5)
     iaa_rate: float = Field(default=0.0, ge=0.0, le=1.0)
     model_version: str | None = Field(default=None, max_length=120)
-
 
 
 class PdfCorpusAutonomy(BaseModel):

@@ -17,9 +17,11 @@
  */
 
 import { mount } from "@vue/test-utils";
+import { nextTick } from "vue";
 import { describe, expect, it } from "vitest";
 import type { CorpusRecord } from "../../src/api/corpus";
 import { queueRowFromRecord } from "../../src/features/corpus-builder/domain/queueRows";
+import { useI18nStore } from "../../src/stores/i18n";
 import CorpusReviewRecordQueue from "../../src/components/corpus-builder/CorpusReviewRecordQueue.vue";
 
 function record(overrides: Partial<CorpusRecord> = {}): CorpusRecord {
@@ -169,5 +171,22 @@ describe("Corpus Builder review record queue", () => {
     const empty = mountQueue({ rows: [], recordTotal: 0, loading: false, hydrated: true });
     await empty.get(".rail-empty button").trigger("click");
     expect(empty.emitted("showAll")).toHaveLength(1);
+  });
+
+  it("keeps the LLM-processed tooltip in step with a locale switch", async () => {
+    const wrapper = mountQueue({ rows: [row({ metadata_enrichment_finished: true })] });
+    const tooltip = () => document.querySelector(".ui-tooltip-content")?.textContent?.trim() ?? "";
+    expect(tooltip()).toContain("waiting for human review");
+
+    const i18n = useI18nStore();
+    i18n.locale = "fr-CA";
+    i18n.dictionary = {
+      "pdf_corpus.llm_processed_help":
+        "Exécution d'enrichissement terminée ; examen humain en attente.",
+    };
+    await nextTick();
+
+    expect(tooltip()).toContain("examen humain en attente");
+    wrapper.unmount();
   });
 });

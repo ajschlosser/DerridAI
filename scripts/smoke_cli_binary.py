@@ -32,7 +32,11 @@ def parser() -> argparse.ArgumentParser:
 
 
 def _run(command: list[str]) -> subprocess.CompletedProcess[str]:
-    completed = subprocess.run(command, check=False, capture_output=True, text=True)
+    # Runs the locally built artifact under test; the command comes from the
+    # build manifest, never from untrusted input.
+    completed = subprocess.run(  # noqa: S603
+        command, check=False, capture_output=True, text=True
+    )
     if completed.returncode != 0:
         raise RuntimeError(
             f"Command failed ({completed.returncode}): {' '.join(command)}\n"

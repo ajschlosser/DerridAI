@@ -34,7 +34,13 @@ from app.pipelines.store_search import (
 )
 from app.routers import stores as stores_router
 from fastapi import HTTPException
-from store_search_fakes import ADMIN, FakeEmbeddings, fake_store
+from store_search_fakes import (
+    ADMIN,
+    RECORDS,
+    FakeCollection,
+    FakeEmbeddings,
+    fake_store,
+)
 
 RESEARCHER = SimpleNamespace(role="researcher", username="reader")
 
@@ -46,8 +52,8 @@ def traces(monkeypatch):
     return saved
 
 
-def _search(monkeypatch, *, user=ADMIN, embeddings=None, **body):
-    monkeypatch.setattr(stores_router, "store", fake_store(embeddings=embeddings))
+def _search(monkeypatch, *, user=ADMIN, embeddings=None, collection=None, **body):
+    monkeypatch.setattr(stores_router, "store", fake_store(collection=collection, embeddings=embeddings))
     monkeypatch.setattr(stores_router, "request_user", lambda _request: user)
     # The researcher text policy gate is covered elsewhere; these tests are about pipelines.
     monkeypatch.setattr(stores_router, "enforce_researcher_text", lambda _payload: None)
@@ -170,6 +176,40 @@ def test_trace_keeps_identity_and_score_types_without_query_or_filter_values(mon
     assert stages["fuse"].score_summary["score_type"] == "hybrid_score"
     serialized = traces[0].model_dump_json()
     assert "stranger" not in serialized and "Of Hospitality" not in serialized
+
+
+def test_fusion_tie_prefers_the_known_distance_over_a_leg_without_one(monkeypatch, traces) -> None:
+    """Exact RRF ties fall back to distance, and missing distance must not win.
+
+    Lexical and keyword rows carry ``distance: None``. Reading that None as 0.0
+    turned the negated tie-break component into the best possible value, so a
+    lexical-only row beat a semantic hit with an actually known distance.
+    """
+
+    class TieCollection(FakeCollection):
+        def query(self, *, query_embeddings, n_results, where=None, include=()):
+            # The dense leg answers with exactly one record at a known distance.
+            row = next(record for record in RECORDS if record[0] == "r1")
+            return {
+                "ids": [[row[0]]],
+                "documents": [[row[1]]],
+                "metadatas": [[row[2]]],
+                "distances": [[0.4]],
+            }
+
+        def get(self, *, ids=None, include=(), where=None, limit=None, offset=0, where_document=None):
+            # The lexical scan and its final hydration answer with exactly one
+            # record, which lexical_search ranks without any distance.
+            row = next(record for record in RECORDS if record[0] == "r5")
+            if ids is not None and str(row[0]) not in {str(item) for item in ids}:
+                return {"ids": [], "documents": [], "metadatas": []}
+            return {"ids": [row[0]], "documents": [row[1]], "metadatas": [row[2]]}
+
+    result = _search(monkeypatch, query="stranger", mode="hybrid", collection=TieCollection())
+
+    # Both legs rank their single record first, so the fused RRF scores tie
+    # exactly; the semantic hit's known distance must win the tie-break.
+    assert _result_ids(result) == ["r1", "r5"]
 
 
 def test_unhandled_unavailable_stage_fails_the_search(monkeypatch, traces) -> None:

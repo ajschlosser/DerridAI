@@ -82,7 +82,11 @@ export function optionsFromIncludes(
 export function includesFromOptions(options: CaptureOptions): CaptureIncludes {
   const roles = new Set(options.roles);
   return {
-    authored: roles.has("author") || roles.has("coauthor"),
+    // The roles list is a many-to-one discovery hint (author roles serve both the
+    // originals and the translations contract), so the acquisition contract is
+    // read from its own fields; the role hint only backs legacy options that
+    // predate include_originals.
+    authored: options.include_originals ?? roles.has("author"),
     translations: options.include_translations,
     translator: roles.has("translator"),
     editor: roles.has("editor"),

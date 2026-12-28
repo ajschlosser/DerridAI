@@ -32,9 +32,8 @@ from .corpus_review_aggregates import record_review_aggregate
 from .corpus_review_queue import (
     QueueFilter,
     _compute_observed_metadata_values,
-    _disposition,
 )
-from .corpus_review_state import _queue_counts
+from .corpus_review_state import _effective_disposition, _queue_counts
 from .corpus_reviewer_helpers import _present_for_reviewer, _scrub_canonical_transport
 from .reviewer_context import current_reviewer
 
@@ -254,7 +253,7 @@ def update_rows(
         values = (
             record_id, ordinal, generation, bool(record.get("needs_review")),
             not bool(record.get("metadata_complete")), bool(record.get("source_quality_issues")),
-            _disposition(record), *[counts[key] for key in COUNT_KEYS],
+            _effective_disposition(record), *[counts[key] for key in COUNT_KEYS],
         )
         connection.execute(
             f"INSERT INTO review_queue_rows ({','.join(columns)}) VALUES ({','.join('?' for _ in columns)})",

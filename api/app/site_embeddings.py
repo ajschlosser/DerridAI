@@ -5,6 +5,14 @@
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Browser-compatible publication embeddings for static research sites.
 
@@ -41,19 +49,23 @@ BROWSER_EMBEDDING_PROFILE: dict[str, Any] = {
     "query_prefix": "query: ",
     "document_prefix": "passage: ",
     "model_file": "onnx/model_quantized.onnx",
-    "model_bytes": 135390915,
+    "model_bytes": 118_308_185,
 }
 
 _EXPECTED_SHA256 = {
     "tokenizer.json": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
     "onnx/model_quantized.onnx": "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
 }
+# Declared sizes of every allowlisted artifact, verified against the bytes the
+# pinned revision actually serves. A download is capped at its declared size and
+# must deliver exactly that many bytes before the file becomes visible — the
+# same contract every other pinned model artifact in DerridAI follows.
 _ALLOWED_FILES = (
-    "config.json",
-    "tokenizer.json",
-    "tokenizer_config.json",
-    "special_tokens_map.json",
-    "onnx/model_quantized.onnx",
+    ("config.json", 658),
+    ("tokenizer.json", 17_082_730),
+    ("tokenizer_config.json", 443),
+    ("special_tokens_map.json", 167),
+    ("onnx/model_quantized.onnx", 118_308_185),
 )
 _lock = threading.Lock()
 _runtime: tuple[Any, Any] | None = None
@@ -122,7 +134,7 @@ def _model_cache_dir() -> Path:
     )
 
 
-def _download_model_file(relative: str, target: Path) -> None:
+def _download_model_file(relative: str, target: Path, limit: int) -> None:
     """Download one pinned public artifact without invoking Hugging Face Hub.
 
     DerridAI's publication model is a public, revision-pinned dependency. Using
@@ -130,6 +142,9 @@ def _download_model_file(relative: str, target: Path) -> None:
     authentication warning in API logs. A direct HTTPS transfer keeps anonymous
     operation quiet while still honoring HF_TOKEN when an administrator supplies
     one for higher Hub rate limits.
+
+    The stream is capped at the declared artifact size and the delivered byte
+    count must match it exactly; nothing partial survives a failure.
     """
     import httpx
 
@@ -154,6 +169,7 @@ def _download_model_file(relative: str, target: Path) -> None:
             delete=False,
         ) as temporary:
             temporary_path = Path(temporary.name)
+            total = 0
             with httpx.stream(
                 "GET",
                 url,
@@ -163,9 +179,20 @@ def _download_model_file(relative: str, target: Path) -> None:
             ) as response:
                 response.raise_for_status()
                 for chunk in response.iter_bytes():
+                    total += len(chunk)
+                    if total > limit:
+                        raise BrowserEmbeddingUnavailableError(
+                            f"The pinned browser embedding artifact {relative!r} "
+                            f"exceeded its expected {limit} bytes."
+                        )
                     temporary.write(chunk)
-        temporary_path.replace(target)
-        temporary_path = None
+            if total != limit:
+                raise BrowserEmbeddingUnavailableError(
+                    f"The pinned browser embedding artifact {relative!r} delivered "
+                    f"{total} bytes, expected {limit}."
+                )
+            temporary_path.replace(target)
+            temporary_path = None
     finally:
         if temporary_path is not None:
             temporary_path.unlink(missing_ok=True)
@@ -174,13 +201,17 @@ def _download_model_file(relative: str, target: Path) -> None:
 def _prepare_model_snapshot() -> Path:
     """Ensure the allowlisted model snapshot exists and verifies locally."""
     local_dir = _model_cache_dir()
-    for relative in _ALLOWED_FILES:
+    for relative, size in _ALLOWED_FILES:
         target = local_dir / relative
         expected = _EXPECTED_SHA256.get(relative)
-        if target.is_file() and (expected is None or _sha256(target) == expected):
+        if (
+            target.is_file()
+            and target.stat().st_size == size
+            and (expected is None or _sha256(target) == expected)
+        ):
             continue
         target.unlink(missing_ok=True)
-        _download_model_file(relative, target)
+        _download_model_file(relative, target, size)
 
     for relative, expected in _EXPECTED_SHA256.items():
         path = local_dir / relative

@@ -294,11 +294,11 @@ function openFromHash() {
     ["help-page-", "page:"],
     ["help-question-", "q:"],
   ];
+  const hashKeys: string[] = [];
   for (const [prefix, key] of prefixes) {
-    if (id.startsWith(prefix)) {
-      openKeys.value = new Set(openKeys.value).add(key + id.slice(prefix.length));
-    }
+    if (id.startsWith(prefix)) hashKeys.push(key + id.slice(prefix.length));
   }
+  if (hashKeys.length) openKeys.value = new Set([...openKeys.value, ...hashKeys]);
   if (id.startsWith("help-term-") && glossaryCategory.value !== "all") {
     glossaryCategory.value = "all";
   }
@@ -311,7 +311,12 @@ function openFromHash() {
     // A shareable anchor must remain useful even when an old search query hides it.
     if (query.value) {
       query.value = "";
-      void nextTick(() => document.getElementById(id)?.scrollIntoView?.({ block: "start" }));
+      void nextTick(() => {
+        // Clearing the search flips the auto-open watcher off, which resets
+        // openKeys; re-apply the hash's keys so the anchored item stays open.
+        openKeys.value = new Set([...openKeys.value, ...hashKeys]);
+        document.getElementById(id)?.scrollIntoView?.({ block: "start" });
+      });
     }
   });
 }

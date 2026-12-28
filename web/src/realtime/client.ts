@@ -192,8 +192,16 @@ export class RealtimeClient {
     }
     this.socket = socket;
     this.ready = false;
-    socket.onmessage = (event) => this.onFrame(event.data);
-    socket.onclose = (event) => this.onClose(event.code, event.reason || "");
+    // A browser can deliver events (notably a close) from a socket this client has
+    // already superseded — e.g. the close of a heartbeat-timeout socket arriving
+    // after the reconnect created its replacement. Ignore anything not from the
+    // current socket so stale events cannot tear down the live connection.
+    socket.onmessage = (event) => {
+      if (this.socket === socket) this.onFrame(event.data);
+    };
+    socket.onclose = (event) => {
+      if (this.socket === socket) this.onClose(event.code, event.reason || "");
+    };
     socket.onerror = () => {
       /* onclose follows */
     };

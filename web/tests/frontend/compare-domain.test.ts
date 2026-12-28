@@ -47,6 +47,34 @@ describe("compare domain", () => {
     expect(rows[0]?.parts.some((part) => part.kind === "ins")).toBe(true);
   });
 
+  it("treats nested values with different key order as unchanged", () => {
+    // Records compared across sources and editions can serialize the same
+    // object with different key order; that is not a scholarly difference.
+    const rows = buildCompareRows(
+      { record_id: "a", text: "same", metadata: { x: 1, y: { z: 2, w: 3 } } },
+      { record_id: "a", text: "same", metadata: { y: { w: 3, z: 2 }, x: 1 } },
+      "changed",
+    );
+    expect(rows).toEqual([]);
+  });
+
+  it("still detects value changes and array order differences", () => {
+    expect(
+      buildCompareRows(
+        { record_id: "a", metadata: { x: 1 } },
+        { record_id: "a", metadata: { x: 2 } },
+        "changed",
+      ).map((row) => row.key),
+    ).toEqual(["metadata"]);
+    expect(
+      buildCompareRows(
+        { record_id: "a", topics: ["a", "b"] },
+        { record_id: "a", topics: ["b", "a"] },
+        "changed",
+      ).map((row) => row.key),
+    ).toEqual(["topics"]);
+  });
+
   it("filters library options by work or record id without requiring a giant select", () => {
     const hits = filterLibraryOptions(
       [

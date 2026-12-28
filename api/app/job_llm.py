@@ -166,8 +166,11 @@ class LLMJobManager(PersistentJobStateMixin):
         if provider_permit is None:
             with self._lock:
                 job = self._jobs[job_id]
-                job["status"] = "cancelled"
-                job["finished_at"] = iso_now()
+                # A cancel() on a queued job already finalized it; keep that
+                # stamp instead of overwriting it with a later one.
+                if not job["finished_at"]:
+                    job["status"] = "cancelled"
+                    job["finished_at"] = iso_now()
             self._persist_job(job_id)
             return
 
@@ -212,8 +215,11 @@ class LLMJobManager(PersistentJobStateMixin):
                 except CapacityCancelled:
                     with self._lock:
                         job = self._jobs[job_id]
-                        job["status"] = "cancelled"
-                        job["finished_at"] = iso_now()
+                        # A cancel() on a queued job already finalized it;
+                        # keep that stamp instead of overwriting it.
+                        if not job["finished_at"]:
+                            job["status"] = "cancelled"
+                            job["finished_at"] = iso_now()
                     return
                 with self._lock:
                     job = self._jobs.get(job_id)

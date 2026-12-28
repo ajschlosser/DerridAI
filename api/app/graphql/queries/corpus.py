@@ -16,8 +16,6 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import strawberry
 from starlette.concurrency import run_in_threadpool
 from strawberry.scalars import JSON
@@ -40,9 +38,6 @@ classify("corpus_build", "admin")
 @strawberry.type(description="One PDF Corpus Builder build's reviewable Records (REST: /api/pdf/corpus-builds/{id}).")
 class CorpusBuildReview:
     build_id: str
-
-    async def _records(self, info: Info) -> list[dict[str, Any]] | None:
-        return await info.context.loaders.corpus_build_records.load(self.build_id)
 
     @strawberry.field(
         description="The paged, filtered review queue (REST: GET /api/pdf/corpus-builds/{id}/records).",

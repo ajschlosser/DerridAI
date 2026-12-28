@@ -380,6 +380,7 @@ class SchemaGroup(BaseModel):
             raise ValueError("A group key is lower-case letters, digits and underscores (2 to 24 characters).")
         return value
 
+
 class DocumentFieldPolicy(BaseModel):
     """A schema's policy for one DerridAI-owned bibliographic field: what a missing value blocks.
 
@@ -620,11 +621,10 @@ class MetadataSchema(BaseModel):
         return out
 
     def evidence_fields(self) -> set[str]:
-        return {
-            f.name for f in self.fields if f.evidence or any(member.evidence for member in f.members)
-        } | set(CORE_FIELDS)
+        return self.attribution_fields() | set(CORE_FIELDS)
 
     def attribution_fields(self) -> set[str]:
+        """Fields whose values must cite source blocks, per the schema (members included)."""
         return {
             f.name for f in self.fields if f.evidence or any(member.evidence for member in f.members)
         }

@@ -745,11 +745,20 @@ class SystemStore:
         return payload
 
     def reset_to_fresh_install(self) -> dict[str, Any]:
-        """Restore shipped locales and drop operational configuration/history."""
+        """Restore shipped locales and drop operational configuration/history.
+
+        A fresh data directory holds no derived state either, so the
+        adjudication cache, metadata memory bindings/outbox, generated
+        claims, support bindings, durable Research responses, record build
+        provenance, and semantic-map state are cleared alongside the
+        configuration tables. Otherwise stale answers or provenance from the
+        discarded corpus could resurface in the first runs after a reset.
+        """
         from .pipelines.store import PipelineStore
 
         with self._lock:
             self._write(self._default())
+            self.repository.clear_operational_state()
         cleared_jobs = SQLiteJobRepository(self.path).clear_all()
         cleared_pipelines = PipelineStore(self.path).clear_all()
         return {
