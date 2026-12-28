@@ -152,11 +152,14 @@ def _record_order_key(record: Mapping[str, Any]) -> tuple[int, float, int, str]:
     sequence = _sequence_number(record)
     spans = record.get("source_spans")
     if isinstance(spans, list):
-        starts = [
-            float(span["start"])
-            for span in spans
-            if isinstance(span, Mapping) and span.get("start") is not None
-        ]
+        starts = []
+        for span in spans:
+            if not isinstance(span, Mapping) or span.get("start") is None:
+                continue
+            try:
+                starts.append(float(span["start"]))
+            except (TypeError, ValueError):
+                continue
         if starts:
             return (0, min(starts), sequence or 0, _record_id(record))
 

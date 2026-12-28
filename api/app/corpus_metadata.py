@@ -194,7 +194,11 @@ def apply_metadata_constraints(
     primary_assertion = current_assertion_by_name(record, "primary_text")
     human_primary = bool(primary_assertion and primary_assertion.authority_status in {"human_confirmed", "human_override"})
     strong_structural_primary = bool(primary_assertion and primary_assertion.method in STRONG_STRUCTURAL_METHODS)
-    semantic_disagreement = bool(primary_assertion and "disagreement" in primary_assertion.reason)
+    # The enrichment pass reopens a disputed primary_text assertion carrying
+    # reason_code "deterministic_llm_disagreement". The reason text is wording
+    # (weak and strong disagreements are phrased differently), so the canonical
+    # marker in legacy metadata is the only reliable carrier.
+    semantic_disagreement = bool(primary_assertion and primary_assertion.legacy_metadata.get("reason_code") == "deterministic_llm_disagreement")
     desired_primary: bool | None = None
     primary_reason = ""
     primary_hard = False
@@ -205,19 +209,23 @@ def apply_metadata_constraints(
     elif region == "main_text" and not human_primary:
         desired_primary = True
         primary_reason = "main_text is deterministically suggested as primary text unless a reviewer overrides it."
-    if desired_primary is not None and (primary_hard or not human_primary):
+    # A disputed or reviewer-owned structural assertion is authoritative: the
+    # projection below restores its value, so the constraint must not report a
+    # change it cannot keep, and must not overwrite the open disagreement or
+    # the reviewer's structure. It stands down and leaves both for review.
+    structural_primary = semantic_disagreement or strong_structural_primary
+    if desired_primary is not None and (primary_hard or not human_primary) and not structural_primary:
         if record.get("primary_text") is not desired_primary:
             changes.append({"field": "primary_text", "value": desired_primary, "reason": primary_reason})
         record["primary_text"] = desired_primary
-        if not semantic_disagreement and not strong_structural_primary:
-            create_deterministic_assertion(
-                record,
-                "primary_text",
-                desired_primary,
-                schema=schema,
-                method="region_type_consistency",
-                reason=primary_reason,
-            )
+        create_deterministic_assertion(
+            record,
+            "primary_text",
+            desired_primary,
+            schema=schema,
+            method="region_type_consistency",
+            reason=primary_reason,
+        )
 
     role_assertion = current_assertion_by_name(record, "discourse_role")
     human_role = bool(role_assertion and role_assertion.authority_status in {"human_confirmed", "human_override"})

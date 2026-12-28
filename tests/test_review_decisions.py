@@ -535,3 +535,33 @@ def test_reading_a_legacy_asset_infers_the_start_once_without_recursing(tmp_path
     repo.get_asset("a")
     repo.load_blocks("a")
     assert reads["count"] <= 1  # persisted: only load_blocks' own read remains
+
+
+def test_rejected_single_record_edits_leave_no_undo_entry(tmp_path: Path):
+    """A command that raises must not leave an undo entry behind.
+
+    Undoing such an entry restores the unchanged record with a bumped
+    revision, so a rejected save used to leave an observable side effect of
+    an operation that never ran (set_disposition blockers, an empty text
+    save, and an invalid evidence binding each pushed their snapshot before
+    the check that rejected them).
+    """
+    repo, build = install_repo(tmp_path, [rec("r1", "b1", source_problem=True), rec("r2", "b2")])
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    build_id = build["build_id"]
+    try:
+        with pytest.raises(ValueError):  # acceptance blocked by a source problem
+            manager.set_disposition(build_id, "r1", "accepted")
+        with pytest.raises(ValueError):  # rejected empty text save
+            manager.patch_record_text(build_id, "r2", "   ")
+        with pytest.raises(ValueError):  # invalid evidence binding
+            manager.patch_evidence(build_id, "r2", "discourse_role", ["not-a-block"])
+        checkpoint = repo.load_checkpoint(build_id, "review_history", {})
+        assert not (checkpoint.get("undo") or [])
+        # An edit that does apply still snapshots.
+        manager.patch_record_text(build_id, "r2", "Reviewed correction.")
+        checkpoint = repo.load_checkpoint(build_id, "review_history", {})
+        assert len(checkpoint.get("undo") or []) == 1
+        assert checkpoint["undo"][0]["action"] == "text_edit"
+    finally:
+        manager._executor.shutdown(wait=True)

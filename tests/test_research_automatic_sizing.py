@@ -208,7 +208,6 @@ def test_context_expansion_respects_neighbor_share_of_existing_evidence_budget()
     assert len(expanded) == 3
 
 
-
 def test_context_expansion_bounds_same_document_cache_with_lru_eviction() -> None:
     anchors = [
         _candidate(3, chars=600, source="doc-1"),
@@ -239,3 +238,30 @@ def test_context_expansion_bounds_same_document_cache_with_lru_eviction() -> Non
     # so the final doc-1 anchor reloads it instead of retaining every document.
     assert calls == ["doc-1", "doc-2", "doc-3", "doc-1"]
     assert detail["document_reads"] == 4
+
+
+def test_region_collapse_orders_malformed_span_starts_without_crashing() -> None:
+    """A corrupt span start degrades the documentary ordering, never the run.
+
+    Why: _record_order_key guards span shape and absence, but converted
+    span["start"] with a bare float(); every sibling conversion in the
+    module (_text_chars, _sequence_number, page_start) degrades on
+    malformed values, and one corrupt start crashed Research context
+    expansion for the whole candidate pool.
+    How: two consecutive short same-document records, the second with a
+    non-numeric span start; the region still collapses, ordering by the
+    valid span start first and the unusable one through later tiers.
+    """
+    first = _candidate(1, chars=500)
+    first["record"]["source_spans"] = [{"start": 10, "end": 20}]
+    second = _candidate(2, chars=500)
+    second["record"]["source_spans"] = [{"start": "corrupt", "end": 30}]
+
+    collapsed, detail = collapse_adjacent_candidates([first, second])
+
+    assert detail["output_count"] == 1
+    members = collapsed[0]["_automatic_region_members"]
+    assert [item["record"]["record_id"] for item in members] == [
+        "doc-00001",
+        "doc-00002",
+    ]

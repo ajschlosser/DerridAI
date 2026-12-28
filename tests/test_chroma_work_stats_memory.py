@@ -5,6 +5,14 @@
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from __future__ import annotations
 
@@ -215,3 +223,57 @@ def test_keyword_fallback_scans_only_bounded_pages() -> None:
     assert [call["limit"] for call in scan_calls] == [512, 512, 512]
     assert [call["offset"] for call in scan_calls] == [0, 512, 1024]
     assert all(call["limit"] is not None for call in scan_calls)
+
+
+class _CustomFieldKeywordCollection:
+    """Records whose collection contract stores text under a custom field.
+
+    ``get`` deliberately does not accept ``where_document`` (like Chroma
+    backends without that capability), so keyword_search takes its
+    case-insensitive fallback path.
+    """
+
+    def __init__(self) -> None:
+        self.rows = [
+            (
+                "r-0",
+                "the derrida passage",
+                {"_record_id": "record-0", "_document_field": "body"},
+            ),
+            (
+                "r-1",
+                "unrelated content",
+                {"_record_id": "record-1", "_document_field": "body"},
+            ),
+        ]
+
+    def count(self) -> int:
+        return len(self.rows)
+
+    def get(self, *, where=None, include=(), limit=None, offset=0):
+        rows = self.rows
+        stop = offset + int(limit or len(rows))
+        rows = rows[offset:stop]
+        payload: dict = {"ids": [row[0] for row in rows]}
+        if "documents" in include:
+            payload["documents"] = [row[1] for row in rows]
+        if "metadatas" in include:
+            payload["metadatas"] = [row[2] for row in rows]
+        return payload
+
+
+def test_keyword_fallback_matches_custom_document_field() -> None:
+    """The fallback searches the stored document, not a fixed "text" field.
+
+    The native $contains fast path matches the document regardless of the
+    collection's document field name; the case-insensitive fallback must do
+    the same, or a custom document_field collection silently misses every
+    fallback match.
+    """
+    collection = _CustomFieldKeywordCollection()
+    store = _store(collection)
+
+    rows = store.keyword_search("corpus", "DERRIDA passage", 5)
+
+    assert [row["id"] for row in rows] == ["r-0"]
+    assert rows[0]["record"]["body"] == "the derrida passage"

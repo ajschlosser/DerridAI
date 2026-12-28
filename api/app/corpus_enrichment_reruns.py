@@ -538,10 +538,14 @@ class EnrichmentRerunsMixin:
                     if old_info.get("verification_status"):
                         existing_candidate["verification_status"] = old_info.get("verification_status")
 
-                    model_name = str(request.get("model") or new_info.get("model") or "")
+                    # A local, not model_name: the informational events above
+                    # report the run's request model, and reassigning the shared
+                    # name here would leak this candidate's model into later
+                    # fields' agreement/duplicate events.
+                    candidate_model = str(request.get("model") or new_info.get("model") or "")
                     candidate_entry = {
-                        "candidate_id": candidate_id(field, new, "llm", model_name, pass_number),
-                        "value": new, "source": "llm", "model": model_name or None,
+                        "candidate_id": candidate_id(field, new, "llm", candidate_model, pass_number),
+                        "value": new, "source": "llm", "model": candidate_model or None,
                         "run_id": run_id, "pass": pass_number, "created_at": iso_now(),
                     }
                     if isinstance(new_info.get("confidence"), (int, float)):

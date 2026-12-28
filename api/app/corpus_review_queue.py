@@ -31,6 +31,7 @@ from typing import Any
 
 from .corpus_review_state import (
     _decorate_review_state,
+    _effective_disposition,
     _matches_review_queue,
     _queue_counts,
 )
@@ -66,16 +67,6 @@ def empty_page(offset: int, limit: int) -> dict[str, Any]:
         "queue_counts": _queue_counts([]),
         "metadata_values": {},
     }
-
-
-def _disposition(record: dict[str, Any]) -> str:
-    if record.get("review_disposition"):
-        return str(record["review_disposition"])
-    if record.get("accepted"):
-        return "accepted"
-    if record.get("rejected"):
-        return "rejected"
-    return "pending"
 
 
 class QueueSelectionCache:
@@ -125,7 +116,7 @@ def _select_indices(
     for topology_index, record in enumerate(records):
         if filters.needs_review is not None and bool(record.get("needs_review")) is not filters.needs_review:
             continue
-        record_disposition = _disposition(record)
+        record_disposition = _effective_disposition(record)
         if filters.disposition is not None and record_disposition != filters.disposition:
             continue
         if filters.metadata_incomplete is not None and (not bool(record.get("metadata_complete"))) is not filters.metadata_incomplete:
@@ -173,13 +164,6 @@ def select_queue(
     return QueueSelection(items=items, total=len(indices), queue_counts=dict(counts))
 
 
-# Facets inspect every Record, so they are memoized per (snapshot, reviewer). The snapshot is the
-# repository's cached list, which is replaced (never mutated) when any Record changes, so identity
-# is a sound key; the list itself is held so its id cannot be reused while the entry lives.
-_FACET_MEMO_CAPACITY = 8
-_facet_memo: dict[tuple[int, str, int], tuple[list[dict[str, Any]], dict[str, list[str]]]] = {}
-
-
 def _semantic_field_names(
     schema: Any | None,
     semantic_id: str,
@@ -198,15 +182,15 @@ def observed_metadata_values(
     records: list[dict[str, Any]],
     schema: Any | None = None,
 ) -> dict[str, list[str]]:
-    key = (id(records), str(current_reviewer.get() or ""), id(schema))
-    hit = _facet_memo.get(key)
-    if hit is not None and hit[0] is records:
-        return {field: list(values) for field, values in hit[1].items()}
-    result = _compute_observed_metadata_values(records, schema=schema)
-    _facet_memo[key] = (records, result)
-    while len(_facet_memo) > _FACET_MEMO_CAPACITY:
-        _facet_memo.pop(next(iter(_facet_memo)))
-    return {field: list(values) for field, values in result.items()}
+    """Every observed non-placeholder value per metadata field across records.
+
+    Served facet reads go through the persisted review-queue projection
+    (``corpus_queue_projection.facets``); this direct computation is the oracle
+    projections are validated against. It is deliberately uncached: callers
+    may mutate the records list in place, and an id-keyed memo would then
+    serve stale values (and race across request threads without a lock).
+    """
+    return _compute_observed_metadata_values(records, schema=schema)
 
 
 def _compute_observed_metadata_values(

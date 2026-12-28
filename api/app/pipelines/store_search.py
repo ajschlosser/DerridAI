@@ -325,7 +325,13 @@ class _Runner:
                             fused[item_id]["distance"] = row["distance"]
         ranked = sorted(
             fused.values(),
-            key=lambda item: (float(item.get("hybrid_score") or 0.0), -float(item.get("distance") or 0.0)),
+            # Exact RRF ties fall back to distance: the closer known distance wins.
+            # A leg without distance information (lexical/keyword/filter rows carry
+            # None) must not win the tie by being read as distance zero.
+            key=lambda item: (
+                float(item.get("hybrid_score") or 0.0),
+                -(float(item["distance"]) if item.get("distance") is not None else float("inf")),
+            ),
             reverse=True,
         )[: self.request.n_results]
         return ranked, {"parameters": {"rrf_k": rrf_k}}

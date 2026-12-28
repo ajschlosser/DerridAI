@@ -693,6 +693,9 @@ export function createSearchWorkspace(deps: Deps) {
     persistSearchPreferences();
     syncUrl({ replace: true });
   }
+  // Last-request-wins: an overlapping older response (auto-run re-entry versus a
+  // manual run) must not overwrite the state a newer run owns.
+  let searchRequestId = 0;
   async function runSearchWorkspace({ silent = false } = {}) {
     if (searchScope() !== "database")
       return getSearchWorkspaceSnapshot({ refresh: false, autoRun: false });
@@ -714,6 +717,7 @@ export function createSearchWorkspace(deps: Deps) {
     }
     state.dbSearchFetchK = Math.max(1, Math.min(1000, Number(state.dbSearchFetchK) || 100));
     state.dbSearchLambda = Math.max(0, Math.min(1, Number(state.dbSearchLambda ?? 0.7)));
+    const requestId = ++searchRequestId;
     state.storeSearchLoading = true;
     state.searchDatabaseRan = true;
     state.storeSearchError = "";
@@ -735,8 +739,13 @@ export function createSearchWorkspace(deps: Deps) {
         method: "POST",
         body: JSON.stringify(body),
       });
+      if (requestId !== searchRequestId)
+        // A newer run owns the shared state now; drop the stale results.
+        return getSearchWorkspaceSnapshot({ refresh: false, autoRun: false });
       state.storeSearchResults = Array.isArray(data?.results) ? data.results : [];
     } catch (error) {
+      if (requestId !== searchRequestId)
+        return getSearchWorkspaceSnapshot({ refresh: false, autoRun: false });
       state.storeSearchResults = [];
       // A failed search is not an empty corpus. Keep the reason so the view can report the
       // failure instead of presenting zero matches as a successful result.
@@ -746,9 +755,11 @@ export function createSearchWorkspace(deps: Deps) {
           tone: "danger",
         });
     } finally {
-      state.storeSearchLoading = false;
-      persistSearchPreferences();
-      syncUrl({ replace: true });
+      if (requestId === searchRequestId) {
+        state.storeSearchLoading = false;
+        persistSearchPreferences();
+        syncUrl({ replace: true });
+      }
     }
     return getSearchWorkspaceSnapshot({ refresh: false, autoRun: false });
   }

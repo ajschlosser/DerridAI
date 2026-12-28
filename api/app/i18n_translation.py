@@ -151,15 +151,24 @@ def _validate_batch(
 
 
 def _translation_signal(source: Mapping[str, str], translated: Mapping[str, str]) -> tuple[int, int, list[str]]:
+    """Translation signal over delivered keys only.
+
+    Keys the provider never returned are tracked as failures elsewhere;
+    counting them here (an absent value never matches the source) would
+    inflate the changed/candidate ratio that gates the copy-repair pass and
+    the effectively-untranslated guard.
+    """
     candidates = 0
     changed = 0
     unchanged_keys: list[str] = []
     for key, source_text in source.items():
+        if key not in translated:
+            continue
         text = source_text.strip()
         if len(text) < 5 or not _WORD_RE.search(text) or _PROTECTED_ONLY_RE.fullmatch(text):
             continue
         candidates += 1
-        if translated.get(key, "").strip().casefold() != text.casefold():
+        if translated[key].strip().casefold() != text.casefold():
             changed += 1
         else:
             unchanged_keys.append(key)

@@ -517,7 +517,9 @@ class LLMToolJobManager(PersistentJobStateMixin):
         except CapacityCancelled:
             with self._lock:
                 job = self._jobs.get(job_id)
-                if job is not None:
+                # A cancel() on a queued job already finalized it; keep that
+                # stamp instead of overwriting it with a later one.
+                if job is not None and not job.get("finished_at"):
                     job["status"] = "cancelled"
                     job["finished_at"] = iso_now()
             self._persist_job(job_id)
@@ -567,7 +569,9 @@ class LLMToolJobManager(PersistentJobStateMixin):
                 except CapacityCancelled:
                     with self._lock:
                         job = self._jobs.get(job_id)
-                        if job is not None:
+                        # A cancel() on a queued job already finalized it;
+                        # keep that stamp instead of overwriting it.
+                        if job is not None and not job.get("finished_at"):
                             job["status"] = "cancelled"
                             job["finished_at"] = iso_now()
                     return

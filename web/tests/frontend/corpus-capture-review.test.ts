@@ -22,6 +22,7 @@ import {
   acquirableCount,
   acquisitionOutcome,
   groupCandidates,
+  includesFromOptions,
   optionsFromIncludes,
   stepForCapture,
 } from "../../src/domain/captureReview";
@@ -144,6 +145,40 @@ describe("Corpus Capture review domain", () => {
       include_originals: false,
       languages: ["fr"],
     });
+  });
+
+  it("restores a translations-only capture without flipping the originals contract", () => {
+    // The roles list is a many-to-one discovery hint (author roles serve both
+    // contracts), so the inverse must read the contract fields, not the roles.
+    const options = optionsFromIncludes(
+      ["gutenberg"],
+      {
+        authored: false,
+        translations: true,
+        translator: false,
+        editor: false,
+        other: false,
+      },
+      ["fr"],
+    );
+    expect(includesFromOptions(options)).toEqual({
+      authored: false,
+      translations: true,
+      translator: false,
+      editor: false,
+      other: false,
+    });
+  });
+
+  it("keeps the legacy role hint for options without include_originals", () => {
+    expect(
+      includesFromOptions({
+        providers: ["gutenberg"],
+        roles: ["author"],
+        include_translations: false,
+        languages: null,
+      }),
+    ).toMatchObject({ authored: true, translations: false });
   });
 
   it("groups canonical work candidates without merging editions", () => {

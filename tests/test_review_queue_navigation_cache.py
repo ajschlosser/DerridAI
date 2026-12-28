@@ -111,7 +111,7 @@ def test_warm_navigation_does_not_rescan_records(corpus, monkeypatch):
     first = repo.page_records(bid, limit=1, query="Édouard")
     def unexpected_scan(*args, **kwargs):
         pytest.fail("warm page navigation rescanned queue candidates")
-    monkeypatch.setattr(queue, "_disposition", unexpected_scan)
+    monkeypatch.setattr(queue, "_effective_disposition", unexpected_scan)
     second = repo.page_records(bid, offset=1, limit=1, query="Édouard")
     assert second["items"][0]["record_id"] == "r1"
     assert second["queue_counts"] == first["queue_counts"]

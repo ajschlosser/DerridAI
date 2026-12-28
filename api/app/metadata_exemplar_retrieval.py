@@ -74,6 +74,8 @@ def _serialized_projection[**P, T](operation: Callable[P, T]) -> Callable[P, T]:
         with _projection_writer_lock:
             return operation(*args, **kwargs)
     return run
+
+
 _STOP_WORDS = {
     "en": {
         "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has",

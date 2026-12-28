@@ -24,10 +24,27 @@ import SourceTable from "../../src/components/sources/SourceTable.vue";
 import UiLoadingState from "../../src/components/ui/UiLoadingState.vue";
 import SourcesView from "../../src/views/SourcesView.vue";
 
-vi.mock("vue-router", () => ({
-  useRoute: () => ({ query: {} }),
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
-}));
+// Mutable reactive route query: `replace` applies the target query through the
+// proxy so the view's route-derived computeds invalidate like they do in the
+// real router.
+const routerMock = vi.hoisted(() => ({ query: {} as Record<string, string> }));
+
+vi.mock("vue-router", async () => {
+  const { reactive } = await import("vue");
+  const query = reactive(routerMock.query);
+  return {
+    useRoute: () => ({ query }),
+    useRouter: () => ({
+      push: vi.fn(),
+      replace: vi.fn(async (target: { query: Record<string, string | undefined> }) => {
+        for (const [key, value] of Object.entries(target.query)) {
+          if (value === undefined) delete query[key];
+          else query[key] = String(value);
+        }
+      }),
+    }),
+  };
+});
 const corpusApi = vi.hoisted(() => ({
   listCaptures: vi.fn(async () => ({ items: [] })),
 }));
@@ -56,6 +73,9 @@ const settled = (status: string) => ({
 describe("Sources view table refresh", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    // Nothing is mounted yet, so mutating the raw target (what the proxy
+    // wraps) is enough to reset the query between tests.
+    for (const key of Object.keys(routerMock.query)) delete routerMock.query[key];
     corpusApi.listCaptures.mockReset();
     corpusApi.listCaptures.mockResolvedValue({ items: [] });
   });
@@ -156,5 +176,20 @@ describe("Sources view table refresh", () => {
     wrapper.getComponent(CorpusCaptureDialog).vm.$emit("close");
     await flushPromises();
     expect(key(wrapper)).not.toBe(before);
+  });
+
+  it("filters the remounted table by the capture the dialog asks to view", async () => {
+    const wrapper = await openDialog();
+    expect(wrapper.getComponent(SourceTable).props("initialFilters")).toEqual({});
+
+    wrapper.getComponent(CorpusCaptureDialog).vm.$emit("viewSources", "c9");
+    await flushPromises();
+
+    expect(routerMock.query.capture).toBe("c9");
+    // The remount reads the capture filter at render time, not the one
+    // captured when the view first mounted.
+    expect(wrapper.getComponent(SourceTable).props("initialFilters")).toEqual({
+      capture_id: "c9",
+    });
   });
 });

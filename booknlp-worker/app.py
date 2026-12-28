@@ -171,8 +171,12 @@ def _digest_mismatches(
 
 def _pipeline(include_events: bool) -> Any:
     pipeline = "entity,quote,coref,event" if include_events else "entity,quote,coref"
-    # Keyed by the resolved artifacts too, so installing another pack reloads the models.
-    key = pipeline + "|" + "|".join(sorted(_paths(include_events).values()))
+    # Keyed by the resolved artifacts too, so installing another pack reloads the
+    # models. Role names are part of the key: configurations whose paths merely
+    # permute between roles must not share one cached pipeline.
+    key = pipeline + "|" + "|".join(
+        f"{role}={value}" for role, value in sorted(_paths(include_events).items())
+    )
     if key in _models:
         return _models[key]
     missing = _missing_models(include_events)

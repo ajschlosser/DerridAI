@@ -233,6 +233,7 @@ from .corpus_review_queue import (
 )
 from .corpus_review_state import (
     _decorate_review_state,
+    _effective_disposition,
     _enforce_review_invariants,
     _metadata_enrichment_finished,
     _queue_counts,
@@ -645,60 +646,6 @@ def apply_automatic_text_cleanup(records: list[dict[str, Any]], rules: list[str]
         "removed_lines": removed_lines,
         "recurring_line_patterns": len(recurring),
     }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 
 def metric_stage_of(schema_name: str) -> str:
@@ -3504,16 +3451,6 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             if offset >= listing["total"]:
                 break
 
-
-
-
-
-
-
-
-
-
-
     def _adaptive_family_should_skip(self, build_id: str | None, family: str, request: dict[str, Any]) -> tuple[bool, str]:
         # A selective user-requested rerun is an explicit instruction and must
         # bypass the build's automatic low-yield routing policy.
@@ -4269,28 +4206,6 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             "applied_missing_fields": applied,
         }
         return manifest
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
     def _llm_text_noise_pass(
         self,
@@ -5650,7 +5565,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         pass_running = str(build.get("status") or "") in {"queued", "running"} and str(build.get("stage") or "") == "metadata_enrichment_rerun"
         for record in records:
             if not record.get("review_disposition"):
-                record["review_disposition"] = "accepted" if record.get("accepted") else "rejected" if record.get("rejected") else "pending"
+                record["review_disposition"] = _effective_disposition(record)
             record["rejected"] = str(record.get("review_disposition")) == "rejected"
         blocks = [
             block for block in self.repo.load_blocks(build["asset_id"])
@@ -5962,12 +5877,6 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         if layout.get("main_text_pdf_start") == start_page:
             return
         self.repo.update_document_layout(asset_id, {**layout, "main_text_pdf_start": start_page})
-
-
-
-
-    # Backward-compatible internal alias for older call sites in this source tree.
-
 
     def create_unfinished_export(self, build_id: str) -> dict[str, Any]:
         """Create an inspectable point-in-time archive without publishing it.

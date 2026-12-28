@@ -58,6 +58,15 @@ def _optional_int(value: Any) -> int | None:
         return None
 
 
+def _legacy_offset(primary: Any, legacy: Any) -> Any:
+    """Prefer the current offset field, falling back to the legacy field only when absent.
+
+    Zero is a legitimate character offset (the first block of a source), so the
+    fallback must test for absence rather than falsiness.
+    """
+    return primary if primary is not None else legacy
+
+
 class EvidenceSpan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_document_id: str
@@ -200,10 +209,10 @@ def persist_record_decision(
                     printed_page_start=printed_page,
                     printed_page_end=printed_page,
                     character_start=_optional_int(
-                        source_span.get("char_start") or source_span.get("start")
+                        _legacy_offset(source_span.get("char_start"), source_span.get("start"))
                     ),
                     character_end=_optional_int(
-                        source_span.get("char_end") or source_span.get("end")
+                        _legacy_offset(source_span.get("char_end"), source_span.get("end"))
                     ),
                 )
             )

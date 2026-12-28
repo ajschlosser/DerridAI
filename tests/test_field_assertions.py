@@ -109,6 +109,48 @@ def test_repeatable_members_have_independent_stable_assertions() -> None:
     }]
 
 
+def test_validate_projection_does_not_flag_repeatable_member_assertions() -> None:
+    schema = MetadataSchema(
+        name="Relations",
+        groups=[
+            SchemaGroup(key="discourse", label="Discourse", intro="Classify."),
+            SchemaGroup(key="quotation", label="Quotation", intro="Extract."),
+        ],
+        fields=[
+            SchemaField(
+                field_id="field-quotation-relations",
+                name="quotation_relations",
+                label="Quotation relations",
+                type="repeatable",
+                group="quotation",
+                max_items=4,
+                members=[
+                    SchemaMember(
+                        field_id="member-quoted-speaker",
+                        name="quoted_speaker",
+                        label="Quoted speaker",
+                    ),
+                ],
+            )
+        ],
+    )
+    record = {"record_id": "r-repeatable-projection", "record_revision": 1}
+    create_model_assertion(
+        record,
+        "quotation_relations",
+        [{"instance_id": "relation:levinas", "quoted_speaker": "Levinas"}],
+        schema=schema,
+        confidence=0.8,
+        evidence=[{"block_id": "b1"}],
+    )
+    project_record_assertions(record)
+
+    # Member assertions carry the container's field_name but project into its
+    # rows, so the drift check must not compare a member value (or a member
+    # assertion id) against the container's top-level projection.
+    assert not validate_projection(record)
+
+
 def test_repeatable_legacy_container_assertion_migrates_idempotently() -> None:
     schema = MetadataSchema(
         name="Relations",

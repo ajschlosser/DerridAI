@@ -254,6 +254,30 @@ describe("TopbarChrome", () => {
     expect(document.documentElement.dataset.operationsDockMode).toBe("docked");
     wrapper.unmount();
   });
+
+  it("mounts docked and keeps switching modes when localStorage is blocked", async () => {
+    stubViewport(false);
+    // happy-dom proxies localStorage, so prototype spies cannot intercept it;
+    // replacing the global binding exercises the blocked-storage path directly.
+    vi.stubGlobal("localStorage", {
+      getItem() {
+        throw new DOMException("blocked", "SecurityError");
+      },
+      setItem() {
+        throw new DOMException("blocked", "SecurityError");
+      },
+    });
+    const wrapper = mount(TopbarChrome, {
+      props: { username: "aaron", role: "admin", languages, locale: "en-US" },
+      attachTo: document.body,
+    });
+    await flushPromises();
+    expect(document.documentElement.dataset.operationsDockMode).toBe("docked");
+    globalThis.dispatchEvent(new CustomEvent("derridai:operation-mode-toggle"));
+    await flushPromises();
+    expect(document.documentElement.dataset.operationsDockMode).toBe("floating");
+    wrapper.unmount();
+  });
 });
 
 describe("TopbarHelp", () => {

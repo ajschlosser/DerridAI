@@ -117,6 +117,64 @@ describe("jobs workspace", () => {
     expect(spies.api).toBeUndefined();
   });
 
+  it("does not re-arm polling when a pause lands while a snapshot is in flight", async () => {
+    const jobs = [{ id: "a", status: "running" }];
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const api = vi.fn(async () => {
+      await gate;
+      return { jobs: jobs.map((job) => ({ ...job })) };
+    });
+    const { state, workspace } = setup({ api });
+    state.jobs = jobs;
+    workspace.startJobPolling();
+    await vi.advanceTimersByTimeAsync(4000); // the legacy interval; poll() reaches the gated snapshot
+    expect(api).toHaveBeenCalledTimes(1);
+    // Logout, session expiry, and account switches pause the runtime mid-request.
+    workspace.pauseRuntime();
+    release?.();
+    await vi.advanceTimersByTimeAsync(0);
+    // The paused runtime must not resume polling, even though the in-flight
+    // snapshot resolved afterwards and still lists an active job.
+    expect(state.jobsPollTimer).toBeNull();
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(api).toHaveBeenCalledTimes(1);
+  });
+
+  it("prunes completion bookkeeping with the job so a reused id can notify again", async () => {
+    const api = vi.fn(async () => ({ jobs: [] }));
+    const { workspace } = setup({ api });
+    vi.mocked(toast).mockClear();
+    const running = {
+      id: "a",
+      type: "llm",
+      status: "running",
+      completed: 1,
+      total: 3,
+      label: "LLM",
+    };
+    const completed = {
+      id: "a",
+      type: "llm",
+      status: "completed",
+      completed: 3,
+      total: 3,
+      label: "LLM",
+    };
+    await workspace.reconcileJobs([running]);
+    await workspace.reconcileJobs([completed]);
+    // The job leaves the snapshot (cleared server-side), then the same id is reused.
+    await workspace.refreshJobs();
+    await workspace.reconcileJobs([running]);
+    await workspace.reconcileJobs([completed]);
+    const progressToasts = vi
+      .mocked(toast)
+      .mock.calls.filter(([message]) => String(message).includes("runtime.toast.job_progress"));
+    expect(progressToasts).toHaveLength(2);
+  });
+
   it("registers a job started elsewhere at the front of the list and starts polling", () => {
     const { state, spies, workspace } = setup();
     state.jobs = [{ id: "old", status: "completed" }];
@@ -231,6 +289,74 @@ describe("jobs workspace", () => {
       await vi.advanceTimersByTimeAsync(300);
       expect(api).toHaveBeenCalledWith("/api/jobs");
       expect(state.jobs.map((job: { id: string }) => job.id)).toEqual(["new"]);
+    });
+
+    it("does not restart polling from a resync that completes after a pause", async () => {
+      MockSocket.instances = [];
+      const realtime = new RealtimeClient({
+        createSocket: (url) => new MockSocket(url),
+        url: () => "ws://t",
+        random: () => 1,
+      });
+      let release: (() => void) | undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let calls = 0;
+      const api = vi.fn(async () => {
+        calls += 1;
+        // The connect resync settles; the event-driven resync stays in flight.
+        if (calls > 1) await gate;
+        return { jobs: [{ id: "a", status: "running" }] };
+      });
+      const { state, workspace } = setup({ realtime, api });
+      workspace.startRealtime();
+      const socket = MockSocket.instances[0];
+      socket.ready();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(state.jobs).toHaveLength(1);
+      socket.frame(jobEvent(1, 1, { id: "gone", status: "running" }, "job.removed"));
+      await vi.advanceTimersByTimeAsync(250); // resync fires and reaches the gated snapshot
+      expect(api).toHaveBeenCalledTimes(2);
+      workspace.pauseRuntime();
+      release?.();
+      await vi.advanceTimersByTimeAsync(0);
+      // The resync continuation must not restart polling on the paused runtime.
+      expect(state.jobsPollTimer).toBeNull();
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(api).toHaveBeenCalledTimes(2);
+    });
+
+    it("treats a blocked job as terminal: resyncs, announces, and toasts once", async () => {
+      const api = vi.fn(async () => ({
+        jobs: [{ id: "a", type: "pdf_corpus", status: "blocked", label: "PDF corpus" }],
+      }));
+      const { state, spies, socket } = liveSetup({ api });
+      await vi.advanceTimersByTimeAsync(0); // initial connected resync
+      api.mockClear();
+      vi.mocked(toast).mockClear();
+      state.jobs = [{ id: "a", type: "pdf_corpus", status: "running", label: "PDF corpus" }];
+
+      socket.frame(
+        jobEvent(
+          1,
+          1,
+          { id: "a", type: "pdf_corpus", status: "blocked", label: "PDF corpus" },
+          "job.needs_attention",
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(300);
+
+      // The blocked summary is not authoritative: one REST resync must follow.
+      expect(api).toHaveBeenCalledWith("/api/jobs");
+      const progressToasts = vi
+        .mocked(toast)
+        .mock.calls.filter(([message]) => String(message).includes("runtime.toast.job_progress"));
+      expect(progressToasts).toHaveLength(1);
+      const blockedAnnouncements = spies.announceOperationDock.mock.calls
+        .map(([message]) => String(message))
+        .filter((message) => message.startsWith("operations.live_blocked"));
+      expect(blockedAnnouncements).toHaveLength(1);
     });
 
     it("falls back to slow polling when the socket keeps failing, and closes on pause", async () => {

@@ -160,8 +160,22 @@ async def pdf_extract(
     page: int | None = Query(default=None, ge=1),
 ) -> dict[str, Any]:
     try:
-        data = await file.read()
-        return extract_pdf_text(data, page=page)
+        # The same upload ceiling as every other source-ingestion route: a
+        # quick text extraction must not buffer an unbounded upload in memory.
+        limit = settings.pdf_max_upload_mb * 1024 * 1024
+        chunks: list[bytes] = []
+        total = 0
+        while chunk := await file.read(1024 * 1024):
+            total += len(chunk)
+            if total > limit:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Source exceeds the {settings.pdf_max_upload_mb} MiB upload limit",
+                )
+            chunks.append(chunk)
+        return extract_pdf_text(b"".join(chunks), page=page)
+    except HTTPException:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -229,6 +243,10 @@ async def create_pdf_asset(
             ),
             audio_diarization=audio_diarization,
         )
+    except HTTPException:
+        # The streaming size ceiling above answers 413; a broad handler must
+        # not mask it as a server error.
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
@@ -398,8 +416,6 @@ def patch_audio_voice_assignments(asset_id: str, body: PdfAudioVoiceAssignments)
         raise HTTPException(status_code=404, detail="Source asset not found.") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
 
 
 @router.patch("/api/pdf/assets/{asset_id}/page-labels")
@@ -1040,7 +1056,6 @@ def patch_pdf_corpus_provider_profile(build_id: str, body: PdfCorpusProviderSwit
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-
 @router.post("/api/pdf/corpus-builds/{build_id}/manifest/regenerate")
 def regenerate_pdf_corpus_manifest(build_id: str, body: PdfCorpusRecordRerun):
     try:
@@ -1515,8 +1530,6 @@ def undo_pdf_corpus_review_edit(build_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-
-
 @router.post("/api/pdf/corpus-builds/{build_id}/review/redo")
 def redo_pdf_corpus_review_edit(build_id: str) -> dict[str, Any]:
     try:
@@ -1535,8 +1548,6 @@ def merge_pdf_corpus_record(build_id: str, record_id: str, body: PdfCorpusRecord
         raise HTTPException(status_code=404, detail="Corpus record not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
 
 
 @router.get("/api/pdf/corpus-builds/{build_id}/retired-records")

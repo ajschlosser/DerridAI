@@ -873,6 +873,7 @@ def repair_record_source_topology(
         events.append({"record_id": record_id, **event})
     return events
 
+
 def synchronize_record_source_projection(
     records: list[dict[str, Any]],
     units: list[dict[str, Any]],
@@ -922,6 +923,7 @@ def synchronize_record_source_projection(
             record["source_extracted_text"] = extracted
             changed += 1
     return changed
+
 
 def assert_text_conserved(before: list[str], after: list[str]) -> None:
     """Refuse an edit that loses, invents, duplicates, or reorders text."""
@@ -1141,7 +1143,6 @@ def reconcile_source_units(
                 or [str((by_id.get(unit_id) or {}).get("block_id") or unit_id)]
             )
         ))
-        record["source_unit_ids"] = assigned
     reused_ids = {
         str(unit_id)
         for record in created

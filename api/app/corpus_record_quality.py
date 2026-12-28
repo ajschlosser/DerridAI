@@ -172,8 +172,12 @@ def _trash_quality_report(records: list[dict[str, Any]], source_quality: dict[st
             noise_score = float(noise.get("score"))
         except (TypeError, ValueError):
             noise_score = None
-        threshold = float(noise.get("threshold") if noise.get("threshold") is not None else DEFAULT_NOISE_THRESHOLD)
-        if noise_score is not None and noise_score >= threshold:
+        raw_threshold = noise.get("threshold")
+        try:
+            noise_threshold = float(raw_threshold) if raw_threshold is not None else float(DEFAULT_NOISE_THRESHOLD)
+        except (TypeError, ValueError):
+            noise_threshold = float(DEFAULT_NOISE_THRESHOLD)
+        if noise_score is not None and noise_score >= noise_threshold:
             reasons.append("high_text_noise")
         if reasons:
             trash.append({

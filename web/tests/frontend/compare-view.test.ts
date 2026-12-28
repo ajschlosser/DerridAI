@@ -134,6 +134,9 @@ describe("CompareView", () => {
       '"record_id": "r-a"',
     );
     expect(wrapper.text()).toContain("Editable copy");
+    // Unmount so the pending draft-persist timer cannot outlive this test and
+    // fire into the next one under load (the flush-on-unmount is intentional).
+    wrapper.unmount();
   });
 
   it("debounces Compare editor persistence through the Compare-owned repository", async () => {
@@ -168,6 +171,8 @@ describe("CompareView", () => {
     await flushPromises();
     expect(wrapper.text()).toContain("changed");
     expect(wrapper.text()).toContain("text");
+    // Unmount so the pending draft-persist timer cannot outlive this test.
+    wrapper.unmount();
   });
 
   it("reads the record library again when the loaded corpus changes while it is open", async () => {

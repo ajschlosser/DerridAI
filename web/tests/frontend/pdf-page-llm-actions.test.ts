@@ -34,6 +34,7 @@ vi.mock("../../src/composables/notifications", async (importOriginal) => ({
 import "../../src/domain/appBootstrap";
 import {
   cleanPdfPageWithLlm,
+  draftPdfPageWithLlm,
   linkPdfPageWithLlm,
   registerPdfLlmTaskHooks,
 } from "../../src/domain/pdfPageLlmActions";
@@ -74,5 +75,30 @@ describe("PDF page LLM actions", () => {
     await linkPdfPageWithLlm();
     expect(openLlmTaskLauncher).not.toHaveBeenCalled();
     expect(toast).toHaveBeenCalledWith(expect.any(String), { tone: "warning" });
+  });
+});
+
+describe("PDF page LLM action failure details", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.assign(state.pdf, { name: "glas.pdf", title: "Glas", page: 3, text: "" });
+    state.files = [{ id: "f", name: "f.jsonl", records: [], dirty: new Set() }];
+  });
+
+  const cases: Array<[string, () => Promise<unknown>]> = [
+    ["clean", () => cleanPdfPageWithLlm()],
+    ["draft", () => draftPdfPageWithLlm()],
+    ["link", () => linkPdfPageWithLlm()],
+  ];
+
+  // The prepare-failure toasts interpolate the failure detail; a non-Error
+  // throw must not render as "undefined" in user-facing copy.
+  it.each(cases)("%s prepare failure keeps the detail readable", async (_name, run) => {
+    renderer.extractPdfPageSmart.mockRejectedValueOnce("boom");
+    await run();
+    expect(toast).toHaveBeenCalledTimes(1);
+    const message = String(toast.mock.calls[0]?.[0] ?? "");
+    expect(message).toContain("boom");
+    expect(message).not.toContain("undefined");
   });
 });

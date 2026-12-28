@@ -183,16 +183,22 @@ async function remove(profile: ProviderProfile) {
   if (!window.confirm(i18n.tf("providers.remove_confirm", { name: profile.name || profile.id })))
     return;
   try {
+    // The removal persists immediately, so re-read the store into the baseline
+    // and restore the working edits onto it — the same pattern as `add`.
+    // Resetting the snapshot to the working copy instead would absorb any
+    // unsaved edits into the baseline: the save bar would vanish while those
+    // edits are still unsaved, and the next refresh would drop them silently.
+    const edits = profiles.value;
     removeProviderProfileForUi(profile.id);
-    profiles.value = profiles.value.filter((item) => item.id !== profile.id);
+    refresh();
+    const known = new Map(edits.map((item) => [item.id, item]));
+    profiles.value = profiles.value.map((item) => known.get(item.id) || item);
     if (expanded.value[profile.id]) {
       const next = { ...expanded.value };
       delete next[profile.id];
       expanded.value = next;
       syncExpandedProfiles();
     }
-    refreshStatuses();
-    snapshot.value = JSON.stringify(profiles.value);
   } catch (exc) {
     error.value = exc instanceof Error ? exc.message : String(exc);
   }

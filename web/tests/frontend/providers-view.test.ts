@@ -25,17 +25,22 @@ import ProvidersView from "../../src/views/ProvidersView.vue";
 const saved = vi.fn();
 const tested = vi.fn();
 const warmed = vi.fn();
-const profile = () => ({
+const profile = (overrides: Record<string, unknown> = {}) => ({
   id: "p1",
   name: "Local Ollama",
   type: "ollama",
   base_url: "http://ollama:11434",
   model: "qwen3.5:4b",
   max_concurrent_requests: 1,
+  ...overrides,
 });
 
+// The service hands the view deep clones and mutates/persists the store
+// immediately on add/remove, so the mock keeps a mutable store to mirror that.
+const providerStore = vi.hoisted(() => ({ profiles: [] as Array<Record<string, unknown>> }));
+
 vi.mock("../../src/domain/sharedProviderProfiles", () => ({
-  getProviderProfilesForUi: () => [profile()],
+  getProviderProfilesForUi: () => JSON.parse(JSON.stringify(providerStore.profiles)),
   getProviderStatusesForUi: () => ({ p1: { available: true, models: [] } }),
   getProviderWarmupsForUi: () => ({}),
   getDefaultProviderProfileId: () => "p1",
@@ -43,6 +48,10 @@ vi.mock("../../src/domain/sharedProviderProfiles", () => ({
   saveProviderProfilesForUi: (...args: unknown[]) => saved(...args),
   testProviderProfileForUi: (...args: unknown[]) => tested(...args),
   warmProviderProfileForUi: (...args: unknown[]) => warmed(...args),
+  removeProviderProfileForUi: (id: string) => {
+    providerStore.profiles = providerStore.profiles.filter((item) => item.id !== id);
+    return JSON.parse(JSON.stringify(providerStore.profiles));
+  },
   syncResearcherProviderProfiles: async () => undefined,
 }));
 vi.mock("../../src/domain/appBootstrap", () => ({ notifyToast: vi.fn() }));
@@ -67,6 +76,17 @@ describe("ProvidersView", () => {
     saved.mockClear();
     tested.mockClear();
     warmed.mockClear();
+    providerStore.profiles = [
+      profile(),
+      profile({
+        id: "p2",
+        name: "Cloud OpenAI",
+        type: "openai",
+        base_url: "https://api.openai.com/v1",
+        model: "gpt-5",
+        max_concurrent_requests: 4,
+      }),
+    ];
   });
 
   it("renders local provider state on the first frame without a loading gate", async () => {
@@ -131,5 +151,27 @@ describe("ProvidersView", () => {
     await wrapper.get(".provider-card-footer .btn.small:not(.danger)").trigger("click");
     await vi.waitFor(() => expect(warmed).toHaveBeenCalledOnce());
     expect(warmed.mock.calls[0][0]).toMatchObject({ id: "p1", base_url: "http://edited:9999" });
+  });
+
+  it("keeps unsaved edits flagged when another profile is removed", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { wrapper } = await mountView();
+    await flushPromises();
+    const cards = wrapper.findAll(".provider-card");
+    expect(cards).toHaveLength(2);
+
+    await cards[0].get(".provider-summary").trigger("click");
+    await cards[0].get(".provider-body input.control").setValue("Renamed");
+    expect(wrapper.find(".providers-save").exists()).toBe(true);
+
+    // The removal persists immediately, but it must not absorb the unsaved
+    // rename into the saved baseline the way a discard would.
+    await cards[1].get(".provider-remove").trigger("click");
+    await flushPromises();
+
+    expect(providerStore.profiles.map((item) => item.id)).toEqual(["p1"]);
+    expect(wrapper.findAll(".provider-card")).toHaveLength(1);
+    expect(wrapper.find(".providers-save").exists()).toBe(true);
+    expect(wrapper.get(".provider-title b").text()).toBe("Renamed");
   });
 });

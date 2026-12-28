@@ -297,6 +297,10 @@ export function createDbPresenceUpsert(deps: Deps) {
       return;
     }
     state.upsertIgnored[store][localRecordKey(row.file, row.index)] = fingerprint;
+    // The removal changes the queue now; the short-lived listing cache must
+    // not keep serving the pre-removal snapshot (same rule as the server
+    // suppression refresh above).
+    pendingUpsertCache.key = "";
     void api(`/api/stores/${encodeURIComponent(store)}/sync-suppressions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -307,6 +311,7 @@ export function createDbPresenceUpsert(deps: Deps) {
       })
       .catch(() => {
         delete state.upsertIgnored[store][localRecordKey(row.file, row.index)];
+        pendingUpsertCache.key = "";
         toast(
           tr(
             "vector.sync_suppression_failed",
@@ -334,7 +339,15 @@ export function createDbPresenceUpsert(deps: Deps) {
         receipt = storeReceipt(store, row.file, row.index),
         chromaId =
           receipt?.chroma_id ||
-          ((idCounts.get(logical) || 0) > 1 ? `${row.file.name}::${logical}` : logical);
+          (logical
+            ? (idCounts.get(logical) || 0) > 1
+              ? `${row.file.name}::${logical}`
+              : logical
+            : // Records without a record_id must not share one Chroma id: an
+              // identical id overwrites the earlier record (vector and audit
+              // entries alike). Position keeps the id distinct until the
+              // receipt owns it.
+              `${row.file.name}::#${row.index}`);
       const key = localRecordKey(row.file, row.index);
       const audit = upsertAuditDelta(current, receipt, state.storePresence?.[store]?.[key]);
       items.push({

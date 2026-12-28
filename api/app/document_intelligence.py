@@ -502,7 +502,11 @@ def project_annotations_to_records(
         start, end = int(mapped.get("start") or 0), int(mapped.get("end") or 0)
         local_entities: list[dict[str, Any]] = []
         for item in entities:
-            item_start, item_end = int(item.get("start_char") or -1), int(item.get("end_char") or -1)
+            try:
+                item_start = int(item.get("start_char"))
+                item_end = int(item.get("end_char"))
+            except (TypeError, ValueError):
+                continue
             if item_start < start or item_end > end:
                 continue
             cluster = clusters.get(str(item.get("cluster_id") or ""), {})
@@ -519,7 +523,11 @@ def project_annotations_to_records(
             )
         local_quotes: list[dict[str, Any]] = []
         for item in quotations:
-            item_start, item_end = int(item.get("start_char") or -1), int(item.get("end_char") or -1)
+            try:
+                item_start = int(item.get("start_char"))
+                item_end = int(item.get("end_char"))
+            except (TypeError, ValueError):
+                continue
             if item_start < start or item_end > end:
                 continue
             speaker_id = str(item.get("speaker_cluster_id") or "")
@@ -579,7 +587,6 @@ def project_annotations_to_records(
         "quotations": quote_total,
         "events": event_total,
     }
-
 
 
 def record_annotations_current(record: dict[str, Any]) -> bool:

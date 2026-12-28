@@ -509,9 +509,12 @@ class RAGJobManager(PersistentJobStateMixin):
             if provider_permit is None:
                 with self._lock:
                     job = self._jobs[job_id]
-                    job["status"] = "cancelled"
-                    job["finished_at"] = iso_now()
-                    job["stage_detail"] = "Cancelled while waiting for provider slot"
+                    # A cancel() on a queued job already finalized it; keep
+                    # that stamp instead of overwriting it with a later one.
+                    if not job["finished_at"]:
+                        job["status"] = "cancelled"
+                        job["finished_at"] = iso_now()
+                        job["stage_detail"] = "Cancelled while waiting for provider slot"
                 return
 
             if body.provider == "ollama":

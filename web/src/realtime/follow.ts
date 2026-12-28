@@ -71,6 +71,10 @@ export function followResource(options: FollowOptions): () => void {
     lastRun = Date.now();
     try {
       await options.refresh();
+    } catch (error) {
+      // A transient REST failure must not kill the follow chain: the next event
+      // or fallback tick retries, and the failure stays observable.
+      console.warn("Follow refresh failed", error);
     } finally {
       running = false;
     }

@@ -304,3 +304,31 @@ def test_repository_list_summaries_drop_heavy_results(tmp_path):
             }
         }
     ]
+
+
+def test_checkpoint_failure_trail_is_bounded_and_active_only():
+    """A sustained checkpoint failure must not bloat the durable payload per tick.
+
+    The failure stays visible on every active job (deduplicated within the
+    last three entries), finished jobs are untouched, and the trail is
+    bounded like every other warnings list.
+    """
+    manager = Jobs()
+    manager._recent_terminal_summaries = {}
+    active = _job("active", "running")
+    active["warnings"] = [f"earlier warning {i}" for i in range(250)]
+    manager._jobs = {"active": active, "done": _job("done", "completed")}
+
+    manager._record_checkpoint_failure(RuntimeError("disk busy"))
+    warnings = manager._jobs["active"]["warnings"]
+    assert len(warnings) == 200
+    assert warnings[-1] == "Durable job checkpoint failed and will be retried: disk busy"
+    assert manager._jobs["done"].get("warnings") is None
+
+    manager._record_checkpoint_failure(RuntimeError("disk busy"))
+    assert len(manager._jobs["active"]["warnings"]) == 200
+
+    manager._record_checkpoint_failure(OSError("different"))
+    warnings = manager._jobs["active"]["warnings"]
+    assert len(warnings) == 200
+    assert warnings[-1].endswith("different")
