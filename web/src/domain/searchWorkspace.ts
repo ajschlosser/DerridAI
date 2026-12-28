@@ -501,6 +501,7 @@ export function createSearchWorkspace(deps: Deps) {
     state.storeSearchResults = [];
     state.searchDatabaseRan = false;
     state.storeSearchError = "";
+    invalidateSearchRequest();
     persistSearchPreferences();
     syncUrl({ replace: false });
     refreshShell();
@@ -539,6 +540,7 @@ export function createSearchWorkspace(deps: Deps) {
     state.storeSearchResults = [];
     state.searchDatabaseRan = false;
     state.storeSearchError = "";
+    invalidateSearchRequest();
     state.globalPage = 1;
     persistSearchPreferences();
     syncUrl({ replace: true });
@@ -550,6 +552,7 @@ export function createSearchWorkspace(deps: Deps) {
     state.storeSearchResults = [];
     state.searchDatabaseRan = false;
     state.storeSearchError = "";
+    invalidateSearchRequest();
     state.globalPage = 1;
     persistSearchPreferences();
     persistVectorPreferences();
@@ -639,6 +642,7 @@ export function createSearchWorkspace(deps: Deps) {
     state.storeSearchResults = [];
     state.searchDatabaseRan = false;
     state.storeSearchError = "";
+    invalidateSearchRequest();
     persistSearchPreferences();
     syncUrl({ replace: true });
   }
@@ -664,6 +668,7 @@ export function createSearchWorkspace(deps: Deps) {
       state.storeSearchResults = [];
       state.searchDatabaseRan = false;
       state.storeSearchError = "";
+      invalidateSearchRequest();
     } else {
       const nextOp = filterOpsForKind(kind).some(([candidate]) => candidate === op) ? op : "eq";
       if (!["empty", "notempty"].includes(nextOp) && !value) return;
@@ -685,6 +690,7 @@ export function createSearchWorkspace(deps: Deps) {
       state.storeSearchResults = [];
       state.searchDatabaseRan = false;
       state.storeSearchError = "";
+      invalidateSearchRequest();
     } else
       state.globalFilters = (state.globalFilters || []).filter(
         (filter: Any) => String(filter.id) !== String(id),
@@ -696,6 +702,14 @@ export function createSearchWorkspace(deps: Deps) {
   // Last-request-wins: an overlapping older response (auto-run re-entry versus a
   // manual run) must not overwrite the state a newer run owns.
   let searchRequestId = 0;
+  // A context change that clears the results (collection, method, scope, filters, a restored
+  // view) orphans any in-flight search even though no new run replaces it: its response
+  // describes a search the user has moved past. Bump the id so runSearchWorkspace drops the
+  // obsolete response, and stop the loading indicator because no request owns it anymore.
+  function invalidateSearchRequest() {
+    searchRequestId += 1;
+    state.storeSearchLoading = false;
+  }
   async function runSearchWorkspace({ silent = false } = {}) {
     if (searchScope() !== "database")
       return getSearchWorkspaceSnapshot({ refresh: false, autoRun: false });
@@ -853,6 +867,7 @@ export function createSearchWorkspace(deps: Deps) {
     state.storeSearchResults = [];
     state.searchDatabaseRan = false;
     state.storeSearchError = "";
+    invalidateSearchRequest();
     if (searchScope() === "database" && (state.globalSearch || Object.keys(dbSearchWhere()).length))
       state.globalSearchAutoRun = true;
     persistSearchPreferences();
@@ -912,6 +927,7 @@ export function createSearchWorkspace(deps: Deps) {
     addSearchAdvancedFilter,
     removeSearchAdvancedFilter,
     runSearchWorkspace,
+    invalidateSearchRequest,
     searchResultAction,
     setSearchResultSelected,
     setSearchPageSelected,
