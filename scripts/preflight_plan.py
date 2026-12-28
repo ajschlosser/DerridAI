@@ -85,7 +85,6 @@ FRONTEND_UI_PREFIXES = (
     "web/src/router/",
     "web/src/stores/",
     "web/src/composables/",
-    "web/src/runtime/",
     "web/src/styles/",
 )
 
@@ -201,7 +200,7 @@ def build_plan(paths: list[str]) -> PreflightPlan:
             plan.frontend = plan.storybook = plan.a11y = plan.a11y_full = True
         elif path == "web/playwright.publication.config.ts":
             plan.frontend = plan.publication = True
-        elif path.startswith("web/.storybook/") or path.startswith("web/.storybook"):
+        elif path.startswith("web/.storybook"):
             plan.frontend = plan.storybook = plan.e2e = plan.a11y = plan.a11y_full = True
         elif path in {
             "web/vite.config.ts",
@@ -230,11 +229,7 @@ def build_plan(paths: list[str]) -> PreflightPlan:
                     or path in A11Y_FULL_PATHS
                 ):
                     plan.a11y = True
-                if (
-                    path.startswith("web/src/runtime/")
-                    or path == "web/src/App.vue"
-                    or path in LEGACY_CHARACTERIZATION_PATHS
-                ):
+                if path == "web/src/App.vue" or path in LEGACY_CHARACTERIZATION_PATHS:
                     plan.legacy = True
 
         if (
