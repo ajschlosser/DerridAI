@@ -340,14 +340,18 @@ export function createDbPresenceUpsert(deps: Deps) {
         chromaId =
           receipt?.chroma_id ||
           (logical
-            ? (idCounts.get(logical) || 0) > 1
-              ? `${row.file.name}::${logical}`
+            ? // The stable file id — not the display name, which distinct files
+              // may share (imports dedupe by content identity, not by name) —
+              // scopes a record_id that repeats inside one batch.
+              (idCounts.get(logical) || 0) > 1
+              ? `${row.file.id}::${logical}`
               : logical
             : // Records without a record_id must not share one Chroma id: an
               // identical id overwrites the earlier record (vector and audit
-              // entries alike). Position keeps the id distinct until the
-              // receipt owns it.
-              `${row.file.name}::#${row.index}`);
+              // entries alike). The file id keeps the id distinct across
+              // same-named files; position distinguishes records inside one
+              // file, until the receipt owns it.
+              `${row.file.id}::#${row.index}`);
       const key = localRecordKey(row.file, row.index);
       const audit = upsertAuditDelta(current, receipt, state.storePresence?.[store]?.[key]);
       items.push({

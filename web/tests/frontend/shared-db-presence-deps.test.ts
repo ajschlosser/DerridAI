@@ -73,7 +73,12 @@ describe("store availability", () => {
     state.activeStore = "corpus";
     state.upsertState = { corpus: { "f1::0": { chroma_id: "c-1" } } };
     expect(storeReceipt("corpus", file, 0)).toEqual({ chroma_id: "c-1" });
-    expect(candidateChromaIds(file, 0, { record_id: "r9" })).toEqual(["c-1", "r9", "a.jsonl::r9"]);
+    expect(candidateChromaIds(file, 0, { record_id: "r9" })).toEqual([
+      "c-1",
+      "r9",
+      "f1::r9",
+      "a.jsonl::r9",
+    ]);
     expect(candidateChromaIds(file, 1, {})).toEqual([]);
   });
 });
