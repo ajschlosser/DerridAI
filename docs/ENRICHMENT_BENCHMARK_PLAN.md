@@ -18,8 +18,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Metadata Enrichment Benchmark and Tuning Plan
 
-Branch: `task/enrichment-benchmark-tuning-v2`  
-Baseline: `master` at `48eb1f1aad40aadd40f1f161ea41a469a36f0d2d`  
+Status: review note 2026-12-27 — the implementation branch `task/enrichment-benchmark-tuning-v2`
+is fully merged into `master`; Phases A–D are implemented and merged. Phases E–G remain open
+(blocked on benchmark/reviewer-quality data that requires live provider runs).  
+Original branch: `task/enrichment-benchmark-tuning-v2`  
+Original baseline: `master` at `48eb1f1aad40aadd40f1f161ea41a469a36f0d2d`  
 Predecessors: merged PR #366 and merged PR #369
 
 ## Purpose
@@ -154,7 +157,7 @@ Historical comparisons should not be simulated by silently changing production s
 
 ### Phase A — finish measurement instrumentation
 
-Status: **implemented on this branch; pending full CI and benchmark execution**.
+Status: **implemented and merged into `master`; full benchmark execution still pending** (review note 2026-12-27).
 
 1. An enrichment-ledger `record_run` event records one Record’s actual processing wall clock.
 2. The event retains Record outcome, pass number, family scope, model/provider identity, and concurrency.
@@ -167,7 +170,7 @@ This is the minimum instrumentation needed to evaluate the 50% target honestly.
 
 ### Structured-output reliability work discovered during benchmarking
 
-Status: **implemented on this branch; pending full CI**.
+Status: **implemented and merged into `master`; benchmark execution still pending** (review note 2026-12-27).
 
 Real Corpus Builder runs exposed two failures that would otherwise contaminate both latency and quality measurements.
 
@@ -179,7 +182,7 @@ Both paths are recorded in the family execution ledger and enrichment ledger. Th
 
 ### Phase B — immutable enrichment benchmark fixture
 
-Status: **implemented on this branch; pending full CI**.
+Status: **implemented and merged into `master`; benchmark execution still pending** (review note 2026-12-27).
 
 The typed benchmark-fixture contract contains no source text but fingerprints the exact input records/schema/configuration.
 
@@ -198,7 +201,7 @@ The fixture:
 
 ### Phase C — benchmark-run artifact and comparison
 
-Status: **implemented on this branch (`enrichment_benchmark_result.py`); pending full CI**. Arms may differ only in enrichment pipeline identity; Record/schema/request/provider differences are rejected. Gates the runner has not measured (overwrites, unsupported evidence, citation binding) report `not_measured`, never `met`.
+Status: **implemented and merged into `master` (`enrichment_benchmark_result.py`)**; benchmark execution still pending (review note 2026-12-27). Arms may differ only in enrichment pipeline identity; Record/schema/request/provider differences are rejected. Gates the runner has not measured (overwrites, unsupported evidence, citation binding) report `not_measured`, never `met`.
 
 Create a non-authoritative enrichment benchmark result containing:
 
@@ -217,7 +220,10 @@ A comparison should report raw left/right values and deltas. It may state whethe
 
 ### Phase D — reproducible runner
 
-Status: **planned**.
+Status: **implemented and merged into `master`** as the isolated fixed-case runner
+`api/app/metadata_enrichment_benchmark.py` (commit 33beed23f, 2026-10-04): it snapshots fixture
+Records, runs the real enrichment code in an isolated workspace with pre-isolated system/Chroma
+stores, never opens a user's corpus repository, and retains no prompts.
 
 Add a runner that can execute a frozen Record fixture without mutating the source build.
 

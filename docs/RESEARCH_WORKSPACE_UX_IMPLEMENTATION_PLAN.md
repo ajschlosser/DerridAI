@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # Research Workspace UX Implementation Plan
 
 **Scope:** Research (`/rag`), persisted Research threads and turns, Research Library entry points, evidence/claim inspection, and follow-up composition.  
-**Status:** Phases 0–5 are implemented and merged (PRs #605–#613 and the Phase 0 baseline in §14). Only manual screen-reader, keyboard, zoom and reduced-motion review remains (see §13). Phases 1–2 merged into `master` in PR #605; the final quality-gate run passed. Phase 3 merged in PR #606 with a passing quality gate; manual visual/screen-reader review and full cELF chain display remain pending.
+**Status (reviewed 2026-12-27):** Phases 0–5 are implemented and merged (PRs #605–#613 and the Phase 0 baseline in §14); the follow-up layout/UX refinements from the #618 mockup review merged as #614–#622 (recorded per-item in §15). Two items remain: §15 item 4 (evidence warnings — rules decided 2026-10-16, not yet implemented) and §15 item 6 (manual screen-reader, keyboard-only, 200–400% zoom and reduced-motion review). Phases 1–2 merged into `master` in PR #605 with a passing quality gate; Phase 3 merged in PR #606 with a passing quality gate.
 **Design input:** October 2026 Research / Research Threads UX assessment; treat illustrative mockups as proposals, not live screenshots.  
 **Normative authority:** [cELF 1.0](../SPECIFICATION.md), [research requirements](requirements/RESEARCH_RETRIEVAL_AND_EVIDENCE.md), [architecture](ARCHITECTURE.md), [current user guide](USER_GUIDE.md), and [contributor instructions](../AGENTS.md).
 

@@ -23,6 +23,18 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 **Master commit at audit time:** `a6c00f77fd1193d3c3fe0a88100a49d038afb972`  
 **Audit date:** 2026-09-28 / 2026-09-29 UTC boundary
 
+> Review note (2026-12-27 docs review): this is a dated point-in-time audit. Part I's
+> "current state" inventories describe the codebase at the audited commit and are superseded for
+> present-tense behavior by ARCHITECTURE.md and the `pipelines/` modules. The Part III–V proposals
+> became the Pipeline Studio / pipeline-migration workstream: the typed pipeline contract, strategy
+> registry, built-in declarative definitions, execution traces, immutable versioning, comparison/
+> dry-run, export/import, and configuration governance all landed. PIPELINE_MIGRATION_HANDOFF.md
+> tracks what migrated, what deliberately did not (five direct model calls remain unmigrated), and
+> the status of each Part VII acceptance criterion — several criteria there are still unmet, so
+> this audit is the origin record, not a completion claim. Part II's design rationale (why MMR must
+> not be the principal evidence-span ranker, why memory/prefill stay similarity-first, etc.)
+> remains the reasoning record behind those decisions.
+
 ## Purpose
 
 This document inventories the current DerridAI production paths that:

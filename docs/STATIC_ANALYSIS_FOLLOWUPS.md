@@ -34,7 +34,12 @@ Completed 0.61-era typing items and the old `main.py`-specific debt are preserve
 
 ## Frontend
 
-- **SA-10 — remaining runtime compatibility code.** Remove unused runtime exports/callbacks only after tracing bridge/event consumers and preserving characterization coverage.
+- **SA-10 — remaining legacy compatibility code.** The `web/src/runtime/` directory was retired on
+  2026-10-04 and its compatibility surface now lives in `web/src/domain/` (`legacyApi`,
+  `legacyCompat`, `legacyDomListeners`, `legacyClickDelegation`, and the `shared*` modules).
+  Remove unused compatibility exports/callbacks only after tracing bridge/event consumers and
+  preserving characterization coverage. (Review note 2026-12-27: item previously said "runtime
+  compatibility code"; re-pointed after the directory retirement.)
 - **SA-12 — best-effort browser fallbacks.** Audit persistence/refresh/clipboard/teardown catches. User-relevant failures should be actionable; genuinely harmless cleanup failures may remain suppressed with a local explanation.
 - **SA-13 — unused setup bindings.** Remove compatibility bindings as their owning workflows become Vue/domain-owned instead of disabling the rule broadly.
 - **SA-14 — legacy regex/string escapes.** Simplify only with fixtures that pin matching/serialization semantics.

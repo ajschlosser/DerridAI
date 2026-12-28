@@ -22,7 +22,7 @@ Related contract: [implementation plan](CORPUS_BUILDER_PERFORMANCE_PLAN.md).
 
 ## Baseline and branch
 
-- Current continuation branch: `ajschlosser-corpus-builder-performance-0ef`; merged #455 used `ajschlosser-corpus-builder-performance-fce`.
+- Latest continuation branch at the 2026-10-03 checkpoint: `ajschlosser-corpus-builder-performance-0ef`; merged #455 used `ajschlosser-corpus-builder-performance-fce`. Review note (2026-12-27): every named performance branch (`...-performance`, `-264`, `-586`, `-70d`, `-0ef`) is fully merged into `master`; the tracker has had no new checkpoint entries since 2026-10-03.
 - Continuation baseline: merged #455 at `6312cedc`, with merged #454 at workspace HEAD `c9377472`. Earlier checkpoint descriptions below retain their historical validation scope.
 - Integrated merged #427 at `c8e671cd` before the scheduling continuation; local performance and refresh changes reapplied without conflicts.
 - PR preparation integrated current `origin/master` through `78ea96ae`. Reviewer changes are committed at `d5c9543e`; the locale-export regression fix is committed separately at `905ddce1`.
@@ -56,6 +56,11 @@ Related contract: [implementation plan](CORPUS_BUILDER_PERFORMANCE_PLAN.md).
 - Regression coverage blocks extraction while an unrelated canonical Record save commits and a new repository instance reads it. Concurrent identical imports invoke extraction once and return the same asset. Failed extraction publishes no files and permits a successful retry. A completed asset appearing during extraction survives the late handoff.
 - Validation: the isolated API-container run passed **237 focused regressions**, with **13 opt-in benchmarks skipped**, covering ingestion/media, source page detection, lifecycle deletion, unit policies, queue projection, and enrichment handoffs. Touched-file Ruff and builder mypy passed; the related documents were formatted with pinned Prettier 3.6.2. Host Python is unavailable, so checks used disposable containers without changing running services or dependency manifests. No live-provider, browser, Docker-image-build, full-preflight, or timing benchmark is claimed.
 - Full per-build writer decomposition, source publication I/O, manager coordination, real-source/provider timing, browser/save-tail acceptance, and human-review studies remain open. No latency percentage, whole-plan completion, or release-readiness claim is made.
+
+Review note (2026-12-27): the State column below is as of the 2026-10-03 checkpoint. The rows then
+marked "Implemented locally" were merged into `master` with the performance continuation branches
+(verified on master, e.g. `text_review_available_at` and the `candidates_pending` precedent
+contract); their per-checkpoint evidence below remains historical.
 
 | Checkpoint                                   | State                       | Evidence                                                                                                    |
 | -------------------------------------------- | --------------------------- | ----------------------------------------------------------------------------------------------------------- |
