@@ -68,7 +68,15 @@ const tableKey = ref(0);
 const reloadVersion = ref(0);
 /** A settled capture may have registered sources, including one that failed or stopped part-way. */
 const SETTLED_CAPTURE = ["complete", "partial", "failed", "cancelled", "interrupted"];
-const initialCapture = String(route.query.capture || "");
+/**
+ * The capture filter the table starts with, read at render time rather than
+ * once at setup: `viewCaptureSources` navigates and remounts the table, and
+ * the remounted table must see the new capture, not the one from page load.
+ */
+const initialCaptureFilters = computed(() => {
+  const captureId = String(route.query.capture || "");
+  return captureId ? { capture_id: captureId } : {};
+});
 
 const captureLabels = computed(() =>
   Object.fromEntries(captures.value.map((capture) => [capture.capture_id, captureName(capture)])),
@@ -190,9 +198,11 @@ function closeCapture() {
   dialogOpen.value = false;
   reloadVersion.value += 1;
 }
-function viewCaptureSources(captureId: string) {
+async function viewCaptureSources(captureId: string) {
   dialogOpen.value = false;
-  void router.replace({ query: { ...route.query, capture: captureId } });
+  // Await the navigation so the remount below reads the new capture from the
+  // route instead of racing the render flush against it.
+  await router.replace({ query: { ...route.query, capture: captureId } });
   tableKey.value += 1;
 }
 async function removeSelected() {
@@ -450,7 +460,7 @@ onMounted(() => void loadCaptures());
           :refresh-key="reloadVersion"
           v-model:selected="selected"
           :capture-labels="captureLabels"
-          :initial-filters="initialCapture ? { capture_id: initialCapture } : {}"
+          :initial-filters="initialCaptureFilters"
           :page-size="50"
           @inspect="inspected = $event"
           @displayed="onDisplayed"
