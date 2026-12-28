@@ -241,15 +241,32 @@ class UpsertJobManager(PersistentJobStateMixin):
         except Exception as exc:
             # Never leave an admitted job behind without a spool or an
             # executor task: it would block every later sync as a phantom.
+            # The durable ledger row is part of that footprint — a persisted
+            # "queued" job with no spool and no executor task would resurface
+            # in listings and hold the single-sync admission slot across a
+            # restart — so withdraw it together with the resident state. Both
+            # cleanup steps always run; any failure is surfaced, not swallowed.
             with self._lock:
                 self._jobs.pop(job_id, None)
             self._remove_spool(job_id)
+            cleanup_failures: list[str] = []
+            try:
+                self._withdraw_job_record(job_id)
+            except Exception as withdraw_exc:
+                cleanup_failures.append(
+                    f"the durable job record could not be withdrawn ({withdraw_exc})"
+                )
             try:
                 self._store.fail_sync(body.store_name, "Vector build could not be queued.")
             except Exception as sync_exc:
+                cleanup_failures.append(
+                    f"collection failure status could not be persisted ({sync_exc})"
+                )
+            if cleanup_failures:
                 raise RuntimeError(
-                    f"Vector build could not be queued ({exc}); collection failure status "
-                    f"could not be persisted ({sync_exc})."
+                    f"Vector build could not be queued ({exc}); "
+                    + "; ".join(cleanup_failures)
+                    + "."
                 ) from exc
             raise
         return self.get(job_id)
