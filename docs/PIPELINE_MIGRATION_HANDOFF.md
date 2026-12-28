@@ -21,9 +21,18 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 **Repository:** `ajschlosser/DerridAI`  
 **Prepared:** 2026-09-29  
 **Authoritative default branch at handoff:** `master` @ `66320989434bf17225f8d3867dc11f1eff1eddb6`  
-**Current work branch:** `task/pipeline-dry-run-comparison`  
-**Open PR:** #281 — “Add non-persistent Research pipeline A/B comparison”  
+**Current work branch at handoff:** `task/pipeline-dry-run-comparison` (since merged)  
+**Open PR at handoff:** #281 — “Add non-persistent Research pipeline A/B comparison” (since merged)  
 **Primary design/audit source:** `docs/RETRIEVAL_RERANKING_LLM_AUDIT.md`
+
+> Review note (2026-12-27): this handoff's status layer is a 2026-09-29 snapshot. PR #281 and the
+> dry-run/comparison branch have since merged, and the remaining-work layer was re-verified: the
+> direct model calls listed in section 8.4/8.6 (`page_marker_chooser`, `_llm_text_noise_pass`,
+> `preview_schema_group`, `run_work_metadata_lookup`, `propose_touchup`) all still exist unmigrated,
+> so the section 8.6 migration recipes and the section 9 acceptance-criteria status remain the
+> live guidance. The section 5 assignments table was refreshed against `defaults.py`; only Research
+> drifted. Later candidate-routing work is tracked in
+> `docs/METADATA_ENRICHMENT_ROUTING_PROGRESS.md` (see the note at the end of this document).
 
 This document is an implementation handoff, not a release note. It records what has actually landed, what is still in PR #281, what remains incomplete from the retrieval/reranking/LLM audit, and the safest next sequence of work.
 
@@ -323,7 +332,7 @@ As of current `master`, built-in system assignments are:
 
 | Feature                      | Assigned pipeline                           | Status |
 | ---------------------------- | ------------------------------------------- | ------ |
-| Research                     | `research.current@1`                        | active |
+| Research                     | `research.current@3`                        | active |
 | Reviewer evidence suggestion | `evidence.reviewer.current@2`               | active |
 | Evidence recovery            | `evidence.recovery.cascade@2`               | active |
 | Vector Store search          | `store_search.similarity@1`                 | active |
@@ -346,6 +355,11 @@ There are also important draft/legacy definitions:
 - `evidence.conservative@1` — draft deeper evidence chain.
 
 ### Research remains deliberately on the current production ordering
+
+Note (2026-12-27): since this handoff was written, the active Research definition advanced from
+v1 to v3 — v2 added the research-thread context ports and contextualized query generation, and v3
+added `filter.research_scope` (see ARCHITECTURE.md's "Research retrieval scope"). The decision
+rule below is unchanged: the draft architecture is activated only after controlled comparison.
 
 The active `research.current@1` still models the existing production path:
 
@@ -384,7 +398,7 @@ Do not silently activate the draft architecture. The audit explicitly called for
 
 ## 6. PR #281: non-persistent Research dry-run and A/B comparison
 
-PR #281 is the current unfinished slice.
+PR #281 has merged; this section records what it added and how it was framed at handoff.
 
 ### What it adds
 
@@ -736,10 +750,15 @@ Do not force operational probes into scholarly pipelines, but explicitly documen
 
 ### Step 5 — Governance and portability
 
+Note (2026-12-27): definition export and validated import have since landed — see
+PIPELINE_CONFIGURATION_CONTRACT.md steps C5/C8 (`GET /definitions/{id}/{version}/export`,
+`POST /definitions/import`, run-envelope export, canonical-hash round trips). The remaining
+governance items below are still open.
+
 Then add:
 
-- pipeline definition export;
-- validated import;
+- ~~pipeline definition export~~ (done — C5/C8);
+- ~~validated import~~ (done — C5/C8);
 - strategy-version deprecation metadata;
 - migration/upgrade assistance for saved pipelines;
 - warnings for deprecated/unavailable strategies;

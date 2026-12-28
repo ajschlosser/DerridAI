@@ -18,8 +18,18 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Settings Overview Refactor
 
-Status: In progress  
-Branch: `task/settings-overview-refactor`  
+Status: Main refactor merged (PR #449, 2026-10-03); residual polish items in the tracker below
+remain open. Review note (2026-12-27 docs review): the shipped state matches the tracker —
+`SettingsOverview/Nav/Search/Section/SaveState` and the Access/Data/Services/Troubleshooting
+panels exist as extracted components; `SettingsView.vue` (~1,850 lines) still renders the
+Preferences, Research & review, and Retrieval & indexing sections inline; `SETTINGS_SECTIONS` and
+`SETTINGS_FIELDS` are still parallel structures in `web/src/domain/settings.ts` (the Phase 9
+registry-convergence item is genuinely open); no settings-refactor commits landed after #449
+except the separate global Pipeline Studio overrides feature. Phase 10's manual verification
+(screen reader, reduced motion, narrow screens, fr-CA layouts) has no recorded result; CI quality
+gates ran at merge time. Treat this document as the record of the shipped IA plus the residual
+task list, not as active in-progress work.  
+Branch: `task/settings-overview-refactor` (merged)  
 Baseline: `master@c4b30fdb310a5606ae0d40b897b74326211aa4ac`  
 Started: 2026-10-02
 

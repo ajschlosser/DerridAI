@@ -18,6 +18,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Frontend State Ownership and Interaction Performance Migration
 
+> **Status (review note 2026-12-27): the migration is implemented and merged** (PRs #584 "Reduce
+> global frontend invalidation and interaction latency" and #593 "Harden frontend state ownership
+> and interaction performance"). Every work-order item below is complete. This document is kept as
+> the standing ownership contract: the non-negotiable invariants, target ownership model, testing
+> guidance, and completion criteria still govern future frontend work; the work orders, tranche
+> notes, and "Two-agent division" section are the historical record of how the delivery happened.
+
 This is the working contract for removing application-wide work from local UI interactions. It complements
 [ARCHITECTURE.md](ARCHITECTURE.md) and the legacy-runtime retirement work rather than replacing either document.
 
@@ -179,6 +186,10 @@ Only one agent edits a shared integration file at a time. Coordinate these expli
 
 ## Delivery tranches
 
+Review note (2026-12-27): all six tranches are complete. The work orders above record what
+delivered each one (Tranche 1: A1–A8 plus B1/B2/B6; Tranche 2: A3–A5; Tranche 3: B3; Tranche 4:
+B4/B5; Tranche 5: B7/B8; Tranche 6: A6–A8), verified against master.
+
 ### Tranche 1 - remove proven interaction-path global work
 
 Acceptance:
@@ -189,7 +200,8 @@ Acceptance:
 - Instrumentation records input-to-paint and click-to-first-paint around Research/sidebar paths.
 - Regression tests pin the absence of global invalidation.
 
-Implementation status on `task/frontend-state-ownership-performance`: Agent A's A1-A8 tranche is complete. A post-merge follow-up removed the remaining first-paint regression in A1: native route settlement now applies URL state immediately, skips the monolithic legacy workspace preference write, and defers one coalesced compatibility shell refresh until after the destination has painted. Shell navigation,
+Implementation status (delivered on `task/frontend-state-ownership-performance`, merged via PRs
+#584/#593): Agent A's A1-A8 tranche is complete. A post-merge follow-up removed the remaining first-paint regression in A1: native route settlement now applies URL state immediately, skips the monolithic legacy workspace preference write, and defers one coalesced compatibility shell refresh until after the destination has painted. Shell navigation,
 route/file context, and application-status projections now invalidate independently; corpus/store and selected-evidence aggregates are cached
 behind domain invalidation and cheap collection-identity checks, while active-store and health primitives stay
 live. Job reconciliation no longer rewrites shell DOM. Feature dialogs and the touch-up workflow are now activated through
@@ -202,7 +214,8 @@ global content changes, and per-file content generations: Records watches only i
 Compare explicitly watches corpus content/structure because its library spans the corpus. Legacy `workspace` reads
 remain as a migration fallback, but native feature paths no longer default to whole-workspace serialization. Bounded User Timing
 measures record Research prompt/instruction input-to-next-frame latency and sidebar navigation intent-to-next-frame latency.
-Repository validation has not yet been run in this environment.
+Repository validation was pending at that branch checkpoint; the work later landed through the
+CI-validated PRs #584/#593.
 
 This tranche should be small enough to review independently and should land before larger store/persistence work.
 

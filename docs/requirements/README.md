@@ -22,6 +22,21 @@ This directory contains the normative product requirements and requirements trac
 
 The requirements are derived from the current product, cELF, the architecture and user documentation, merged implementation history, and the existing automated test suite. The current baseline was re-audited against `master` from the `v0.81.0` release forward through the October 3, 2026 post-release work, including Corpus Builder concurrency/review persistence, repeatable metadata, evidence recovery and generalized locators, record-size-aware Research, realtime invalidation, progressive loading, published research sites/SDK/browser indexing, and the latest static-site Vue reference interface. The purpose is to make the product contract explicit enough that product, design, architecture, implementation, review, and verification can all trace back to stable requirement IDs.
 
+> Review note (2026-12-27 docs review): the structural integrity of this corpus is machine-enforced
+> by `tests/test_requirements_docs.py` (unique IDs, index coverage, complete matrix, resolving
+> links, parent references, totals, cELF key links) and currently passes. Content-wise the stated
+> baseline ("through October 3, 2026") slightly under-describes the corpus: the Research thread
+> requirements (PRD-RES-011…019) were added 2026-10-05 and OPERATIONS_AND_REALTIME was updated
+> 2026-10-06. The thread requirements' status paragraph in RESEARCH_RETRIEVAL_AND_EVIDENCE.md was
+> updated to record the Phases F–J merge. Post-baseline product work that shipped without
+> requirement IDs has now been addressed where it expresses durable invariants: the owner approved
+> adding them on 2026-12-27, and PRD-RES-020…025 (Research scope filters, confirmed/model-validated
+> interpretation, the pinned-evidence scope exception, deterministic citation construction,
+> passage-free thread export, and identity-preserving turn comparison) were added to
+> RESEARCH_RETRIEVAL_AND_EVIDENCE.md and the matrix. Pure-UX items from the same window (date-
+> grouped thread list, in-thread search, pins as sparse mutations, sticky composer) intentionally
+> have no new IDs: they are covered by PRD-RES-014, PRD-G-020 and the NAV/UX requirements.
+
 ## How to use these documents
 
 Requirements use **MUST**, **MUST NOT**, **SHALL**, **SHALL NOT**, **SHOULD**, **SHOULD NOT**, and **MAY** in their normative sense.

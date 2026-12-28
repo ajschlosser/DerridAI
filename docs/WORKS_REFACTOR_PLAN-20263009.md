@@ -22,6 +22,18 @@ This document consolidates the implementation proposals identified during review
 
 ## Implementation status
 
+> Review note (2026-12-27 docs review): the `task/works-refactor` branch below merged to master as
+> PR #352 (2026-09-30). Subsequent completed work not listed here: the Works workspace moved off
+> the legacy runtime and the transitional compatibility boundary was retired (proposals 39–44;
+> `useWorksWorkspace` now isolates compatibility behind the typed `worksService`, PR #497/step 19
+> plus the later runtime-directory retirement); the published workspace was ported to Vue; and the
+> progressive-loading work added a mounted workspace frame with distinct pending/unavailable
+> toolbar states. The `Loose`/`Any` surface in `domain/worksWorkspace.ts` was reduced to a single
+> remaining type alias. The numbered proposals below remain the standing backlog; items not
+> explicitly confirmed done (inspector progressive disclosure reorganization, work-health summary,
+> facet counts, sticky toolbar, bulk multi-select, semantic-map dialog extraction, shared tabs
+> primitive, and the polish/testing passes) are still open unless a later commit shows otherwise.
+
 Work has started on the first data-model/performance tranche on \`task/works-refactor\`:
 
 - split collection-scale \`WorksLibraryItem\` data from selected-work \`WorkDetail\` data;

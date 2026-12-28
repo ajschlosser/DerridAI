@@ -591,3 +591,8 @@ Branch: `codex/research-filters-schema-coverage`, based on master `0f030f59f`.
 - Targeted Storybook build passed using only the changed filter/scope stories. All 21 targeted Playwright checks passed: WCAG 2.2 AA light/dark, keyboard confirmation, model error/proposal states, and narrow-width reflow. The full Storybook build remains blocked as described above.
 
 - Publication was explicitly approved by the user after automatic review requested clarification of the conflicting AGENTS.md instructions. The checkpoint is committed and pushed on `codex/research-filters-schema-coverage`.
+  - Review note (2026-12-27 docs review): that branch has since merged to master (PRs #563/#568),
+    and the phase statuses above were re-verified against code — the backend filter modules,
+    preview endpoint, frontend editor, catalog cache (30-second TTL with corpus-write
+    invalidation), `filter.research_scope` stage (Research v3), and the 45-second model adapter
+    timeout all exist as described. Phase 7 (coverage-aware Research modes) remains unimplemented.
