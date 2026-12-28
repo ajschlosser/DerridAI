@@ -51,25 +51,31 @@ def preview_research_filter(body: ResearchFilterPreviewRequest) -> dict[str, Any
         collections = _resolve_search_collections(store, body.collection, body.locales)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    inventory = getattr(store, "research_filter_inventory", None)
+    if callable(inventory):
+        catalog = inventory([str(item["name"]) for item in collections])["fields"]
+        result = preview_filter_plan(
+            metadata_filter=body.metadata_filter,
+            document_filter=body.document_filter,
+            source=body.source,
+            collection_filter_fields=[field["key"] for field in catalog],
+        )
+        if result["valid"]:
+            result["errors"].extend(validate_catalog_filter(result["plan"]["metadata_filter"], catalog))
+            result["valid"] = not result["errors"]
+        result["field_catalog"] = catalog
+        return result
+
+    # No inventory on this store: validate against the resolved collections' own filter fields.
     fields: list[str] = []
     for item in collections:
         fields.extend(str(name) for name in item.get("filter_fields") or [])
-    result = preview_filter_plan(
+    return preview_filter_plan(
         metadata_filter=body.metadata_filter,
         document_filter=body.document_filter,
         source=body.source,
         collection_filter_fields=fields,
     )
-
-    if callable(getattr(store, "research_filter_inventory", None)):
-        catalog = store.research_filter_inventory([str(item["name"]) for item in collections])["fields"]
-        result = preview_filter_plan(metadata_filter=body.metadata_filter, document_filter=body.document_filter,
-            source=body.source, collection_filter_fields=[field["key"] for field in catalog])
-        if result["valid"]:
-            result["errors"].extend(validate_catalog_filter(result["plan"]["metadata_filter"], catalog))
-            result["valid"] = not result["errors"]
-        result["field_catalog"] = catalog
-    return result
 
 
 INVENTORY_MAX_WORKS = 500
