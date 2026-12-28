@@ -425,6 +425,32 @@ class SQLiteSystemRepository(SQLiteRepositoryBase):
 
             conn.commit()
 
+    def clear_operational_state(self) -> None:
+        """Drop the derived/operational rows a fresh-install reset must not keep.
+
+        ``replace()`` resets the four configuration tables and the job and
+        pipeline stores clear their own tables. This covers the remaining
+        System Data stores, all derived from corpus/research state that a
+        destructive reset discards: the metadata adjudication cache, metadata
+        memory bindings and projection outbox, generated claims and support
+        bindings, durable Research responses, record build provenance, and
+        semantic-map build state and projections. Leaving them behind would
+        let stale answers, adjudications, or provenance resurface after the
+        corpus they came from is gone.
+        """
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM metadata_adjudication_cache")
+            conn.execute("DELETE FROM metadata_memory_bindings")
+            conn.execute("DELETE FROM semantic_memory_outbox")
+            conn.execute("DELETE FROM generated_claims")
+            conn.execute("DELETE FROM claim_support_bindings")
+            conn.execute("DELETE FROM response_memory")
+            conn.execute("DELETE FROM record_build_provenance")
+            conn.execute("DELETE FROM semantic_map_build_state")
+            conn.execute("DELETE FROM semantic_map_projections")
+            conn.commit()
+
     def get_setting(self, key: str) -> Any:
         with self._lock, self._connect() as conn:
             row = conn.execute(

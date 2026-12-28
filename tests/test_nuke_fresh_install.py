@@ -87,7 +87,14 @@ def test_auth_reset_returns_to_bootstrap_and_builtin_roles(monkeypatch, tmp_path
 
 
 def test_system_reset_reseeds_locales_and_clears_jobs(tmp_path: Path, monkeypatch):
-    """Provider profiles, annotations, and job rows are dropped; en-US/fr-CA return."""
+    """Provider profiles, annotations, job rows, and derived state are dropped.
+
+    A fresh data directory holds no derived state either, so the reset must
+    also clear the adjudication cache, metadata memory bindings/outbox,
+    generated claims, support bindings, durable Research responses, record
+    build provenance, and semantic-map state; otherwise stale answers or
+    provenance from the discarded corpus could resurface after a reset.
+    """
     db_path = tmp_path / "system.sqlite3"
     repo = SQLiteSystemRepository(db_path)
     monkeypatch.setattr(system_store_mod, "system_repository", repo)
@@ -104,6 +111,20 @@ def test_system_reset_reseeds_locales_and_clears_jobs(tmp_path: Path, monkeypatc
         "created_at": "2026-09-19T00:00:00+00:00",
         "owner": "owner",
     })
+    # One row in every derived/operational table the reset must not keep.
+    repo.put_adjudication_cache("cache-1", "r1", "speaker", "single", "hash-1", {"value": "x"})
+    repo.put_memory_binding({"binding_id": "b1", "record_id": "r1", "field_id": "f1", "value": "x"})
+    repo.mark_semantic_memory_dirty("metadata_exemplars", record_id="r1")
+    repo.put_generated_claim({"claim_id": "c1", "claim_text": "t", "run_id": "run-1"})
+    repo.put_claim_support_binding({
+        "support_binding_id": "s1", "claim_id": "c1",
+        "relation": "supports", "record_id": "r1",
+    })
+    repo.put_response_memory({"response_id": "resp-1", "owner": "owner", "question": "q", "answer": "a"})
+    repo.set_record_build_provenance("r1", "build-1", work="W")
+    repo.mark_semantic_map_dirty("build-1")
+    repo.mark_semantic_map_dirty("build-1")  # generation 2
+    repo.put_semantic_map_projection("work", "w1", "build-1", 2, {"nodes": []}, work="W")
 
     result = store.reset_to_fresh_install()
 
@@ -120,6 +141,19 @@ def test_system_reset_reseeds_locales_and_clears_jobs(tmp_path: Path, monkeypatc
     assert jobs.load("llm") == []
     with sqlite3.connect(db_path) as conn:
         assert int(conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]) == 0
+    # Derived/operational tables are empty, matching a fresh data directory.
+    assert store.get_adjudication_cache("cache-1") is None
+    assert store.list_memory_bindings(record_id="r1") == []
+    assert store.list_semantic_memory_dirty("metadata_exemplars") == []
+    assert store.list_generated_claims(run_id="run-1") == []
+    assert store.list_claim_support_bindings("c1") == []
+    assert store.get_response_memory("resp-1") is None
+    assert store.list_response_memory() == []
+    assert store.get_record_build_id("r1") is None
+    # semantic_map_build_state is read-modify-write, so assert deletion
+    # behaviorally: a fresh insert restarts at generation 1 (was 2).
+    assert repo.mark_semantic_map_dirty("build-1") == 1
+    assert store.get_semantic_map_projection("work", "w1", "build-1") is None
 
 
 def test_chroma_nuke_removes_catalog_files(tmp_path: Path):
