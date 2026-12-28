@@ -17,7 +17,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import type { CaptureCandidate } from "../../src/api/corpus";
+import type { CaptureCandidate, CaptureOptions } from "../../src/api/corpus";
 import {
   acquirableCount,
   acquisitionOutcome,
@@ -25,6 +25,7 @@ import {
   includesFromOptions,
   optionsFromIncludes,
   stepForCapture,
+  type CaptureIncludes,
 } from "../../src/domain/captureReview";
 
 function candidate(id: string, overrides: Partial<CaptureCandidate> = {}): CaptureCandidate {
@@ -179,6 +180,79 @@ describe("Corpus Capture review domain", () => {
         languages: null,
       }),
     ).toMatchObject({ authored: true, translations: false });
+  });
+
+  it("restores the authored selection across legacy shapes and explicit preferences", () => {
+    // include_originals is the explicit acquisition preference and always wins;
+    // the role hint only backs legacy options that predate the field. Author-type
+    // roles (author, coauthor — the backend treats them alike) all serve the
+    // originals contract, so either one implies the authored selection.
+    const base = { providers: ["gutenberg"] as CaptureOptions["providers"], languages: null };
+    const cases: Array<[string, CaptureOptions, Partial<CaptureIncludes>]> = [
+      [
+        "author and coauthor roles without the explicit field",
+        { ...base, roles: ["author", "coauthor"], include_translations: false },
+        { authored: true, translations: false },
+      ],
+      [
+        "coauthor role alone without the explicit field",
+        { ...base, roles: ["coauthor"], include_translations: false },
+        { authored: true, translations: false },
+      ],
+      [
+        "author role alone without the explicit field",
+        { ...base, roles: ["author"], include_translations: false },
+        { authored: true, translations: false },
+      ],
+      [
+        "explicit include_originals false overrides the paired role hint",
+        {
+          ...base,
+          roles: ["author", "coauthor"],
+          include_translations: true,
+          include_originals: false,
+        },
+        { authored: false, translations: true },
+      ],
+      [
+        "explicit include_originals true with the matching roles",
+        {
+          ...base,
+          roles: ["author", "coauthor", "translator"],
+          include_translations: false,
+          include_originals: true,
+        },
+        { authored: true, translations: false, translator: true },
+      ],
+      [
+        "mixed legacy selection: originals, translations and a translator",
+        { ...base, roles: ["author", "coauthor", "translator"], include_translations: true },
+        { authored: true, translations: true, translator: true },
+      ],
+    ];
+    for (const [label, options, expected] of cases) {
+      const restored = includesFromOptions(options);
+      for (const [field, value] of Object.entries(expected))
+        expect(restored[field as keyof CaptureIncludes], label).toBe(value);
+    }
+  });
+
+  it("always serializes the author-type roles as a pair", () => {
+    // Production options never carry a lone coauthor role: every serializer
+    // version (and the backend default) emits author and coauthor together.
+    // This pins the invariant the legacy restore fallback relies on.
+    const combinations = [
+      { authored: true, translations: false, translator: false, editor: false, other: false },
+      { authored: false, translations: true, translator: false, editor: false, other: false },
+      { authored: true, translations: true, translator: true, editor: true, other: true },
+      { authored: false, translations: false, translator: true, editor: false, other: false },
+      { authored: false, translations: false, translator: false, editor: true, other: true },
+      { authored: false, translations: false, translator: false, editor: false, other: false },
+    ];
+    for (const includes of combinations) {
+      const { roles } = optionsFromIncludes(["gutenberg"], includes, null);
+      expect(roles.includes("author"), JSON.stringify(includes)).toBe(roles.includes("coauthor"));
+    }
   });
 
   it("groups canonical work candidates without merging editions", () => {
