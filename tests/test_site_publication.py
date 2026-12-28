@@ -588,7 +588,10 @@ def test_every_translation_key_used_by_the_reference_site_interface_exists_in_bo
     from app.locales.fr_ca import FR_CA
 
     source = (Path(site_publication.__file__).parent / "site_assets" / "derridai-site.js").read_text("utf-8")
-    used = set(re.findall(r"""t\(["'](site\.runtime\.[a-z_0-9]+)["']""", source))
+    # Scan every string literal, not just `t("key")` call sites: minification
+    # renames the helper, and ternary/indirect calls (site.t(cond ? "a" : "b"),
+    # site.t(item.note)) defeat a call-prefix regex and silently under-cover.
+    used = set(re.findall(r"""["'](site\.runtime\.[a-z_0-9]+)["']""", source))
     tutorial_source = (
         Path(__file__).resolve().parents[1] / "web" / "site" / "PublishedTutorial.vue"
     ).read_text("utf-8")
