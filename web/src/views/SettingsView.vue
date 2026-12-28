@@ -538,7 +538,7 @@ function syncEmbeddingModelForProvider() {
     return;
   }
   if (!embeddingDraft.value.embedding_model) {
-    embeddingDraft.value.embedding_model = "bge-m3:latest";
+    embeddingDraft.value.embedding_model = "qwen3-embedding:0.6b";
   }
 }
 

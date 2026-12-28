@@ -5033,7 +5033,7 @@
   "settings.theme_slate_help": "A neutral graphite-blue research palette.",
   "settings.upsert_restored": "Removed upsert-queue items restored",
   "settings.validation_summary": "Some retrieval defaults could not be saved.",
-  "settings.vector_help": "New collections default to Ollama embeddings with bge-m3:latest. Changing a collection that already contains records requires a new build.",
+  "settings.vector_help": "New collections default to Ollama embeddings with qwen3-embedding:0.6b. Changing a collection that already contains records requires a new build.",
   "settings.vector_title": "Vector database defaults",
   "settings.viewer_help": "Reset UI choices or remove audit history without deleting records.",
   "settings.viewer_recovery_help": "These actions reset local interface state. They do not delete corpus records or reviewed research data.",

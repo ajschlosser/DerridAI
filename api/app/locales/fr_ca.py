@@ -6040,7 +6040,7 @@ FR_CA: dict[str, str] = {'loading.loading': "Chargement…",
  'settings.upsert_restored': 'Éléments retirés de la file d’insertion restaurés',
  'settings.validation_summary': 'Certaines valeurs de repérage n’ont pas pu être enregistrées.',
  'settings.vector_help': 'Les nouvelles collections utilisent par défaut les intégrations Ollama a'
-                                       'vec bge-m3:latest. Modifier une collection déjà peuplée ex'
+                                       'vec qwen3-embedding:0.6b. Modifier une collection déjà peuplée ex'
                                        'ige une nouvelle construction.',
  'settings.vector_title': 'Valeurs de base vectorielle par défaut',
  'settings.viewer_help': 'Réinitialiser les choix d’interface ou retirer l’historique d’audit sans'

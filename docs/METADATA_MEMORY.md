@@ -116,7 +116,7 @@ Only the transient query sent to the embedding provider removes a small,
 locale-aware set of high-frequency function words. Stored evidence, canonical
 exemplars, and citations are never normalized this way. The active collection
 must match the configured embedding contract; the default local contract is
-Ollama `bge-m3:latest`, and retrieval telemetry records the provider and model
+Ollama `qwen3-embedding:0.6b`, and retrieval telemetry records the provider and model
 used for each query.
 
 Candidate ordering uses semantic distance with a bounded lexical-overlap

@@ -148,7 +148,7 @@ class Settings:
         "http://host.docker.internal:11434",
     ).rstrip("/")
     ollama_model: str = os.getenv("OLLAMA_MODEL", "gemma4:e2b")
-    ollama_embed_model: str = os.getenv("OLLAMA_EMBED_MODEL", "bge-m3:latest")
+    ollama_embed_model: str = os.getenv("OLLAMA_EMBED_MODEL", "qwen3-embedding:0.6b")
     ollama_embed_batch_size: int = int(os.getenv("OLLAMA_EMBED_BATCH_SIZE", "256"))
 
     openai_compat_base_url: str = os.getenv(

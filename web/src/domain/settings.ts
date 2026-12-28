@@ -499,7 +499,7 @@ export function normalizeEmbedding(
   }
 
   const requestedModel = String(source?.embedding_model || "").trim();
-  let embeddingModel = requestedModel || "bge-m3:latest";
+  let embeddingModel = requestedModel || "qwen3-embedding:0.6b";
   if (provider === "chroma" || provider === "precomputed") embeddingModel = "";
 
   return {

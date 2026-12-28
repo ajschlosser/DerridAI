@@ -305,7 +305,7 @@ Model-kind filters remain a UI discovery aid; the backend still sends a standard
 The generation (chat) engine and the embedding provider are independent concerns. An
 OpenAI-compatible profile can point at a local engine such as Basalt — for example an
 endpoint of `http://host.docker.internal:8080/v1` with the model's alias as the model ID —
-while embeddings stay on Ollama (`bge-m3`). DerridAI sends a neutral `reasoning_effort` to
+while embeddings stay on Ollama (`qwen3-embedding:0.6b`). DerridAI sends a neutral `reasoning_effort` to
 OpenAI-compatible engines, controlled by `LLM_REASONING_EFFORT` (default `none`). Some
 engines think by default; `none` keeps structured scholarly output deterministic and cheap.
 Set the variable empty to omit the field for an endpoint that rejects it, or use a tier the

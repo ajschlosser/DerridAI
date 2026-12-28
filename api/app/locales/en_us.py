@@ -5762,7 +5762,7 @@ EN_US: dict[str, str] = {'loading.loading': "Loading…",
  'settings.theme_slate_help': 'A neutral graphite-blue research palette.',
  'settings.upsert_restored': 'Removed upsert-queue items restored',
  'settings.validation_summary': 'Some retrieval defaults could not be saved.',
- 'settings.vector_help': 'New collections default to Ollama embeddings with bge-m3:latest. Changin'
+ 'settings.vector_help': 'New collections default to Ollama embeddings with qwen3-embedding:0.6b. Changin'
                                        'g a collection that already contains records requires a ne'
                                        'w build.',
  'settings.vector_title': 'Vector database defaults',

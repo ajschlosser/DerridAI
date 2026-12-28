@@ -292,7 +292,7 @@ export function createConfigState() {
       chat_provider: "ollama",
       chat_model: "gemma4:e2b",
       embedding_provider: "ollama",
-      embedding_model: "bge-m3:latest",
+      embedding_model: "qwen3-embedding:0.6b",
       ollama_base_url: "http://host.docker.internal:11434",
       ollama_rag_concurrency: 1,
       openai_base_url: "http://host.docker.internal:3001/v1",
