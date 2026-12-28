@@ -17,45 +17,87 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { state } from "../../src/domain/sharedUrlState";
 
-vi.mock("../../src/domain/sharedPdfExplorerRenderer", () => ({
-  extractPdfPageSmart: vi.fn(),
+const renderer = vi.hoisted(() => ({
+  extractPdfPageSmart: vi.fn(async () => ({ text: "", source: "pdf.js", warning: "" })),
 }));
-vi.mock("../../src/composables/notifications", () => ({ toast: vi.fn() }));
+vi.mock("../../src/domain/sharedPdfExplorerRenderer", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  ...renderer,
+}));
+const toast = vi.hoisted(() => vi.fn());
+vi.mock("../../src/composables/notifications", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  toast,
+}));
 
-import { extractPdfPageSmart } from "../../src/domain/sharedPdfExplorerRenderer";
-import { toast } from "../../src/composables/notifications";
+import "../../src/domain/appBootstrap";
 import {
   cleanPdfPageWithLlm,
   draftPdfPageWithLlm,
   linkPdfPageWithLlm,
+  registerPdfLlmTaskHooks,
 } from "../../src/domain/pdfPageLlmActions";
+import { state } from "../../src/domain/sharedUrlState";
 
-const extractMock = vi.mocked(extractPdfPageSmart);
-const toastMock = vi.mocked(toast);
-
-// The prepare-failure toasts interpolate the failure detail; a non-Error
-// throw must not render as "undefined" in user-facing copy.
-describe("pdf page LLM action failure toasts", () => {
+describe("PDF page LLM actions", () => {
+  const openLlmTaskLauncher = vi.fn();
   beforeEach(() => {
     vi.clearAllMocks();
-    state.pdf.page = 1;
-    state.pdf.name = "page.pdf";
-    state.pdf.title = "Title";
-    state.pdf.author = "";
+    registerPdfLlmTaskHooks({ openLlmTaskLauncher, openPdfDraftRecord: vi.fn() });
+    Object.assign(state.pdf, { name: "glas.pdf", title: "Glas", page: 3, text: "" });
+    state.files = [];
+  });
+
+  it("warns instead of launching a task when the page has no text", async () => {
+    await cleanPdfPageWithLlm();
+    expect(openLlmTaskLauncher).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.any(String), { tone: "warning" });
+  });
+
+  it("launches the cleanup task with the extracted page text through the registered hook", async () => {
+    renderer.extractPdfPageSmart.mockResolvedValueOnce({
+      text: "la différance",
+      source: "pdf.js",
+      warning: "",
+    });
+    await cleanPdfPageWithLlm();
+    expect(openLlmTaskLauncher).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task: "pdf_clean_text",
+        payload: expect.objectContaining({ raw_text: "la différance", pdf_page: 3 }),
+      }),
+    );
+    expect(state.pdf.text).toBe("la différance");
+  });
+
+  it("refuses to match a page when no records are loaded", async () => {
+    await linkPdfPageWithLlm();
+    expect(openLlmTaskLauncher).not.toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(expect.any(String), { tone: "warning" });
+  });
+});
+
+describe("PDF page LLM action failure details", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    Object.assign(state.pdf, { name: "glas.pdf", title: "Glas", page: 3, text: "" });
     state.files = [{ id: "f", name: "f.jsonl", records: [], dirty: new Set() }];
   });
 
-  it.each([
+  const cases: Array<[string, () => Promise<unknown>]> = [
     ["clean", () => cleanPdfPageWithLlm()],
     ["draft", () => draftPdfPageWithLlm()],
     ["link", () => linkPdfPageWithLlm()],
-  ])("%s prepare failure keeps the detail readable for a non-Error throw", async (_name, run) => {
-    extractMock.mockRejectedValue("boom");
+  ];
+
+  // The prepare-failure toasts interpolate the failure detail; a non-Error
+  // throw must not render as "undefined" in user-facing copy.
+  it.each(cases)("%s prepare failure keeps the detail readable", async (_name, run) => {
+    renderer.extractPdfPageSmart.mockRejectedValueOnce("boom");
     await run();
-    expect(toastMock).toHaveBeenCalledTimes(1);
-    const message = String(toastMock.mock.calls[0]?.[0] ?? "");
+    expect(toast).toHaveBeenCalledTimes(1);
+    const message = String(toast.mock.calls[0]?.[0] ?? "");
     expect(message).toContain("boom");
     expect(message).not.toContain("undefined");
   });
