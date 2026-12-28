@@ -3782,8 +3782,15 @@ class ChromaStore:
             ids = list(payload.get("ids") or [])
             if not ids:
                 break
-            for row in self._decode_result(payload):
-                if folded in str(row.get("text") or "").casefold():
+            documents = list(payload.get("documents") or [])
+            for index, row in enumerate(self._decode_result(payload)):
+                # Match the stored document text exactly like the native
+                # $contains fast path. The document field name comes from each
+                # record's collection contract, so never key on a fixed
+                # "text" field: a custom document_field collection would
+                # otherwise miss every fallback match.
+                document_text = documents[index] if index < len(documents) else ""
+                if folded in str(document_text or "").casefold():
                     fallback_rows.append(row)
                     if len(fallback_rows) >= n_results:
                         break
