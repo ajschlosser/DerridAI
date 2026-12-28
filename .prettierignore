@@ -21,10 +21,14 @@ venv/
 data/
 web/node_modules/
 web/dist/
+web/sdk/dist/
 web/storybook-static/
 web/coverage/
 web/test-results/
 web/playwright-report/
+.pytest_cache/
+# Owner working notes; git-ignored and never committed.
+.local/
 
 # Generated characterization baselines: whitespace is part of the recorded output.
 web/tests/e2e/legacy-dom-baseline.spec.ts-snapshots/
