@@ -61,6 +61,9 @@ data/models/*
 !data/models/.gitkeep
 data/.home/*
 !data/.home/.gitkeep
+# Ollama runtime state (downloaded models, daemon identity keys); the compose
+# volume creates it and its contents are never tracked.
+data/ollama/
 
 # IDE/editor state
 .vscode/
