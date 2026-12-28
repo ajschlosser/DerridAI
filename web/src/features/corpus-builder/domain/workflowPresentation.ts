@@ -106,8 +106,18 @@ export function corpusCurrentOperation(
     }
   }
   if (stage === "constructing_records") return text.t("pdf_corpus.progress.constructing_detail");
-  if (stage === "document_intelligence")
+  if (stage === "document_intelligence") {
+    // The preparation merges after DI keep the bar inside one percentage point,
+    // so the live record counter is what shows the tail working, not stalled.
+    const mergeTotal = Number(build.preparation_merge_total || 0);
+    if (mergeTotal > 0) {
+      return text.tf("pdf_corpus.progress.finalizing_records", {
+        completed: Math.min(Number(build.preparation_merge_completed || 0), mergeTotal),
+        total: mergeTotal,
+      });
+    }
     return text.t("pdf_corpus.progress.document_intelligence_detail");
+  }
   if (stage === "enriching") {
     const active = build.metadata_active_tasks || [];
     const total = Number(build.metadata_tasks_total || 0);
@@ -190,11 +200,18 @@ export function corpusPrimaryStatus(
     return { label: lifecycle("needs_attention", "Needs attention"), detail, tone: "warning" };
   }
   if (status === "queued" || status === "running") {
+    // The post-DI preparation merges keep the stage at document_intelligence while the bar
+    // sits inside one percentage point. Calling that enrichment told reviewers LLM work was
+    // running when only CPU-bound record merges were; name the pass instead.
+    const finalizing =
+      stage === "document_intelligence" && Number(build.preparation_merge_total || 0) > 0;
     const enriching = stage === "enriching" || stage === "document_intelligence";
     return {
-      label: enriching
-        ? lifecycle("enriching", "Enriching metadata")
-        : lifecycle("building", "Building"),
+      label: finalizing
+        ? lifecycle("finalizing_preparation", "Finalizing record preparation")
+        : enriching
+          ? lifecycle("enriching", "Enriching metadata")
+          : lifecycle("building", "Building"),
       detail,
       tone: "info",
       progress,

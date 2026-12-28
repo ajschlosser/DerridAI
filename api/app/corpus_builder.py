@@ -2883,15 +2883,32 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
 
     def _persist_preparation_records(
         self, build_id: str, base: list[dict[str, Any]], workers: list[dict[str, Any]],
+        report_progress: tuple[float, float] | None = None,
     ) -> list[dict[str, Any]]:
         """Merge optional preparation without replacing the canonical Record set.
 
         The per-record merge is unbounded IO work like the NLP passes, so check
-        cooperative cancellation at every record boundary.
+        cooperative cancellation at every record boundary. A caller that owns a
+        slice of the construction progress window passes it as
+        ``report_progress=(start, end)``: the loop then reports throttled
+        sub-progress inside that slice instead of leaving the bar frozen at the
+        stage floor while hundreds of records merge. Each slice is a fraction of
+        one percentage point, so whole-percent displays cannot show the motion;
+        the loop also publishes a live ``preparation_merge_total``/
+        ``preparation_merge_completed`` counter pair, which is what proves the
+        pass is working. Reports never lower the build's current progress, so a
+        resume that preserved a later value is not walked backwards. Callers
+        outside a running construction pass nothing and never write progress or
+        counters.
         """
         baseline = {str(row["record_id"]): row for row in base}
         allowed = self._allowed_fields(build_id)
-        for worker in workers:
+        total = len(workers)
+        report_every = max(1, total // 20) if report_progress else 0
+        progress_low, progress_high = report_progress or (0.0, 0.0)
+        if report_progress and total:
+            self._update(build_id, preparation_merge_total=total, preparation_merge_completed=0)
+        for index, worker in enumerate(workers, start=1):
             if self._cancelled(build_id):
                 raise InterruptedError("Corpus build cancelled")
             record_id = str(worker["record_id"])
@@ -2918,6 +2935,12 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                             break
                         raise
                     break
+            if report_progress and (index == total or index % report_every == 0):
+                changes: dict[str, Any] = {"preparation_merge_completed": index}
+                target = round(progress_low + (progress_high - progress_low) * (index / total), 6)
+                if target > float(self.repo.get_build(build_id).get("progress") or 0.0):
+                    changes["progress"] = target
+                self._update(build_id, **changes)
         return self.repo.load_records(build_id)
 
     def _reusable_document_intelligence(
@@ -4308,6 +4331,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         request: dict[str, Any],
         source_quality: dict[str, Any],
         pages: list[dict[str, Any]] | None,
+        report_progress: tuple[float, float] | None = None,
     ) -> dict[str, Any]:
         """Score illegibility, flag source problems, and compute the 10% trash ratio.
 
@@ -4382,7 +4406,9 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                     "Source extraction issue: inspect the affected source, correct the reviewed "
                     "record text when appropriate, or rebuild/re-extract the source before acceptance."
                 )
-        records[:] = self._persist_preparation_records(build_id, preparation_base, records)
+        records[:] = self._persist_preparation_records(
+            build_id, preparation_base, records, report_progress=report_progress,
+        )
         trash_quality = _trash_quality_report(records, source_quality)
         current_build = self.repo.get_build(build_id)
         current_build["trash_quality"] = trash_quality
@@ -4903,15 +4929,35 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         )
         if reusable_intelligence is None:
             self._run_document_intelligence(build_id, records, manifest, request)
-            self._update(build_id, document_intelligence_resume_reused=False)
+            # The stage is complete: clear the live phase so the reviewer-facing detail
+            # does not keep claiming annotation/analysis while the merge passes below run.
+            self._update(build_id, document_intelligence_resume_reused=False, document_intelligence_phase="")
         else:
             # Resume should return to unfinished enrichment, not redo a whole-document
             # NLP pass whose source text, topology and DI configuration are unchanged.
-            self._update(build_id, document_intelligence_resume_reused=True)
+            # Reuse completes the stage immediately, so the previous attempt's live
+            # counters must not linger as if annotation were still running.
+            self._update(
+                build_id,
+                document_intelligence_resume_reused=True,
+                document_intelligence_total=0,
+                document_intelligence_annotated=0,
+                document_intelligence_phase="",
+                preparation_merge_total=0,
+                preparation_merge_completed=0,
+            )
 
-        records = self._persist_preparation_records(build_id, preparation_base, records)
+        # The construction window after the document-intelligence stage floor owns
+        # 0.41-0.42: the DI record pass reports up to 0.41 and enrichment takes the
+        # 0.42 floor. Both merge passes are hundreds of unbounded per-record writes,
+        # so each reports throttled sub-progress inside its half instead of letting
+        # the bar freeze at the stage floor for minutes.
+        records = self._persist_preparation_records(
+            build_id, preparation_base, records, report_progress=(0.41, 0.415),
+        )
         trash_quality = self._apply_source_illegibility(
             build_id, records, request, source_quality, source_pages,
+            report_progress=(0.415, 0.42),
         )
         self._update(
             build_id, stage="enriching",
@@ -4919,6 +4965,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             boundary_count=len(boundaries), record_count=len(records),
             source_problem_count=sum(1 for record in records if record.get("source_quality_issues")),
             trash_quality=trash_quality,
+            preparation_merge_total=0, preparation_merge_completed=0,
             review_available_at=self.repo.get_build(build_id).get("review_available_at") or iso_now(),
         )
 

@@ -331,6 +331,17 @@ def test_repeated_conflicts_fail_visibly_without_partial_row_write(prepared, mon
     assert repo.load_records(bid) == base
 
 
+def progress_spy(manager, seen):
+    real_update = manager._update
+
+    def spy(build_id, **changes):
+        if "progress" in changes:
+            seen.append(changes["progress"])
+        return real_update(build_id, **changes)
+
+    return spy
+
+
 def test_cancelled_build_unwinds_the_preparation_merge_without_writing(prepared):
     """The merge loop is unbounded per-record IO, so a cancel must unwind at a boundary."""
     repo, bid, manager = prepared
@@ -359,6 +370,81 @@ def test_preparation_merge_stops_at_the_next_record_after_cancellation(prepared,
     rows = repo.load_records(bid)
     assert rows[0]["document_intelligence"]["status"] == "ready"
     assert "document_intelligence" not in rows[1]
+
+
+def test_merge_reports_throttled_progress_inside_its_budget(prepared, monkeypatch):
+    """A construction caller owns a progress slice; the merge crawls inside it."""
+    repo, bid, manager = prepared
+    base = repo.load_records(bid)
+    seen = []
+    monkeypatch.setattr(manager, "_update", progress_spy(manager, seen))
+    manager._persist_preparation_records(bid, base, annotate(base), report_progress=(0.41, 0.415))
+    # Two records with report_every=1: the midpoint of the slice, then its ceiling.
+    assert seen == pytest.approx([0.4125, 0.415])
+
+
+def test_merge_progress_reports_never_walk_back_a_preserved_value(prepared, monkeypatch):
+    """A resume preserved later enrichment progress; the tail re-run must not lower it."""
+    repo, bid, manager = prepared
+    build = repo.get_build(bid)
+    build["progress"] = 0.45
+    repo.save_build(build)
+    base = repo.load_records(bid)
+    seen = []
+    monkeypatch.setattr(manager, "_update", progress_spy(manager, seen))
+    manager._persist_preparation_records(bid, base, annotate(base), report_progress=(0.41, 0.415))
+    assert seen == []
+    assert repo.get_build(bid)["progress"] == 0.45
+
+
+def test_merge_without_a_progress_budget_never_writes_progress(prepared, monkeypatch):
+    """The DI rerun path runs outside a live build and must not touch its progress."""
+    repo, bid, manager = prepared
+    base = repo.load_records(bid)
+    seen = []
+    monkeypatch.setattr(manager, "_update", progress_spy(manager, seen))
+    manager._persist_preparation_records(bid, base, annotate(base))
+    assert seen == []
+
+
+def test_merge_publishes_a_live_record_counter(prepared, monkeypatch):
+    """The tail slices round to one percentage point, so the counter proves the merge works.
+
+    A merge of hundreds of records moves the bar by a fraction of a percent; the
+    published counter is what shows a reviewer the pass is working instead of
+    stalled. The denominator appears before the first throttled report.
+    """
+    repo, bid, manager = prepared
+    base = repo.load_records(bid)
+    seen = []
+    total = None
+    real_update = manager._update
+
+    def spy(build_id, **changes):
+        nonlocal total
+        if "preparation_merge_total" in changes:
+            total = changes["preparation_merge_total"]
+        if "preparation_merge_completed" in changes:
+            seen.append((total, changes["preparation_merge_completed"]))
+        return real_update(build_id, **changes)
+
+    monkeypatch.setattr(manager, "_update", spy)
+    manager._persist_preparation_records(bid, base, annotate(base), report_progress=(0.41, 0.415))
+    # The denominator is published once before the loop; each throttled report
+    # then advances the numerator against that fixed denominator.
+    assert seen == [(2, 0), (2, 1), (2, 2)]
+    build = repo.get_build(bid)
+    assert (build["preparation_merge_total"], build["preparation_merge_completed"]) == (2, 2)
+
+
+def test_merge_without_a_budget_publishes_no_counter(prepared):
+    """The rerun path runs outside a live build and must not leave merge counters behind."""
+    repo, bid, manager = prepared
+    base = repo.load_records(bid)
+    manager._persist_preparation_records(bid, base, annotate(base))
+    build = repo.get_build(bid)
+    assert "preparation_merge_total" not in build
+    assert "preparation_merge_completed" not in build
 
 
 @pytest.mark.parametrize("change", ["text", "revision", "source", "identity"])

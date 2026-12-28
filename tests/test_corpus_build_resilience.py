@@ -1190,6 +1190,35 @@ def test_document_intelligence_record_pass_reports_live_progress(monkeypatch, tm
     assert refreshed["linguistic_annotations"]
 
 
+def test_document_intelligence_stage_detail_reports_the_record_counter():
+    """The operations row names the DI sub-phase instead of only the bare stage name."""
+    running = {"status": "running", "stage": "document_intelligence", "build_id": "b1"}
+    annotating = cb._operation_from_build({
+        **running,
+        "document_intelligence_phase": "annotating",
+        "document_intelligence_total": 414,
+        "document_intelligence_annotated": 123,
+    })
+    assert annotating["stage_detail"] == "Document intelligence: annotated 123/414 records"
+    analyzing = cb._operation_from_build({**running, "document_intelligence_phase": "analyzing"})
+    assert analyzing["stage_detail"] == "Document intelligence: whole-document analysis"
+    # After DI clears its phase, the preparation-merge tail reports its own counter:
+    # the bar sits inside one percentage point there, so the row must name the pass.
+    merge_tail = cb._operation_from_build({
+        **running,
+        "preparation_merge_total": 414,
+        "preparation_merge_completed": 200,
+    })
+    assert merge_tail["stage_detail"] == "Finalizing record preparation: 200/414 records"
+    # The same counter rides the operation summary so the realtime plane can carry it.
+    assert merge_tail["preparation_merge_total"] == 414
+    assert merge_tail["preparation_merge_completed"] == 200
+    generic = cb._operation_from_build(dict(running))
+    assert generic["stage_detail"] == "document intelligence"
+    assert generic["preparation_merge_total"] == 0
+    assert generic["preparation_merge_completed"] == 0
+
+
 def test_cancellation_during_source_embedding_unwinds_the_build(monkeypatch, tmp_path: Path):
     """A cancel during source-unit embedding ends the build as cancelled.
 
