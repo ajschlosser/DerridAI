@@ -47,7 +47,10 @@ class VectorStore:
         work: str | None = None,
     ) -> VectorRecordPage:
         context = require_capability(info, "corpus.read")
+        # REST rejects offset < 0 and limit outside [1, MAX_RECORD_PAGE] at the
+        # HTTP boundary; clamp identically here so the store never sees them.
         limit = max(1, min(MAX_RECORD_PAGE, int(limit)))
+        offset = max(0, int(offset))
         try:
             page = await run_in_threadpool(
                 vector_queries.records_page, context.access, self.name, limit=limit, offset=offset, work=work,

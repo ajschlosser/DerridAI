@@ -580,6 +580,35 @@ def test_vector_store_hides_hidden_and_response_cache_collections_from_researche
     assert "not found" in cache_data["errors"][0]["message"].casefold()
 
 
+VECTOR_PAGED_QUERY = """
+query Q($name: String!, $offset: Int!, $limit: Int!) {
+  vector_store(name: $name) {
+    records(offset: $offset, limit: $limit) { items { chroma_id } count offset limit }
+  }
+}
+"""
+
+
+def test_vector_store_records_clamp_out_of_range_pagination(monkeypatch):
+    # REST rejects offset < 0 and limit outside [1, 1000] at the HTTP boundary
+    # (Query ge=0 / le=1000); the GraphQL resolver must clamp the same way so
+    # neither value ever reaches the store with out-of-range semantics.
+    seen: dict = {}
+
+    def fake_records_page(access, store_name, *, limit, offset, **kwargs):
+        seen["limit"] = limit
+        seen["offset"] = offset
+        return {"records": [], "count": 0, "offset": offset, "limit": limit}
+
+    monkeypatch.setattr(vector_queries, "records_page", fake_records_page)
+
+    data = gql(VECTOR_PAGED_QUERY, {"name": "Corpus", "offset": -1, "limit": 0}).json()
+    assert "errors" not in data, data
+    assert seen == {"limit": 1, "offset": 0}
+    page = data["data"]["vector_store"]["records"]
+    assert page["offset"] == 0 and page["limit"] == 1
+
+
 def test_resume_route_passes_only_explicit_execution_overrides(build, monkeypatch):
     _, build_id = build
     submitted = []
