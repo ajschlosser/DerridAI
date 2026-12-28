@@ -87,14 +87,14 @@ Schema fields have stable semantic identities independent of display labels. A d
 
 The current retrieval-policy contract is:
 
-| Field                       | Meaning                                                               |
-| --------------------------- | --------------------------------------------------------------------- |
-| `enabled`                   | Whether reviewed precedents may be supplied for this field/group      |
-| `max_items`                 | Maximum precedents contributed by the field                           |
-| `min_similarity`            | Minimum semantic similarity accepted for a retrieved precedent        |
-| `include_corrections`       | Whether reviewed correction/hard-negative cases may participate       |
-| `include_confirmed_absence` | Whether explicitly evidence-bound no-value precedents may participate |
-| `max_corrections`           | Separate quota for correction/hard-negative precedents, so they cannot crowd out positive precedents (and vice versa) |
+| Field                       | Meaning                                                                                                                                                                                                                                         |
+| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `enabled`                   | Whether reviewed precedents may be supplied for this field/group                                                                                                                                                                                |
+| `max_items`                 | Maximum precedents contributed by the field                                                                                                                                                                                                     |
+| `min_similarity`            | Minimum semantic similarity accepted for a retrieved precedent                                                                                                                                                                                  |
+| `include_corrections`       | Whether reviewed correction/hard-negative cases may participate                                                                                                                                                                                 |
+| `include_confirmed_absence` | Whether explicitly evidence-bound no-value precedents may participate                                                                                                                                                                           |
+| `max_corrections`           | Separate quota for correction/hard-negative precedents, so they cannot crowd out positive precedents (and vice versa)                                                                                                                           |
 | `match_field_ids`           | Optional analogy conditions by stable field identity: prefer precedents whose reviewed value for each listed field equals this record's reviewed value, drop differing ones, and skip (never guess) comparisons where either side is unreviewed |
 
 Locked core metadata fields inherit applicable group policy. Legacy routing/scope/Research-memory flags are migrated for compatibility and are not part of the current schema contract.

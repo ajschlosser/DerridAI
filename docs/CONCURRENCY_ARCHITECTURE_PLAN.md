@@ -495,8 +495,8 @@ Legend: `[ ]` not started, `[~]` in progress, `[x]` implemented.
 
 - [ ] Route metadata precedent/retrieval fan-out through bounded resource policy.
 - [~] Make Pipeline Studio `provider_limited` concurrency operational, not only declarative. (The
-      store-search executor can now overlap independent concurrency-safe branches via the opt-in
-      `PIPELINE_PARALLEL_BRANCHES` flag; other purposes remain exclusive.)
+  store-search executor can now overlap independent concurrency-safe branches via the opt-in
+  `PIPELINE_PARALLEL_BRANCHES` flag; other purposes remain exclusive.)
 - [ ] Add/verify model-inference resource gate for CrossEncoder-like work.
 - [ ] Prefer batch-first embedding/reranking, with bounded concurrent batches where useful.
 - [ ] Audit nested executors and remove multiplicative fan-out.

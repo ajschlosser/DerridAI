@@ -31,7 +31,7 @@ gates ran at merge time. Treat this document as the record of the shipped IA plu
 task list, not as active in-progress work.  
 Branch: `task/settings-overview-refactor` (merged)  
 Baseline: `master@c4b30fdb310a5606ae0d40b897b74326211aa4ac`  
-Started: 2026-10-02  
+Started: 2026-10-02
 
 ## Purpose
 
