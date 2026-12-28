@@ -5739,6 +5739,14 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             and (build.get("topology_validation") or {}).get("valid") is True
         ):
             return
+        # A paused, cancelled, or interrupted build is a resumable suspension owned by the
+        # build manager: the worker — not a review click — chooses the next status, stage,
+        # and progress when it settles or resumes. Reviewing records while suspended is
+        # supported (the record aggregates still update), but rewriting the suspension into
+        # a review handoff fabricated a 0.90 progress that survived the next resume and read
+        # as a stuck build while the worker was actually mid-construction.
+        if str(build.get("status") or "") in {"cancelled", "interrupted"}:
+            return
         reviewed_count = min(build["record_count"], build["accepted_count"] + build["rejected_count"])
         review_fraction = reviewed_count / max(1, build["record_count"])
         blockers = bool(build["needs_review_count"] or build["boundary_review_count"] or not validation.get("valid"))
