@@ -59,6 +59,7 @@ from .corpus_record_restructure import (
 from .corpus_review_mutations import requeue_record_metadata
 from .corpus_review_state import (
     _decorate_review_state,
+    _effective_disposition,
     _matches_review_queue,
     _queue_counts,
     _settle_enrichment_review_reason,
@@ -518,7 +519,7 @@ class ReviewActionsMixin:
                 continue
             if needs_review is not None and bool(record.get("needs_review")) is not needs_review:
                 continue
-            current_disposition = str(record.get("review_disposition") or ("accepted" if record.get("accepted") else "rejected" if record.get("rejected") else "pending"))
+            current_disposition = _effective_disposition(record)
             profile = self._profile_for(build_id)
             _sync_record_metadata_state(record, profile)
             if filter_disposition is not None and current_disposition != filter_disposition:

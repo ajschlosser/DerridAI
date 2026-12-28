@@ -233,6 +233,7 @@ from .corpus_review_queue import (
 )
 from .corpus_review_state import (
     _decorate_review_state,
+    _effective_disposition,
     _enforce_review_invariants,
     _metadata_enrichment_finished,
     _queue_counts,
@@ -5650,7 +5651,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         pass_running = str(build.get("status") or "") in {"queued", "running"} and str(build.get("stage") or "") == "metadata_enrichment_rerun"
         for record in records:
             if not record.get("review_disposition"):
-                record["review_disposition"] = "accepted" if record.get("accepted") else "rejected" if record.get("rejected") else "pending"
+                record["review_disposition"] = _effective_disposition(record)
             record["rejected"] = str(record.get("review_disposition")) == "rejected"
         blocks = [
             block for block in self.repo.load_blocks(build["asset_id"])

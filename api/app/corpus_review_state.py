@@ -36,6 +36,16 @@ from .field_assertions import (
 )
 
 
+def _effective_disposition(record: dict[str, Any]) -> str:
+    """The record's effective review disposition.
+
+    An explicit ``review_disposition`` wins; legacy records carry only the
+    boolean ``accepted``/``rejected`` flags, from which the disposition is
+    derived (otherwise "pending").
+    """
+    return str(record.get("review_disposition") or ("accepted" if record.get("accepted") else "rejected" if record.get("rejected") else "pending"))
+
+
 def _metadata_value_missing(field: str, value: Any) -> bool:
     # Booleans are three-state in review: True, False, None. False is a
     # deliberate human decision and must never be treated as missing.
@@ -152,7 +162,7 @@ def _metadata_enrichment_finished(record: dict[str, Any]) -> bool:
 def _matches_review_queue(record: dict[str, Any], queue: str | None) -> bool:
     if not queue or queue == "all":
         return True
-    disposition = str(record.get("review_disposition") or ("accepted" if record.get("accepted") else "rejected" if record.get("rejected") else "pending"))
+    disposition = _effective_disposition(record)
     if queue in {"accepted", "rejected"}:
         return disposition == queue
     if disposition != "pending":
@@ -174,7 +184,7 @@ def _matches_review_queue(record: dict[str, Any], queue: str | None) -> bool:
 def _queue_counts(records: list[dict[str, Any]]) -> dict[str, int]:
     result = {"all": len(records), "ready": 0, "preparing": 0, "issues": 0, "metadata": 0, "topology": 0, "source": 0, "accepted": 0, "rejected": 0, "pending": 0}
     for record in records:
-        disposition = str(record.get("review_disposition") or ("accepted" if record.get("accepted") else "rejected" if record.get("rejected") else "pending"))
+        disposition = _effective_disposition(record)
         if disposition == "accepted":
             result["accepted"] += 1
             continue
@@ -203,7 +213,7 @@ def _decorate_review_state(record: dict[str, Any]) -> dict[str, Any]:
     prevents a saved metadata decision from leaving behind a stale review
     flag that can resurrect the record in a later refresh.
     """
-    disposition = str(record.get("review_disposition") or ("accepted" if record.get("accepted") else "rejected" if record.get("rejected") else "pending"))
+    disposition = _effective_disposition(record)
     issue_codes = _review_issue_codes(record)
     blocking_fields = list(dict.fromkeys([
         str(value) for value in (record.get("metadata_incomplete_fields") or []) + (record.get("metadata_review_fields") or [])
@@ -238,7 +248,7 @@ def _enforce_review_invariants(record: dict[str, Any]) -> None:
     the record instead of letting contradictory state leak into queues or
     publication readiness.
     """
-    disposition = str(record.get("review_disposition") or ("accepted" if record.get("accepted") else "rejected" if record.get("rejected") else "pending"))
+    disposition = _effective_disposition(record)
     if disposition != "accepted":
         return
     issues = _review_issue_codes(record)
