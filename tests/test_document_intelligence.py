@@ -67,6 +67,83 @@ def test_document_text_offsets_and_projection_are_bound_to_record_text():
     assert records[1]["document_intelligence"]["entities"] == []
 
 
+def test_projection_keeps_annotations_at_offset_zero():
+    records = [
+        {"record_id": "r1", "record_revision": 1, "text": "Derrida argues that text is context."},
+    ]
+    text, spans = di.document_text_for_records(records)
+    analysis = {
+        "status": "ok",
+        "profile": "scholarly",
+        "provider": "booknlp",
+        "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "record_spans": spans,
+        "entities": [
+            {
+                "cluster_id": "c1",
+                "start_char": 0,
+                "end_char": 7,
+                "text": "Derrida",
+                "mention_type": "named",
+                "entity_type": "PERSON",
+            }
+        ],
+        "entity_clusters": [
+            {
+                "cluster_id": "c1",
+                "canonical": "Derrida",
+                "aliases": ["Derrida"],
+                "entity_type": "PERSON",
+            }
+        ],
+        "quotations": [
+            {
+                "start_char": 0,
+                "end_char": 7,
+                "text": "Derrida",
+                "speaker_cluster_id": "c1",
+                "speaker_text": "Derrida",
+            }
+        ],
+        "events": [{"start_char": 0, "end_char": 7, "text": "Derrida", "lemma": "derrida", "token_id": 0}],
+    }
+    counts = di.project_annotations_to_records(records, analysis)
+    assert counts == {"entity_mentions": 1, "quotations": 1, "events": 1}
+    projected = records[0]["document_intelligence"]
+    assert projected["entities"][0]["start"] == 0
+    assert projected["entities"][0]["end"] == 7
+    assert projected["quotations"][0]["start"] == 0
+    assert projected["events"][0]["start"] == 0
+
+
+def test_projection_skips_malformed_annotation_offsets():
+    records = [
+        {"record_id": "r1", "record_revision": 1, "text": "Derrida argues that text is context."},
+    ]
+    text, spans = di.document_text_for_records(records)
+    analysis = {
+        "status": "ok",
+        "profile": "scholarly",
+        "provider": "booknlp",
+        "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "record_spans": spans,
+        "entities": [
+            {"cluster_id": "c1", "start_char": None, "end_char": 9, "text": "broken"},
+            {"cluster_id": "c1", "start_char": "oops", "end_char": 9, "text": "broken"},
+        ],
+        "entity_clusters": [],
+        "quotations": [
+            {"start_char": "oops", "end_char": 9, "text": "broken"},
+        ],
+        "events": [
+            {"start_char": None, "end_char": 9, "text": "broken"},
+        ],
+    }
+    counts = di.project_annotations_to_records(records, analysis)
+    assert counts == {"entity_mentions": 0, "quotations": 0, "events": 0}
+    assert records[0]["document_intelligence"]["entities"] == []
+
+
 def test_document_intelligence_hints_are_advisory_and_go_stale_after_text_edit():
     record = {"record_id": "r1", "text": "Derrida quotes Levinas."}
     digest = hashlib.sha256(record["text"].encode("utf-8")).hexdigest()
