@@ -886,6 +886,90 @@ def test_researcher_cannot_author_metadata_schemas(tmp_path, monkeypatch):
     assert listing.status_code == 403 and created.status_code == 403
 
 
+def test_editing_or_deleting_a_saved_schema_never_changes_an_existing_build(tmp_path, monkeypatch):
+    """A build pins the resolved schema at creation, so store-side edits cannot stale it.
+
+    Builds copy the schema into build.json when they are created (the manifest
+    workflow does this), and every build-side read uses that pinned copy (see
+    SchemaProfileMixin._schema_of_build). That is why editing or deleting a saved
+    metadata schema does not advance a build's semantic generation: no existing
+    build re-resolves its schema from the store, so its derived projections
+    cannot go stale from a store edit. If a path that swaps an existing build's
+    schema is ever introduced, it must advance the semantic generation of every
+    affected build and evict the manager's per-build schema cache; revisit this
+    test then.
+    """
+    import sys
+    import types
+
+    try:
+        import chromadb  # type: ignore  # noqa: F401
+    except ModuleNotFoundError:
+        sys.modules["chromadb"] = types.SimpleNamespace()
+
+    import app.system_store as system_store_module
+    from app import corpus_builder as cb
+    from app.persistence import SQLiteSystemRepository
+
+    schemas = SchemaStore(tmp_path)
+    saved = schemas.save(custom())
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    pinned = repo.create_build({
+        "schema": saved.model_dump(mode="json"),
+        "schema_id": saved.id,
+        "schema_hash": saved.content_hash(),
+        "schema_name": saved.name,
+    })["build_id"]
+    other = repo.create_build({
+        "schema": fiction_schema().model_dump(mode="json"),
+        "schema_id": FICTION_SCHEMA_ID,
+    })["build_id"]
+    manager = cb.PdfCorpusBuildManager(repo)
+
+    system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(system_store_module, "system_repository", system_repository)
+    store = system_store_module.SystemStore()
+    monkeypatch.setattr(cb, "system_store", store)
+
+    # field_names() prepends the locked core fields to the schema's own fields.
+    pinned_fields = [*ms.CORE_FIELDS, "mood", "ideas", "year_mentioned"]
+    assert manager._schema_for(pinned).field_names() == pinned_fields
+    assert manager._schema_for(pinned).name == "Reading notes"
+    assert repo._record_schema(pinned).field_names() == pinned_fields  # uncached read path
+    assert "mood" not in manager._schema_for(other).field_names()  # each build keeps its own pinned schema
+
+    generations = {}
+    for build_id in (pinned, other):
+        state = store.semantic_map_state(build_id)
+        assert store.mark_semantic_map_clean(build_id, state["generation"])
+        generations[build_id] = state["generation"]
+
+    edited = custom()
+    edited.name = "Renamed notes"
+    edited.fields = [field for field in edited.fields if field.name != "mood"]
+    edited.fields.append(ms.SchemaField(name="tone", label="Tone", type="text"))
+    schemas.save(edited, saved.id)
+
+    assert manager._schema_for(pinned).field_names() == pinned_fields
+    assert manager._schema_for(pinned).name == "Reading notes"  # not the edited "Renamed notes"
+    assert repo._record_schema(pinned).field_names() == pinned_fields
+    for build_id in (pinned, other):
+        state = store.semantic_map_state(build_id)
+        assert state["generation"] == generations[build_id]
+        assert state["dirty"] is False and state["reason"] == ""
+
+    schemas.delete(saved.id)
+
+    # A cold manager (empty per-build schema cache) still sees the pinned copy.
+    cold = cb.PdfCorpusBuildManager(repo)
+    assert cold._schema_for(pinned).field_names() == pinned_fields
+    assert repo._record_schema(pinned).field_names() == pinned_fields
+    for build_id in (pinned, other):
+        state = store.semantic_map_state(build_id)
+        assert state["generation"] == generations[build_id]
+        assert state["dirty"] is False and state["reason"] == ""
+
 
 def test_metadata_schema_accepts_complete_supported_pos_and_ner_vocabularies():
     pos_tags = [
