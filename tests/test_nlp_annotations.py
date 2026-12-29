@@ -101,6 +101,30 @@ def test_hints_go_stale_when_the_text_changes(fake_pipeline):
     assert nlp.prompt_hints(record, ["position_holder"]) == {}
 
 
+def test_readers_refuse_payloads_from_another_computation_identity(fake_pipeline):
+    """The readers enforce the reuse gate's computation identity, not just its text binding.
+
+    A payload written by a different engine generation or semantic-identity
+    generation describes different analysis even when the annotation version
+    and text binding match. Serving it as current would present stale surface
+    forms; the readers must refuse it exactly as the gate refuses reuse.
+    """
+    record = {"text": TEXT, "region_language": ["English"]}
+    nlp.annotate_record(record, SCHEMA)
+    assert nlp.prompt_hints(record, ["position_holder"]) == {"position_holder": ["Rousseau"]}
+
+    mutations = {
+        "engine": "booknlp",
+        "engine_version": "0.0.0-other-generation",
+        "semantic_identity_version": nlp.SEMANTIC_IDENTITY_VERSION + 1,
+    }
+    for key, value in mutations.items():
+        mutated = dict(record)
+        mutated["nlp_candidates"] = {**record["nlp_candidates"], key: value}
+        assert nlp.prompt_hints(mutated, ["position_holder"]) == {}, key
+        assert nlp.current_field_candidates(mutated, {"position_holder"}) == {}, key
+
+
 def test_structured_field_candidates_are_current_scoped_and_copied(fake_pipeline):
     record = {"text": TEXT, "region_language": ["English"]}
     result = nlp.annotate_record(record, SCHEMA)

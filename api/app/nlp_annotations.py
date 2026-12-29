@@ -518,13 +518,16 @@ def annotation_run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _current_annotation(record: dict[str, Any]) -> dict[str, Any] | None:
-    """The record's stored annotation when its version and text binding are current.
+    """The record's stored annotation when its computation identity is current.
 
     Readers serve the term and candidate layers to projections, resolvers and
-    prompts; they must refuse payloads from an earlier annotation version or
-    from a text that grew past the annotated prefix - the same text binding
-    the reuse gate enforces - rather than present stale offsets or surface
-    forms as current.
+    prompts; they must refuse payloads from an earlier annotation version, from
+    a text that grew past the annotated prefix, or from a different computation
+    identity - the same version, engine, engine-version, and semantic-identity
+    checks the reuse gate enforces - rather than present stale offsets or
+    surface forms as current. The gate's schema-fingerprint and language
+    checks need per-call context the readers do not receive and stay with it;
+    the gate remains the sole authority on recomputation.
     """
     data = record.get("nlp_candidates")
     if not isinstance(data, dict) or data.get("version") != ANNOTATION_VERSION:
@@ -535,6 +538,12 @@ def _current_annotation(record: dict[str, Any]) -> dict[str, Any] | None:
     if data.get("text_sha256") != text_digest(text):
         return None
     if data.get("text_length") != len(text):
+        return None
+    if str(data.get("engine") or "") != "spacy":
+        return None
+    if str(data.get("engine_version") or "") != _engine_version():
+        return None
+    if data.get("semantic_identity_version") != SEMANTIC_IDENTITY_VERSION:
         return None
     return data
 
