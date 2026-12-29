@@ -950,11 +950,17 @@ class PdfCorpusRepository:
             illegibility = 0.0
         digest = hashlib.sha256(data).hexdigest()
         # Default PDF uploads keep the historical content-addressed id.
-        extraction_contract = (
-            "source-extraction-v3-word-speakers"
-            if kind == "audio"
-            else "source-extraction-v2"
-        )
+        if kind == "audio":
+            extraction_contract = "source-extraction-v3-word-speakers"
+        elif kind == "rtf":
+            # The decoder now honours group-scoped \ucN counts, the
+            # keyword-terminating space, per-half surrogate fallbacks, and
+            # the four-digit hex cap; assets extracted before that decode
+            # to different text and must not be served for a reimport of
+            # the same bytes.
+            extraction_contract = "source-extraction-v3-rtf-unicode-fidelity"
+        else:
+            extraction_contract = "source-extraction-v2"
         identity = digest
         if kind != "pdf" or ocr_mode != "auto" or illegibility:
             identity = hashlib.sha256(
