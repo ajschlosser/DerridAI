@@ -181,6 +181,17 @@ def search_wikisource(query: str, limit: int = 12, language: str = "en") -> list
 _WIKISOURCE_HOST = re.compile(r"^([a-z\-]+\.)?wikisource\.org$", re.IGNORECASE)
 
 
+def is_wikisource_host(host: str) -> bool:
+    """True for wikisource.org and its language subdomains - the provider's own host check.
+
+    Callers that gate on "this URL is a Wikisource URL" must compare the
+    hostname through this predicate, never substring containment: a URL like
+    ``https://wikisource.org.evil.com`` or one whose query merely mentions the
+    host is not a Wikisource page.
+    """
+    return bool(_WIKISOURCE_HOST.match(str(host or "")))
+
+
 def wikisource_page_title(parsed: Any) -> str:
     """Page title for a /wiki/<Title> or ?title=<Title> Wikisource URL, else ''."""
     host = (parsed.hostname or "").lower()

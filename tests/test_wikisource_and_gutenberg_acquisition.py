@@ -169,3 +169,47 @@ def test_gutenberg_refuses_a_redirect_to_another_edition_or_site(monkeypatch):
     _gutenberg(monkeypatch, "https://mirror.example/cache/epub/1342/pg1342.txt")
     with pytest.raises(ValueError, match="Unsupported"):
         sg._gutendex_etext(1342)
+
+
+def test_scan_gate_refuses_lookalike_and_malformed_urls(monkeypatch):
+    """The gate compares hostnames through the provider's predicate, not substrings."""
+    from app.routers import corpus as corpus_router
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        ws, "fetch_wikisource_scans",
+        lambda provider, base, targets: calls.append((base, targets)) or ([], []),
+    )
+    monkeypatch.setattr(ws, "scan_targets_from_html", lambda data: ["/wiki/X/index.djvu"])
+    asset = {"asset_id": "pdf-test"}
+    for url in (
+        "https://wikisource.org.evil.com/wiki/X",
+        "https://evil.com/wikisource.org/X",
+        "https://evil.com/?redirect=wikisource.org",
+        "https://en.wikisource.org.evil.com/x",
+        "not-a-url",
+        "http://[bad",
+    ):
+        assert corpus_router._attach_wikisource_scans(asset, b"<html/>", url) is asset
+    assert calls == []
+
+
+def test_scan_gate_passes_legitimate_hosts_and_anchors_base_to_the_url(monkeypatch):
+    from app.routers import corpus as corpus_router
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        ws, "fetch_wikisource_scans",
+        lambda provider, base, targets: calls.append((base, targets)) or ([], []),
+    )
+    monkeypatch.setattr(ws, "scan_targets_from_html", lambda data: ["/wiki/X/index.djvu"])
+    asset = {"asset_id": "pdf-test"}
+    for url in (
+        "https://fr.wikisource.org/wiki/X",
+        "https://en.wikisource.org/wiki/Y",
+        "http://wikisource.org/wiki/Z",
+    ):
+        assert corpus_router._attach_wikisource_scans(asset, b"<html/>", url) is asset
+    assert [base for base, _ in calls] == [
+        "https://fr.wikisource.org", "https://en.wikisource.org", "http://wikisource.org",
+    ]

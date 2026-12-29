@@ -136,18 +136,28 @@ def _page_llm(
 
 def _attach_wikisource_scans(asset: dict[str, Any], data: bytes, url: str) -> dict[str, Any]:
     """Best-effort DjVu page renders for a Wikisource import. The transcription is already saved."""
-    if "wikisource.org" not in url.lower():
-        return asset
     try:
         from urllib.parse import urlparse
 
+        from ..source_wikisource import is_wikisource_host
+
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
+    except ValueError:
+        return asset
+    # Hostname comparison, not substring containment, and the provider's own
+    # predicate: "wikisource.org.evil.com" or a query string mentioning the
+    # host must not open the scan fetch. ProviderHttp stays the real defense;
+    # this keeps the gate honest.
+    if not is_wikisource_host(host):
+        return asset
+    try:
         from ..source_provider import ProviderHttp
         from ..source_wikisource import fetch_wikisource_scans, scan_targets_from_html
 
         targets = scan_targets_from_html(data.decode("utf-8", errors="replace"))
         if not targets:
             return asset
-        parsed = urlparse(url)
         base = f"{parsed.scheme}://{parsed.netloc}"
         scans, warnings = fetch_wikisource_scans(ProviderHttp("wikimedia"), base, targets)
         if scans or warnings:
