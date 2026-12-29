@@ -600,18 +600,6 @@ def semantic_node_neighborhood(
     return _SemanticIndex(graph, records).node_neighborhood(node_id)
 
 
-def work_semantic_map_sources(
-    graph: dict[str, Any],
-    records: list[dict[str, Any]],
-    work: str,
-) -> dict[str, Any]:
-    """One Work's visual source projection; KeyError when the Work is not in the graph."""
-    payload = _SemanticIndex(graph, records).work_sources().get(str(work))
-    if payload is None:
-        raise KeyError(work)
-    return payload
-
-
 def semantic_index(graph: dict[str, Any], records: list[dict[str, Any]]) -> _SemanticIndex:
     """The shared traversal index for one graph generation.
 

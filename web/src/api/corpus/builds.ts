@@ -93,7 +93,9 @@ export const corpusBuildsApi = {
     const suffix = query.toString() ? `?${query}` : "";
     return apiRequest<SemanticContentGraphView>(
       `${LEGACY_CORPUS_BASE}/corpus-builds/${encodeURIComponent(buildId)}/semantic-content-graph/view${suffix}`,
-      init,
+      // The caller's signal cancels superseded walks; the timeout still
+      // bounds the first graph rebuild the view may trigger.
+      { ...init, timeoutMs: SEMANTIC_PROJECTION_TIMEOUT_MS },
     );
   },
   recordSemanticMapBuild: (recordId: string) =>

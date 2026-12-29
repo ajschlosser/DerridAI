@@ -3252,6 +3252,10 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 and int(graph_row.get("generation") or 0) == generation
             )
 
+            # Records/analysis the rebuild below computes, reused by the scope
+            # expansion so a cold read never loads the build or recomputes the
+            # document analysis twice.
+            reused: tuple[list[dict[str, Any]], dict[str, Any]] | None = None
             if graph_is_current:
                 graph = graph_row["payload"]
             else:
@@ -3282,9 +3286,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     graph,
                     audience=audience,
                 )
+                # The graph row is complete and current even if the scope
+                # expansion below raises for a missing scope: mark clean here so
+                # an unknown-scope read cannot strand the build dirty and force
+                # every later read to rebuild the graph again. The store-side
+                # compare-and-set keeps a concurrent writer that advanced the
+                # generation safe.
+                system_store.mark_semantic_map_clean(build_id, generation)
+                reused = (records, analysis)
             if scope_type == "graph":
-                if not graph_is_current:
-                    system_store.mark_semantic_map_clean(build_id, generation)
                 return generation, graph
 
             requested = system_store.get_semantic_map_projection(
@@ -3300,7 +3310,9 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             ):
                 return generation, requested["payload"]
 
-            index, analysis = self._semantic_index(build_id, generation, audience, graph)
+            index, analysis = self._semantic_index(
+                build_id, generation, audience, graph, loaded=reused
+            )
             if scope_type == "record":
                 stored = index.record_by_id.get(scope_id) or {}
                 payload = index.record_map(scope_id, analysis)
@@ -3334,13 +3346,13 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     generation,
                     payload,
                     audience=audience,
-                    work=str(scope_id),
+                    # The payload carries the normalized Work key the sources
+                    # were grouped under; store that, not the raw request.
+                    work=str(payload.get("work") or scope_id),
                 )
             else:
                 raise ValueError(f"Unknown semantic projection scope: {scope_type!r}")
 
-            if not graph_is_current:
-                system_store.mark_semantic_map_clean(build_id, generation)
             return generation, graph
 
     def _semantic_index(
@@ -3349,6 +3361,8 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         generation: int,
         audience: str,
         graph: dict[str, Any],
+        *,
+        loaded: tuple[list[dict[str, Any]], dict[str, Any]] | None = None,
     ) -> tuple[Any, dict[str, Any]]:
         """The build's working traversal index, reused inside one generation.
 
@@ -3356,22 +3370,35 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         from the current generation's presented Records and graph, and every
         Record mutation advances the generation, so a (generation, audience)
         hit can never serve another generation's or reviewer's derived state.
+
+        ``loaded`` carries the presented Records and document analysis a
+        same-lock graph rebuild already computed, so a cold read does not pay
+        for loading the build and recomputing the analysis a second time.
         """
         with self._cache_lock:
             cached = self._semantic_index_cache.get(build_id)
         if cached is not None and cached[0] == generation and cached[1] == audience:
+            with self._cache_lock:
+                # Re-insert on hit so eviction follows least-recently-used
+                # builds. Same-build access is serialized by the caller's
+                # projection lock, so this entry cannot be newer.
+                self._semantic_index_cache.pop(build_id, None)
+                self._semantic_index_cache[build_id] = cached
             return cached[2], cached[3]
-        records = [
-            json.loads(json.dumps(row))
-            for row in self.repo.load_records(build_id)
-        ]
-        for row in records:
-            _present_for_reviewer(row)
-        analysis = self._document_intelligence_for_records(build_id, records)
+        if loaded is not None:
+            records, analysis = loaded
+        else:
+            records = [
+                json.loads(json.dumps(row))
+                for row in self.repo.load_records(build_id)
+            ]
+            for row in records:
+                _present_for_reviewer(row)
+            analysis = self._document_intelligence_for_records(build_id, records)
         index = semantic_index(graph, records)
         with self._cache_lock:
             if build_id not in self._semantic_index_cache and len(self._semantic_index_cache) >= 8:
-                # Bound the working set; the least recently inserted build goes.
+                # Bound the working set; the least recently used build goes.
                 self._semantic_index_cache.pop(next(iter(self._semantic_index_cache)), None)
             self._semantic_index_cache[build_id] = (generation, audience, index, analysis)
         return index, analysis

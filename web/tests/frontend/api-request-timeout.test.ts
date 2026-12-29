@@ -18,6 +18,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { corpusBuildsApi } from "../../src/api/corpus/builds";
 import { apiRequest } from "../../src/api/http";
 
 /** A fetch that never settles on its own, only when its signal aborts. */
@@ -57,5 +58,89 @@ describe("apiRequest timeouts", () => {
 
     await vi.advanceTimersByTimeAsync(90_000);
     expect((await slow).message).toContain("timed out after 120s");
+  });
+
+  it("arms an explicit timeout even when the caller passes its own signal", async () => {
+    vi.useFakeTimers();
+    const fetchMock = hangingFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+
+    let settled = false;
+    const request = apiRequest<never>("/api/slow", {
+      signal: controller.signal,
+      timeoutMs: 120_000,
+    })
+      .catch((error: Error) => error.message)
+      .then((message) => {
+        settled = true;
+        return message;
+      });
+
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await request).toContain("timed out after 120s");
+  });
+
+  it("lets a caller abort still cancel a request that also has an armed timeout", async () => {
+    vi.useFakeTimers();
+    const fetchMock = hangingFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+
+    const request = apiRequest<never>("/api/slow", {
+      signal: controller.signal,
+      timeoutMs: 120_000,
+    }).catch((error: unknown) => error);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    controller.abort();
+    const error = await request;
+    // A deliberate cancellation is rethrown as-is, not recorded as a failure.
+    expect(error).toBeInstanceOf(DOMException);
+    expect((error as DOMException).name).toBe("AbortError");
+  });
+
+  it("keeps the no-default-timeout contract for a caller signal without timeoutMs", async () => {
+    vi.useFakeTimers();
+    const fetchMock = hangingFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+
+    let settled = false;
+    const request = apiRequest<never>("/api/slow", { signal: controller.signal })
+      .catch(() => "settled")
+      .then((value) => {
+        settled = true;
+        return value;
+      });
+
+    // The legacy default (30s) must not fire: the caller owns cancellation.
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(settled).toBe(false);
+    controller.abort();
+    expect(await request).toBe("settled");
+  });
+
+  it("runs the semantic graph view read under the 120s projection policy", async () => {
+    vi.useFakeTimers();
+    const fetchMock = hangingFetch();
+    vi.stubGlobal("fetch", fetchMock);
+    const controller = new AbortController();
+
+    let settled = false;
+    const request = corpusBuildsApi
+      .semanticContentGraphView("b1", {}, { signal: controller.signal })
+      .catch((error: Error) => error.message)
+      .then((message) => {
+        settled = true;
+        return message;
+      });
+
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await request).toContain("timed out after 120s");
   });
 });

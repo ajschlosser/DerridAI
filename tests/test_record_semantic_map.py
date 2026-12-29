@@ -370,7 +370,7 @@ def test_a_second_reviewer_cannot_read_a_sealed_value_through_the_record_map(tmp
 def test_a_warm_semantic_map_does_not_reload_or_rebuild_until_records_change(tmp_path, monkeypatch):
     manager, repo, build_id = _manager(tmp_path)
     repo.save_records(build_id, _records())
-    manager.record_semantic_map(build_id, "r1")
+    before = manager.record_semantic_map(build_id, "r1")
 
     def forbidden(*_args, **_kwargs):
         raise AssertionError("an unchanged build must be served from the cached graph")
@@ -382,10 +382,14 @@ def test_a_warm_semantic_map_does_not_reload_or_rebuild_until_records_change(tmp
 
     monkeypatch.undo()
     rows = _records()
-    rows[1]["persons"] = ["Heidegger"]
+    rows[1]["text"] = "Zebra crossing again, with Heidegger."
     repo.save_records(build_id, rows)
     after = manager.record_semantic_map(build_id, "r1")
-    assert after["record_id"] == "r1"
+    # The edited Record's new text must be visible: a stale cached index or
+    # graph could not serve this linked preview.
+    r2_entry = next(row for row in after["linked_records"] if row["record_id"] == "r2")
+    assert r2_entry["preview"] == "Zebra crossing again, with Heidegger."
+    assert before != after
 
 
 def test_a_generation_race_surfaces_as_unavailable_never_as_missing(tmp_path, monkeypatch):
@@ -427,3 +431,164 @@ def test_an_unknown_record_is_still_a_missing_scope_not_a_race(tmp_path, monkeyp
     repo.save_records(build_id, _records())
     with pytest.raises(KeyError):
         manager.record_semantic_map(build_id, "no-such-record")
+
+
+def test_an_unknown_scope_read_does_not_strand_the_build_dirty(tmp_path, monkeypatch):
+    """A 404 for a deleted scope must not force every later read to rebuild the graph."""
+    import app.system_store as system_store_module
+
+    system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(system_store_module, "system_repository", system_repository)
+    store = system_store_module.SystemStore()
+    monkeypatch.setattr(cb, "system_store", store)
+
+    manager, repo, build_id = _manager(tmp_path)
+    repo.save_records(build_id, _records())
+    with pytest.raises(KeyError):
+        manager.record_semantic_map(build_id, "no-such-record")
+
+    # The graph rebuilt for the unknown read is complete and current; leaving
+    # the build dirty would make every later read pay another rebuild.
+    state = store.semantic_map_state(build_id)
+    assert state["dirty"] is False
+    graph_row = store.get_semantic_map_projection("graph", build_id, build_id, audience="")
+    assert graph_row is not None
+    assert int(graph_row["generation"]) == int(state["generation"])
+
+    def unexpected_rebuild(*_args, **_kwargs):
+        raise AssertionError("a later read rebuilt an already-current graph")
+
+    monkeypatch.setattr(cb, "build_semantic_content_graph", unexpected_rebuild)
+    assert manager.record_semantic_map(build_id, "r1")["record_id"] == "r1"
+
+
+def test_a_cold_record_read_loads_the_build_only_once(tmp_path, monkeypatch):
+    """The graph rebuild's Records/analysis feed the scope expansion; no second load."""
+    import app.system_store as system_store_module
+
+    system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(system_store_module, "system_repository", system_repository)
+    store = system_store_module.SystemStore()
+    monkeypatch.setattr(cb, "system_store", store)
+
+    manager, repo, build_id = _manager(tmp_path)
+    repo.save_records(build_id, _records())
+
+    loads = []
+    real_load = repo.load_records
+
+    def counting_load(target):
+        loads.append(target)
+        return real_load(target)
+
+    monkeypatch.setattr(repo, "load_records", counting_load)
+    assert manager.record_semantic_map(build_id, "r1")["record_id"] == "r1"
+    assert loads == [build_id]
+
+
+def test_a_transient_race_recovers_on_the_second_attempt(tmp_path, monkeypatch):
+    """A writer that lands once and settles must not fail the read."""
+    import app.system_store as system_store_module
+
+    system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(system_store_module, "system_repository", system_repository)
+    store = system_store_module.SystemStore()
+    monkeypatch.setattr(cb, "system_store", store)
+
+    manager, repo, build_id = _manager(tmp_path)
+    repo.save_records(build_id, _records())
+    manager.record_semantic_map(build_id, "r1")  # warm: a row exists and is clean
+
+    real_materialize = manager._materialize_semantic_projections
+    state = {"landed": False}
+
+    def settling_materialize(target, **kwargs):
+        result = real_materialize(target, **kwargs)
+        if not state["landed"]:
+            state["landed"] = True
+            # The writer lands once between materialization and validation...
+            store.mark_semantic_map_dirty(target, reason="test-transient-race")
+        return result
+
+    monkeypatch.setattr(manager, "_materialize_semantic_projections", settling_materialize)
+    store.mark_semantic_map_dirty(build_id, reason="test-start")
+    # ...and the second attempt must serve the freshly written row.
+    assert manager.record_semantic_map(build_id, "r1")["record_id"] == "r1"
+
+
+def test_a_work_read_expands_only_that_works_row(tmp_path, monkeypatch):
+    import app.system_store as system_store_module
+
+    system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(system_store_module, "system_repository", system_repository)
+    store = system_store_module.SystemStore()
+    monkeypatch.setattr(cb, "system_store", store)
+
+    manager, repo, build_id = _manager(tmp_path)
+    rows = _records()
+    for row in rows[:3]:
+        row["work"] = "Margins of Philosophy"
+    for row in rows[3:]:
+        row["work"] = "Speech and Phenomena"
+    repo.save_records(build_id, rows)
+
+    payload = manager.work_semantic_map(build_id, "Margins of Philosophy")
+    assert {source["id"] for source in payload["sources"]} == {"r1", "r2", "r3"}
+    written = store.get_semantic_map_projection(
+        "work", "Margins of Philosophy", build_id, audience=""
+    )
+    assert written is not None
+    # The row's work column carries the normalized key the sources were
+    # grouped under, not the raw request string.
+    assert written["work"] == "Margins of Philosophy"
+    # The sibling Work must not be bulk-materialized behind the requested one.
+    assert (
+        store.get_semantic_map_projection("work", "Speech and Phenomena", build_id, audience="")
+        is None
+    )
+
+    with pytest.raises(KeyError):
+        manager.work_semantic_map(build_id, "No Such Work")
+
+
+def test_a_node_read_expands_only_that_nodes_row(tmp_path, monkeypatch):
+    import app.system_store as system_store_module
+
+    system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(system_store_module, "system_repository", system_repository)
+    store = system_store_module.SystemStore()
+    monkeypatch.setattr(cb, "system_store", store)
+
+    manager, repo, build_id = _manager(tmp_path)
+    repo.save_records(build_id, _records())
+    graph = manager.semantic_content_graph(build_id)
+    presence = next(node for node in graph["nodes"] if node["label"] == "presence")
+    heidegger = next(node for node in graph["nodes"] if node["label"] == "Heidegger")
+
+    walk = manager.semantic_graph_node(build_id, presence["id"])
+    assert walk["node"]["id"] == presence["id"]
+    assert walk["total_records"] == 3
+    assert (
+        store.get_semantic_map_projection("node", presence["id"], build_id, audience="")
+        is not None
+    )
+    assert (
+        store.get_semantic_map_projection("node", heidegger["id"], build_id, audience="")
+        is None
+    )
+
+
+def test_the_rerun_endpoint_maps_projection_contention_to_unavailable(monkeypatch):
+    """The rerun ends with a graph read: contention there is retryable, not missing."""
+    from app.routers import corpus as corpus_routes
+    from fastapi import HTTPException
+
+    class ContendingBuilds:
+        def rerun_document_intelligence(self, build_id):
+            raise cb.SemanticProjectionUnavailable(build_id, "graph", build_id)
+
+    monkeypatch.setattr(corpus_routes, "pdf_corpus_builds", ContendingBuilds())
+    with pytest.raises(HTTPException) as excinfo:
+        corpus_routes.rerun_pdf_corpus_document_intelligence("b1")
+    assert excinfo.value.status_code == 503
+    assert "retry" in str(excinfo.value.detail)

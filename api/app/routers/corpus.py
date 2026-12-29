@@ -1060,6 +1060,10 @@ def rerun_pdf_corpus_document_intelligence(build_id: str) -> dict[str, Any]:
     """Refresh derived document NLP after text/topology review changes."""
     try:
         return pdf_corpus_builds.rerun_document_intelligence(build_id)
+    except SemanticProjectionUnavailable as exc:
+        # The rerun ends with a graph read; sustained write contention there is
+        # a retryable conflict, and the saved analysis stays inspectable.
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
     except ValueError as exc:
