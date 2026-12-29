@@ -1066,6 +1066,47 @@ def test_prose_research_retries_unknown_evidence_marker(monkeypatch) -> None:
     assert any("outside the current evidence packet" in warning for warning in result["warnings"])
 
 
+def test_bare_evidence_token_warns_without_regeneration(monkeypatch) -> None:
+    """A bare E-token outside marker syntax is reported, never silently passed.
+
+    Binding never sees such a token: it ships as prose with no Works Cited
+    entry and no claim binding. The run surfaces it instead - but does not
+    rewrite or regenerate it, because a bare "E7" can also be legitimate
+    prose, and discarding a properly cited answer over an ambiguity would be
+    worse than surfacing it.
+    """
+    draft = "The trace is not a presence [[E0]], and the designation E7 follows."
+    monkeypatch.setattr("app.rag.chat_complete", lambda **_kwargs: draft)
+    request = RAGRunRequest(
+        prompt="What is the trace?",
+        model="test-model",
+        pipeline_id="research.current",
+        pipeline_version=1,
+        source_collection="corpus",
+        locales=["en"],
+        search_types=["lexical"],
+        k=1,
+        fetch_k=1,
+        reranker="none",
+        query_decomposition=False,
+        use_prior_response_memory=False,
+        use_prior_claim_memory=False,
+    )
+    result = run_rag_pipeline(request, _LexicalOnlyStore())
+
+    named = [w for w in result["warnings"] if "outside citation markers" in w]
+    assert len(named) == 1
+    assert "E7" in named[0]
+    assert "E7" in result["answer"]  # the prose is preserved, not rewritten
+    # A clean answer with no bare tokens stays silent.
+    monkeypatch.setattr(
+        "app.rag.chat_complete",
+        lambda **_kwargs: "The trace is not a presence [[E0]].",
+    )
+    clean = run_rag_pipeline(request, _LexicalOnlyStore())
+    assert not any("outside citation markers" in w for w in clean["warnings"])
+
+
 def test_insufficiency_statement_still_requires_run_local_evidence_binding(monkeypatch) -> None:
     drafts = [
         "The supplied evidence is insufficient to answer the question.",
