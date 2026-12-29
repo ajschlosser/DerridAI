@@ -873,16 +873,48 @@ def _skip_alternative_characters(text: str, budget: int) -> tuple[str, int]:
     return text[budget:], 0
 
 
-# One RTF text-stream token: the \ucN skip count, the \uNNNN escape, the \'hh
-# ANSI byte escape, any other control word (passed through untouched so the
-# caller's stripper still sees it), or a stray backslash (passed through too).
+# One RTF text-stream token: the \ucN skip count, the \uNNNN escape with its
+# optional keyword-terminating space, the \'hh ANSI byte escape, any other
+# control word (passed through untouched so the caller's stripper still sees
+# it), an escaped brace (literal text, never a group delimiter), a stray
+# backslash, or a bare group delimiter (which drives \ucN scoping and ends an
+# open fallback run).
 _RTF_TEXT_ESCAPE = re.compile(
     r"\\uc(-?\d+) ?"
-    r"|\\u(-?[0-9a-fA-F]+)"
+    r"|\\u(-?[0-9a-fA-F]+)( ?)"
     r"|\\'([0-9a-fA-F]{2})"
     r"|\\[a-zA-Z]+-?\d* ?"
+    r"|\\[{}]"
     r"|\\'?"
+    r"|([{}])"
 )
+
+
+def _rtf_unicode_argument(argument: str, delimiter: str) -> tuple[int, str, bool]:
+    """Interpret one ``\\u`` argument and its terminating space.
+
+    Returns ``(code point, text returned to the stream, hex-variant flag)``.
+
+    The spec makes ``\\u`` arguments decimal; a negative value is a signed
+    UTF-16 code unit. An argument containing hex letters is not decimal and
+    reads as the tolerated non-standard hex variant. The keyword-terminating
+    space belongs to the decimal convention, which a hex-variant producer
+    has left: the space the regex consumed returns to the stream as real
+    text, exactly as before the escape was tokenized.
+
+    A hex argument denotes at most one UTF-16 code unit, so at most four hex
+    digits belong to the escape; a longer run returns to the stream instead
+    of being swallowed. ``\\u00e8crire`` is hex 0xE8 followed by "crire",
+    not one long hex number whose leading digits steal the "c".
+    """
+    try:
+        return int(argument), "", False
+    except ValueError:
+        negative = argument.startswith("-")
+        body = argument[1:] if negative else argument
+        head, tail = body[:4], body[4:]
+        code = int(head, 16)
+        return (-code if negative else code), tail + delimiter, True
 
 
 def _rtf_ansi_byte(code: int) -> str:
@@ -904,51 +936,73 @@ def _rtf_decode_text_escapes(raw: str) -> str:
     a signed UTF-16 code unit (how Word writes surrogate halves). Each decimal
     escape is followed by ``\\ucN`` alternative characters (default 1) that
     carry no meaning: they are skipped, counting literal characters and
-    ``\\'hh`` escapes only. Other control words pass through untouched (the
+    ``\\'hh`` escapes only. A high surrogate arms the skip budget for its own
+    fallback and the completing low surrogate arms it again, so a fallback
+    written after each half of a pair is dropped and the text after the pair
+    is kept. ``\\ucN`` is scoped like a character property: the value in force
+    at a group open is saved and restored when the group closes. A scope
+    delimiter ends an open fallback run - the remaining budget is void and the
+    delimiter is kept. Other control words pass through untouched (the
     caller's stripper removes them) and never consume the skip budget, so
     ``\\u233\\tab?`` keeps ``\\tab`` and drops the ``?``. Unpaired surrogates
     become U+FFFD.
 
-    An argument containing hex letters is read as hexadecimal, the tolerated
-    non-standard variant; such an escape consumes no fallback character,
-    because a producer leaving the spec cannot be assumed to follow the
-    fallback convention. The inherent ambiguity: a decimal escape whose
-    alternative character happens to be a hex letter (``\\u233a``) is read as
-    the hex value instead. Word-family fallbacks are ``?`` or ``\\'hh``, never
-    bare hex letters, so spec-conformant documents decode exactly.
+    The keyword-terminating space after a decimal ``\\u`` escape is consumed
+    with the control word and never counts as a fallback character. An
+    argument containing hex letters is the tolerated non-standard hex
+    variant: it consumes no fallback characters, and its terminating space
+    returns to the stream as real text because a producer that left the spec
+    cannot be assumed to follow the delimiter convention either.
     """
     out: list[str] = []
     skip = 0  # alternative characters still to discard after a \u escape
     next_skip = 1  # \ucN default per the RTF specification
     pending_high = 0  # high surrogate awaiting its low half
+    pending_text = ""  # argument remainder the previous escape returned to the stream
+    uc_stack: list[int] = []  # \ucN values saved at group opens, restored at closes
     pos = 0
     for match in _RTF_TEXT_ESCAPE.finditer(raw):
         is_hex_variant = False
+        returned = ""  # argument remainder this escape returns to the stream
         if match.group(1) is not None:  # \ucN
             kind, code = "uc", int(match.group(1))
         elif match.group(2) is not None:  # \uNNNN
             kind = "u"
-            argument = match.group(2)
-            try:
-                code = int(argument)  # spec decimal; negative = signed UTF-16 unit
-            except ValueError:
-                code = int(argument, 16)  # hex-letter variant
-                is_hex_variant = True
+            code, returned, is_hex_variant = _rtf_unicode_argument(
+                match.group(2), match.group(3) or ""
+            )
             if code < 0:
                 code += 0x10000
-        elif match.group(3) is not None:  # \'hh
-            kind, code = "byte", int(match.group(3), 16)
-        else:  # any other control word, or a stray backslash
+        elif match.group(4) is not None:  # \'hh
+            kind, code = "byte", int(match.group(4), 16)
+        elif match.group(5) is not None:  # group delimiter
+            kind, code = "brace", 0
+        else:  # any other control word, an escaped brace, or a stray backslash
             kind, code = "passthrough", 0
         is_low = kind == "u" and 0xDC00 <= code <= 0xDFFF
-        if pending_high and not is_low:
+        # A byte escape consumed as the high half's alternative character is
+        # part of its escape sequence, not proof that the pair is dangling.
+        if pending_high and not is_low and not (kind == "byte" and skip):
             out.append("\ufffd")  # the dangling high surrogate ends here
             pending_high = 0
-        segment = raw[pos:match.start()]
+        # The previous escape's returned text precedes this match's segment
+        # and is consumed by any fallback budget it opened.
+        segment = pending_text + raw[pos:match.start()]
+        pending_text = returned
         if skip:
             segment, skip = _skip_alternative_characters(segment, skip)
         out.append(segment)
         pos = match.end()
+        if kind == "brace":
+            # A delimiter ends any open fallback run; the spec drops the
+            # remaining budget rather than letting it eat past the brace.
+            skip = 0
+            if match.group(5) == "{":
+                uc_stack.append(next_skip)
+            elif uc_stack:
+                next_skip = uc_stack.pop()
+            out.append(match.group())
+            continue
         if kind == "passthrough":
             out.append(match.group())
             continue
@@ -964,6 +1018,8 @@ def _rtf_decode_text_escapes(raw: str) -> str:
         # kind == "u"
         if 0xD800 <= code <= 0xDBFF:
             pending_high = code
+            if not is_hex_variant:
+                skip = next_skip  # the pair's fallback run starts after the high half
             continue
         if is_low:
             if pending_high:
@@ -984,7 +1040,7 @@ def _rtf_decode_text_escapes(raw: str) -> str:
             skip = next_skip
     if pending_high:
         out.append("\ufffd")
-    tail = raw[pos:]
+    tail = pending_text + raw[pos:]
     if skip:
         tail, _ = _skip_alternative_characters(tail, skip)
     out.append(tail)
