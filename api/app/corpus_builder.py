@@ -930,6 +930,7 @@ class PdfCorpusRepository:
         from .source_media import (
             clamp_illegibility,
             content_suffix_for,
+            declared_text_charset,
             detect_media_kind,
             infer_initial_metadata,
             media_type_for,
@@ -940,6 +941,7 @@ class PdfCorpusRepository:
         check_size(data, settings.pdf_max_upload_mb * 1024 * 1024)
         illegibility = clamp_illegibility(source_illegibility)
         kind = detect_media_kind(filename, data, content_type)
+        declared_charset = declared_text_charset(content_type)
         # OCR is an image-region operation. Keep legacy request fields accepted for
         # compatibility, but never let them affect text, audio, URL, or Gutenberg
         # extraction identities or behavior.
@@ -958,6 +960,12 @@ class PdfCorpusRepository:
             identity = hashlib.sha256(
                 f"{digest}|{kind}|{extraction_contract}|{ocr_mode}|{illegibility:.2f}".encode()
             ).hexdigest()
+        if declared_charset and kind in {"html", "text", "gutenberg", "url"}:
+            # A usable declared charset changes the decoded text, so it changes
+            # the asset: separate it from the legacy forced decode and from
+            # other declarations. Undeclared and utf-8-family imports keep
+            # their historical identities (see declared_text_charset).
+            identity = hashlib.sha256(f"{identity}|charset-{declared_charset}".encode()).hexdigest()
         if catalog_metadata and catalog_metadata.get("gutenberg_id"):
             identity = hashlib.sha256(f"{identity}|gutenberg|{catalog_metadata['gutenberg_id']}".encode()).hexdigest()
         if kind == "audio" and not audio_diarization:
@@ -986,7 +994,7 @@ class PdfCorpusRepository:
                 data, filename=filename, kind=kind, ocr_mode=ocr_mode, ocr_languages=ocr_languages,
                 source_illegibility=illegibility, catalog_metadata=catalog_metadata,
                 detect_page_numbers=detect_page_numbers, page_llm=page_llm,
-                audio_diarization=audio_diarization,
+                audio_diarization=audio_diarization, charset=declared_charset,
             )
             if catalog_metadata and catalog_metadata.get("gutenberg_id"):
                 extracted["media_kind"] = "gutenberg"
@@ -1164,6 +1172,7 @@ class PdfCorpusRepository:
         detect_page_numbers: bool = True,
         page_llm: Any = None,
         audio_diarization: bool = True,
+        charset: str = "",
     ) -> dict[str, Any]:
         from .source_media import (
             extract_non_pdf,
@@ -1202,7 +1211,7 @@ class PdfCorpusRepository:
         return extract_non_pdf(
             data, filename=filename, kind=kind, catalog=catalog_metadata,
             detect_page_numbers=detect_page_numbers, page_llm=page_llm,
-            audio_diarization=audio_diarization,
+            audio_diarization=audio_diarization, charset=charset,
         )
 
     def get_asset(self, asset_id: str) -> dict[str, Any]:

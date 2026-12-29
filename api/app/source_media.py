@@ -21,6 +21,7 @@ This module keeps the names callers already import.
 """
 from __future__ import annotations
 
+import codecs
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from .source_gutenberg import (
     search_wikisource,
 )
 from .source_kinds import AUDIO_SUFFIXES, IMAGE_SUFFIXES, TEXT_SUFFIXES
+from .source_provider import charset_of
 from .source_text import (
     _looks_like_text,
     apply_deterministic_ingest_metadata,
@@ -55,6 +57,7 @@ __all__ = [
     "clamp_illegibility",
     "content_suffix_for",
     "decode_plain_text",
+    "declared_text_charset",
     "detect_media_kind",
     "document_from_text",
     "extract_non_pdf",
@@ -94,6 +97,41 @@ def native_text_ocr_threshold(source_illegibility: Any) -> int:
     if level >= 0.999:
         return 10**9
     return int(round(24 + level * 5000))
+
+
+# The legacy decode paths already target utf-8 optimally (utf-8-sig, then
+# utf-8, then a conservative chain), so utf-8-family declarations route
+# through them: that preserves historical asset identities (Wikisource
+# captures declare charset=utf-8) and today's best-effort decoding for
+# bytes that fail utf-8.
+_UTF8_FAMILY = {"utf-8", "utf-8-sig"}
+
+
+def _usable_declared_charset(charset: str) -> str:
+    """Canonical name of a declared charset that should drive text decoding, else "".
+
+    An empty result means "no usable declaration": an unknown codec, or a
+    utf-8-family name the legacy paths already handle optimally. Canonicalizing
+    through ``codecs.lookup`` keeps two spellings of one codec from splitting
+    an asset's identity.
+    """
+    if not charset:
+        return ""
+    try:
+        canonical = codecs.lookup(charset).name
+    except LookupError:
+        return ""
+    return "" if canonical in _UTF8_FAMILY else canonical
+
+
+def declared_text_charset(content_type: str) -> str:
+    """The charset a declared content type should honor for text decoding, else "".
+
+    Used both to choose the decode and - when non-empty - to version the asset
+    identity: a usable declared charset changes the decoded text, so the asset
+    must differ from the legacy forced decode and from other declarations.
+    """
+    return _usable_declared_charset(charset_of(content_type, default=""))
 
 
 def detect_media_kind(filename: str, data: bytes, content_type: str = "") -> str:
@@ -167,12 +205,17 @@ def extract_non_pdf(
     detect_page_numbers: bool = True,
     page_llm: Any = None,
     audio_diarization: bool = True,
+    charset: str = "",
 ) -> dict[str, Any]:
     from .source_safety import check_size
 
     check_size(data)
     if kind not in {"audio", "docx", "doc", "rtf", "html", "image", "text", "gutenberg", "url"}:
         raise ValueError("Unsupported source format.")
+    # A declared charset drives the html and plain-text decodes below; an
+    # unusable declaration (unknown codec, utf-8 family) is indistinguishable
+    # from none, and the legacy paths stay in charge.
+    charset = _usable_declared_charset(charset)
     if kind == "audio":
         return extract_audio(
             data,
@@ -190,12 +233,18 @@ def extract_non_pdf(
         text, embedded = rtf_to_text(data)
         method = "rtf"
     elif kind == "html":
-        text, embedded = html_to_text(data.decode("utf-8", errors="replace"))
+        decoded = (
+            data.decode(charset, errors="replace")
+            if charset
+            else data.decode("utf-8", errors="replace")
+        )
+        text, embedded = html_to_text(decoded)
         method = "html"
     elif kind == "image":
         raise ValueError("Images are extracted through the PDF OCR path.")
     else:
-        text, embedded = decode_plain_text(data), {}
+        text = data.decode(charset, errors="replace") if charset else decode_plain_text(data)
+        embedded = {}
         method = "text"
         kind = "text" if kind not in {"gutenberg", "url"} else kind
     indexable, metadata_text = prepare_text(text)
