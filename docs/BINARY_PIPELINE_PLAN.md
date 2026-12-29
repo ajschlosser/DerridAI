@@ -482,14 +482,14 @@ Every compiled artifact has a manifest containing at least:
 ```json
 {
   "schema_version": 1,
-  "app_version": "0.82.0",
+  "app_version": "0.83.0",
   "git_commit": "...",
   "target": "linux-x86_64",
   "packaging": "nuitka-standalone",
   "python": "3.12.x",
   "nuitka": "...",
   "created_at": "...",
-  "artifact": "derridai-0.82.0-linux-x86_64",
+  "artifact": "derridai-0.83.0-linux-x86_64",
   "sha256": "...",
   "size_bytes": 12345678
 }
