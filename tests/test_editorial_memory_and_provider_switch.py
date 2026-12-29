@@ -198,6 +198,76 @@ def test_editorial_memory_reuses_fingerprints_across_tasks(tmp_path:Path,monkeyp
     assert computed==['r3']
 
 
+def test_editorial_memory_recomputes_when_a_write_lands_between_token_snapshots(tmp_path:Path,monkeypatch):
+    """A committed write during the Rows load voids that Record's memo reuse.
+
+    The caller brackets the load with two snapshots of the write counters. A
+    Record whose counter moved inside the window has ambiguous content, so its
+    fingerprint is recomputed from the loaded row and nothing new is stored:
+    the pre-write memo entry survives untouched and is never served for newer
+    content. A single pre-load snapshot could not tell the difference — the
+    stale entry would validate against the freshly loaded row.
+    """
+    from app import enrichment_cycles as ec
+
+    rows=[
+        {
+            'record_id':f'r{i}',
+            'text':f'Passage {i} about presence.',
+            'discourse_role':'analysis',
+            'metadata_field_status':{
+                'discourse_role':{'status':'model_inferred','method':'llm','confidence':0.8},
+            },
+        }
+        for i in range(1,4)
+    ]
+    repo,build=make_build(tmp_path,rows)
+    build_id=build['build_id']
+    manager=cb.PdfCorpusBuildManager(repo,max_workers=1)
+
+    computed:list[str]=[]
+    original=ec.pass_learning_record_fingerprint
+
+    def counting(record):
+        computed.append(str(record.get('record_id')))
+        return original(record)
+
+    monkeypatch.setattr(ec,'pass_learning_record_fingerprint',counting)
+
+    # Task 1 excludes r1: it memoizes r2 and r3 at their first-write tokens.
+    manager._editorial_memory(build_id,rows[0],exclude_record_id='r1')
+    assert computed==['r2','r3']
+    computed.clear()
+
+    # Task 2's load is interrupted by a committed write to r3: the first
+    # snapshot saw r3 at token 1, the second sees token 2.
+    real_load=repo.load_records
+    raced={'done':False}
+
+    def load_with_race(build):
+        if not raced['done']:
+            raced['done']=True
+            current=real_load(build)
+            revised=[dict(row) for row in current if row.get('record_id')=='r3']
+            revised[0]['discourse_role']='critical'
+            repo.save_records(build_id,revised)
+        return real_load(build)
+
+    monkeypatch.setattr(repo,'load_records',load_with_race)
+    manager._editorial_memory(build_id,rows[1],exclude_record_id='r2')
+    # r1 is memo-hit; r3 moved inside the window, so it recomputes from the
+    # loaded (revised) row instead of reusing the pre-write fingerprint.
+    assert computed==['r3']
+    computed.clear()
+
+    # The stale pre-write entry was not overwritten and is not served again:
+    # a stable follow-up task sees r3 at token 2 on both snapshots, misses
+    # the token-1 entry, recomputes once, and stores the new fingerprint.
+    monkeypatch.setattr(repo,'load_records',real_load)
+    manager._editorial_memory(build_id,rows[0],exclude_record_id='r1')
+    assert computed==['r3']
+
+
 def test_editorial_memory_field_filter_limits_precedents_to_scheduled_fields(tmp_path:Path):
     rows=[
         {

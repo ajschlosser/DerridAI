@@ -509,7 +509,8 @@ def test_fingerprint_memo_reuses_unchanged_records_and_recomputes_written_ones(m
 
     first = ec.cached_pass_learning(
         [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
-        context_key="memo", fingerprint_memo=memo, write_tokens=tokens,
+        context_key="memo", fingerprint_memo=memo,
+        write_tokens=tokens, write_tokens_after=tokens,
     )
     assert computed == ["r1", "r2", "r3", "r4"]
     assert len(memo) == 4
@@ -517,7 +518,8 @@ def test_fingerprint_memo_reuses_unchanged_records_and_recomputes_written_ones(m
     computed.clear()
     second = ec.cached_pass_learning(
         [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
-        context_key="memo", fingerprint_memo=memo, write_tokens=tokens,
+        context_key="memo", fingerprint_memo=memo,
+        write_tokens=tokens, write_tokens_after=tokens,
     )
     assert computed == []  # unchanged Records: no fingerprint work at all
     assert second == first
@@ -526,10 +528,80 @@ def test_fingerprint_memo_reuses_unchanged_records_and_recomputes_written_ones(m
     computed.clear()
     third = ec.cached_pass_learning(
         [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
-        context_key="memo", fingerprint_memo=memo, write_tokens=tokens,
+        context_key="memo", fingerprint_memo=memo,
+        write_tokens=tokens, write_tokens_after=tokens,
     )
     assert computed == ["r2"]
     assert third == first  # same content: the same aggregate
+
+
+def test_fingerprint_memo_never_hits_or_stores_across_an_unstable_window(monkeypatch):
+    """A write landing between the two token snapshots voids the whole window.
+
+    The loaded row's true counter is ambiguous between the snapshots, so the
+    task recomputes and stores nothing: an entry whose token still matches
+    the stale pre-write snapshot is not reused for post-write content, and a
+    fingerprint computed from ambiguous content can never enter the memo.
+    """
+    rows = _pass_learning_rows()
+    computed: list[str] = []
+    original = ec.pass_learning_record_fingerprint
+
+    def counting(record):
+        computed.append(str(record.get("record_id")))
+        return original(record)
+
+    monkeypatch.setattr(ec, "pass_learning_record_fingerprint", counting)
+    memo = ec.RecordFingerprintMemo()
+    stable = {row["record_id"]: 3 for row in rows}
+    ec.cached_pass_learning(
+        [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
+        context_key="unstable", fingerprint_memo=memo,
+        write_tokens=stable, write_tokens_after=stable,
+    )
+    assert len(memo) == 4
+    computed.clear()
+
+    # r2 was written between the snapshots: token 3 before, 4 after.
+    after = dict(stable)
+    after["r2"] = 4
+    ec.cached_pass_learning(
+        [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
+        context_key="unstable", fingerprint_memo=memo,
+        write_tokens=stable, write_tokens_after=after,
+    )
+    # r2 recomputes even though its memo entry still matches the pre-write
+    # snapshot, and nothing new is stored for it.
+    assert computed == ["r2"]
+    assert memo.get("r2", 4) is None
+    assert memo.get("r2", 3) is not None  # the stable entry survives intact
+    assert len(memo) == 4
+
+
+def test_fingerprint_memo_requires_both_token_snapshots(monkeypatch):
+    """A caller passing only one snapshot gets no memo behavior at all.
+
+    The two-snapshot window is the safety condition; a single snapshot
+    cannot prove the loaded row matches its token, so the memo stays out of
+    the way entirely instead of half-guarding.
+    """
+    rows = _pass_learning_rows()
+    computed: list[str] = []
+    original = ec.pass_learning_record_fingerprint
+
+    def counting(record):
+        computed.append(str(record.get("record_id")))
+        return original(record)
+
+    monkeypatch.setattr(ec, "pass_learning_record_fingerprint", counting)
+    memo = ec.RecordFingerprintMemo()
+    tokens = {row["record_id"]: 3 for row in rows}
+    ec.cached_pass_learning(
+        [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
+        context_key="single", fingerprint_memo=memo, write_tokens=tokens,
+    )
+    assert computed == ["r1", "r2", "r3", "r4"]
+    assert len(memo) == 0
 
 
 def test_cached_pass_learning_with_memo_matches_direct_for_every_exclusion():

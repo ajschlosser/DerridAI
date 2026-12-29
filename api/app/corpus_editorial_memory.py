@@ -119,18 +119,20 @@ class EditorialMemoryMixin:
         are actually scheduled for this Record.
         """
         try:
-            # Snapshot the per-Record write counters BEFORE loading rows: a
-            # write landing between snapshot and load necessarily changes the
-            # counter, so any pass-learning entry validated against this
-            # snapshot is recomputed rather than wrongly reused. Bare harness
-            # repos without counters simply skip fingerprint reuse.
+            # Snapshot the per-Record write counters BEFORE loading rows and
+            # again after: the counters only move forward, so a Record equal in
+            # both snapshots was not written during the load and its cached
+            # fingerprint may be reused; a Record that moved is recomputed.
+            # Bare harness repos without counters simply skip fingerprint reuse.
             token_source = getattr(self.repo, "record_write_tokens", None)
-            write_tokens = token_source(build_id) if callable(token_source) else None
+            has_token_source = callable(token_source)
+            write_tokens = token_source(build_id) if has_token_source else None
             rows = (
                 self.repo.load_records(build_id) if record_ids is None
                 else [row for row in self.repo.get_records(build_id, record_ids) if row is not None]
             )
             build = self.repo.get_build(build_id)
+            write_tokens_after = token_source(build_id) if has_token_source else None
         except Exception as exc:
             # Editorial memory only supplies advisory few-shot context; records
             # are never altered by it. Proceed without it but say so on the build.
@@ -652,6 +654,7 @@ class EditorialMemoryMixin:
                 [row for row in rows if str(row.get("record_id") or "") != exclude_record_id],
                 metadata_schema, registry_for, alias_rows,
                 build_id=build_id, write_tokens=write_tokens,
+                write_tokens_after=write_tokens_after,
             ),
         }
         if include_canonical:
@@ -664,6 +667,7 @@ class EditorialMemoryMixin:
         self, records: list[dict[str, Any]], schema: Any, registry_for: Any,
         alias_sets: list[dict[str, Any]], *,
         build_id: str = "", write_tokens: dict[str, int] | None = None,
+        write_tokens_after: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         """pass_learning for one enrichment task, reusing unchanged Records' contributions.
 
@@ -673,10 +677,11 @@ class EditorialMemoryMixin:
         content fingerprint, so a Record written since the previous task can never be
         served a stale contribution.
 
-        ``build_id`` with ``write_tokens`` (the caller's snapshot taken before the
-        Rows were loaded) additionally reuses each unchanged Record's fingerprint
-        instead of re-serializing it per task; without them the summary behaves
-        exactly as before.
+        ``build_id`` with both token snapshots (taken before and after the Rows
+        were loaded) additionally reuses each untouched Record's fingerprint
+        instead of re-serializing it per task; a Record whose counter moved
+        between the snapshots is recomputed from the loaded row. Without them
+        the summary behaves exactly as before.
 
         ``alias_sets`` are the exact rows ``registry_for`` was built from: the
         context key must describe the comparison inputs this call actually used, so
@@ -709,6 +714,7 @@ class EditorialMemoryMixin:
         return cached_pass_learning(
             records, schema=schema, registry_for=registry_for, cache=cache, context_key=context_key,
             fingerprint_memo=memo, write_tokens=write_tokens,
+            write_tokens_after=write_tokens_after,
         )
 
     def _pass_learning_fingerprint_memo(self, build_id: str) -> RecordFingerprintMemo:

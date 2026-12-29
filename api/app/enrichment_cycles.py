@@ -450,11 +450,15 @@ class RecordFingerprintMemo:
     Fingerprinting a Record serializes everything pass learning consumes. An
     enrichment pass asks for it once per Record per task, which is quadratic
     across a book-length build even when every contribution is cached. The
-    caller supplies a per-Record write counter (the repository's): an entry
-    whose counter still matches proves the Record saw no committed write since
-    the entry was made, so its fingerprint is reused. Any mismatch, unknown
-    Record, or missing counter falls back to computing, so the memo can only
-    ever skip work, never decide it.
+    caller brackets its Rows load with two snapshots of the repository's
+    per-Record write counter: a Record whose counter is equal in both was not
+    written during the load, so a memo entry validated against that counter
+    proves the loaded row is the content the entry was made from, and its
+    fingerprint is reused. A Record whose counter moved inside the window has
+    ambiguous content and is recomputed without storing, so an entry validated
+    against the old token can never validate newer content. Any mismatch,
+    unknown Record, or missing counter falls back to computing, so the memo
+    can only ever skip work, never decide it.
 
     Entries are small — a counter and a digest — and bounded like the
     contribution cache; eviction degrades toward recomputation, never toward
@@ -496,6 +500,7 @@ def cached_pass_learning(
     context_key: str = "",
     fingerprint_memo: RecordFingerprintMemo | None = None,
     write_tokens: dict[str, int] | None = None,
+    write_tokens_after: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """``learn_from_pass`` that reuses per-Record contributions across calls.
 
@@ -505,13 +510,19 @@ def cached_pass_learning(
     turns a full rescan of every Record per enrichment task into per-task
     fingerprinting plus a cheap fold.
 
-    ``fingerprint_memo`` with ``write_tokens`` removes the remaining per-task
-    fingerprint work: a Record whose write counter still matches its memoized
-    entry was not written since that entry, so its fingerprint is reused without
-    re-serializing the Record. The snapshot must be taken before the Rows are
-    loaded — a write between snapshot and load necessarily changes the counter,
-    so the memo entry is missed and recomputed, never wrongly reused. Records
-    without an id, and snapshots without their entry, fall back to computing.
+    ``fingerprint_memo`` with both token snapshots removes the remaining
+    per-task fingerprint work: a Record whose write counter was equal in both
+    snapshots was not written during the load, so its memoized fingerprint is
+    reused without re-serializing the Record. Two snapshots bracket the load:
+    the counter can only move forward, so equal-before-and-after proves no
+    committed write touched the Record between them and the loaded row is
+    consistent with the token the memo entry was validated against. A Record
+    whose counter moved inside the window has ambiguous content and is
+    recomputed without storing, so an entry validated against the old token is
+    never reused for newer content. A single snapshot cannot establish any of
+    this, so passing only ``write_tokens`` disables memo reuse entirely.
+    Records without an id, and snapshots without their entry, fall back to
+    computing.
 
     The fold copies rejected examples, but aggregated bucket ``value`` entries
     still alias the contributing candidate's value; the production consumer
@@ -527,16 +538,30 @@ def cached_pass_learning(
     unobservable.
     """
     contributions: list[dict[str, Any]] = []
+    memo_active = (
+        fingerprint_memo is not None
+        and write_tokens is not None
+        and write_tokens_after is not None
+    )
     for record in records:
         fingerprint: str | None = None
         token: int | None = None
+        stable = False
         record_id = str(record.get("record_id") or "")
-        if fingerprint_memo is not None and write_tokens is not None and record_id:
-            token = int(write_tokens.get(record_id) or 0)
-            fingerprint = fingerprint_memo.get(record_id, token)
+        if memo_active and record_id:
+            before = int(write_tokens.get(record_id) or 0)
+            after = int(write_tokens_after.get(record_id) or 0)
+            if before == after:
+                # Counter unmoved across the load: the loaded row matches the
+                # token the memo entry (if any) was validated against.
+                stable = True
+                token = after
+                fingerprint = fingerprint_memo.get(record_id, token)
         if fingerprint is None:
             fingerprint = pass_learning_record_fingerprint(record)
-            if token is not None:
+            if stable and token is not None:
+                # Only stable windows may enter the memo: an entry whose token
+                # moved during the load would validate against ambiguous content.
                 fingerprint_memo.put(record_id, token, fingerprint)
         contribution = cache.get(context_key, fingerprint) if cache is not None else None
         if contribution is None or contribution.get("version") != PASS_LEARNING_CONTRIBUTION_VERSION:
