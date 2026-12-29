@@ -57,6 +57,7 @@ from . import (
 from .autonomous import Policy as AutonomousPolicy
 from .celf_conformance import evaluate_celf_conformance
 from .concurrency import (
+    PROVIDER_CONCURRENCY_CEILING,
     bounded_as_completed,
     capacity_coordinator,
     provider_capacity_key,
@@ -5307,7 +5308,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                     1 for row in rows if row.get("metadata_enrichment_state") == "complete"
                 ),
                 "metadata_enrichment_total": len(rows),
-                "metadata_concurrency": max(1, min(64, int(request.get("max_concurrent_requests") or 1))),
+                "metadata_concurrency": self._effective_metadata_concurrency(build_id, request),
                 "metadata_tasks_total": len(rows) * 3,
                 "metadata_tasks_completed": sum(1 for value in states if value == "complete"),
                 "metadata_tasks_failed": sum(1 for value in states if value in {"failed", "needs_review"}),
@@ -5398,7 +5399,6 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         priority_ids = {str(value) for value in request.get("_priority_record_ids", [])}
         pending.sort(key=lambda index: (0 if str(records[index].get("record_id") or "") in priority_ids else 1, index))
         already_complete = len(records) - len(pending)
-        max_workers = max(1, min(64, int(request.get("max_concurrent_requests") or 1)))
         metadata_task_total = len(records) * 3
 
         def persist_metadata_stage(snapshot: dict[str, Any], task_name: str, state: str, error_text: str | None) -> None:
@@ -5408,13 +5408,25 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             # Records share the bounded family pool. Family checkpoints and
             # completed results persist through targeted canonical-store writes; JSONL
             # remains a dirty-tracked projection until explicit refresh/export.
+            #
+            # Both ceilings are the hard concurrency cap (the same bound the
+            # per-call provider gate enforces), not the pass-start limit: a
+            # mid-pass provider switch must be able to raise live concurrency
+            # without rebuilding the executors. Threads spawn lazily per submit,
+            # so the live thread count tracks the live window; the pending
+            # window below — re-read from the runtime request on every refill —
+            # is the admission control, and the shared capacity coordinator
+            # remains authoritative per provider key.
+            def live_metadata_concurrency() -> int:
+                return self._effective_metadata_concurrency(build_id, request)
+
             with (
                 ThreadPoolExecutor(
-                    max_workers=max_workers,
+                    max_workers=PROVIDER_CONCURRENCY_CEILING,
                     thread_name_prefix="pdf-corpus-meta",
                 ) as pool,
                 ThreadPoolExecutor(
-                    max_workers=max_workers,
+                    max_workers=PROVIDER_CONCURRENCY_CEILING,
                     thread_name_prefix="pdf-corpus-family",
                 ) as family_pool,
             ):
@@ -5435,7 +5447,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                     )
                 completed = already_complete
                 for index, future in bounded_as_completed(
-                    pending, submit_record, max_pending=max_workers,
+                    pending, submit_record, max_pending=live_metadata_concurrency,
                     cancelled=lambda: self._cancelled(build_id),
                 ):
                     if self._cancelled(build_id):
@@ -5531,7 +5543,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                         metadata_enriched_count=completed,
                         metadata_enrichment_total=len(records),
                         metadata_total=len(records),
-                        metadata_concurrency=max_workers,
+                        metadata_concurrency=live_metadata_concurrency(),
                     )
                 if self._cancelled(build_id):
                     raise InterruptedError("Corpus build cancelled")

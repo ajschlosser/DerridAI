@@ -47,16 +47,27 @@ def bounded_as_completed[WorkItem, WorkResult](
     items: Iterable[WorkItem],
     submit: Callable[[WorkItem], Future[WorkResult]],
     *,
-    max_pending: int,
+    max_pending: int | Callable[[], int],
     cancelled: Callable[[], bool] | None = None,
 ) -> Iterator[tuple[WorkItem, Future[WorkResult]]]:
     """Admit a bounded window, refilling only after the consumer handles results.
 
+    ``max_pending`` may be a callable. It is re-read on every refill, so a
+    caller can follow a limit that changes while the window runs (a provider
+    concurrency switch, for example) without rebuilding the executor or
+    interrupting work already admitted. Callable limits are clamped to at
+    least one pending task; a static limit below one is an error.
+
     Cancellation stops admission and attempts to cancel submitted work. Running
     tasks retain their owning executor's normal cancellation/shutdown behavior.
     """
-    if max_pending < 1:
+    if not callable(max_pending) and max_pending < 1:
         raise ValueError("The pending task window must be positive.")
+
+    def current_limit() -> int:
+        limit = max_pending() if callable(max_pending) else max_pending
+        return max(1, int(limit))
+
     source = iter(items)
     pending: dict[Future[WorkResult], tuple[int, WorkItem]] = {}
     sequence = 0
@@ -66,7 +77,7 @@ def bounded_as_completed[WorkItem, WorkResult](
 
     def fill() -> None:
         nonlocal sequence
-        while len(pending) < max_pending and not stopped():
+        while len(pending) < current_limit() and not stopped():
             try:
                 item = next(source)
             except StopIteration:
@@ -371,7 +382,15 @@ def provider_capacity_key(
     return f"direct:{normalized_provider}|{normalized_url}|{normalized_model}"
 
 
-def provider_limit(value: object, *, default: int = 1, maximum: int = 64) -> int:
+# The largest provider concurrency a request may ask for. Request models clamp
+# with ``le=64`` and ``provider_limit`` enforces the same bound; executor pools
+# use it as their lazy-spawn ceiling so the pool is never the binding constraint
+# below the largest allowed request — the live admission window and the shared
+# capacity coordinator decide how many calls actually overlap.
+PROVIDER_CONCURRENCY_CEILING = 64
+
+
+def provider_limit(value: object, *, default: int = 1, maximum: int = PROVIDER_CONCURRENCY_CEILING) -> int:
     try:
         selected = value if value not in (None, "") else default
         parsed = (
