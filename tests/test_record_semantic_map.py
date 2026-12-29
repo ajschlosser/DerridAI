@@ -299,24 +299,16 @@ def test_graph_overview_defers_record_node_and_work_projection_indexing(
     manager, repo, build_id = _manager(tmp_path)
     repo.save_records(build_id, _records())
 
-    original_projection_builder = cb.build_semantic_map_projections
-
-    def unexpected_secondary_projection(*_args, **_kwargs):
-        raise AssertionError("graph overview built every Record/node/Work projection")
-
-    monkeypatch.setattr(
-        cb,
-        "build_semantic_map_projections",
-        unexpected_secondary_projection,
-    )
     view = manager.semantic_content_graph_view(build_id)
     assert view["kind"] == "semantic_content_graph_view"
-    assert store.get_semantic_map_projection(
+    graph_row = store.get_semantic_map_projection(
         "graph",
         build_id,
         build_id,
         audience="",
-    ) is not None
+    )
+    assert graph_row is not None
+    # The overview must not pre-materialize secondary scopes.
     assert store.get_semantic_map_projection(
         "record",
         "r1",
@@ -324,17 +316,30 @@ def test_graph_overview_defers_record_node_and_work_projection_indexing(
         audience="",
     ) is None
 
-    monkeypatch.setattr(
-        cb,
-        "build_semantic_map_projections",
-        original_projection_builder,
-    )
-
     def unexpected_graph_rebuild(*_args, **_kwargs):
         raise AssertionError("secondary projection rebuilt the already-current graph")
 
     monkeypatch.setattr(cb, "build_semantic_content_graph", unexpected_graph_rebuild)
     assert manager.record_semantic_map(build_id, "r1")["record_id"] == "r1"
+    # One Record read expands exactly its own row: no other Record, node, or
+    # Work projection may be bulk-written behind it.
+    assert store.get_semantic_map_projection(
+        "record",
+        "r2",
+        build_id,
+        audience="",
+    ) is None
+    node_id = next(
+        node["id"]
+        for node in graph_row["payload"].get("nodes") or []
+        if isinstance(node, dict) and node.get("id")
+    )
+    assert store.get_semantic_map_projection(
+        "node",
+        node_id,
+        build_id,
+        audience="",
+    ) is None
 
 
 def test_a_second_reviewer_cannot_read_a_sealed_value_through_the_record_map(tmp_path):
@@ -381,3 +386,44 @@ def test_a_warm_semantic_map_does_not_reload_or_rebuild_until_records_change(tmp
     repo.save_records(build_id, rows)
     after = manager.record_semantic_map(build_id, "r1")
     assert after["record_id"] == "r1"
+
+
+def test_a_generation_race_surfaces_as_unavailable_never_as_missing(tmp_path, monkeypatch):
+    """A writer that keeps advancing the generation is a retryable conflict, not a 404."""
+    import app.system_store as system_store_module
+
+    system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(system_store_module, "system_repository", system_repository)
+    store = system_store_module.SystemStore()
+    monkeypatch.setattr(cb, "system_store", store)
+
+    manager, repo, build_id = _manager(tmp_path)
+    repo.save_records(build_id, _records())
+    manager.record_semantic_map(build_id, "r1")  # warm: a row exists and is clean
+
+    real_materialize = manager._materialize_semantic_projections
+
+    def racing_materialize(target, **kwargs):
+        result = real_materialize(target, **kwargs)
+        # A concurrent writer lands between materialization and validation.
+        store.mark_semantic_map_dirty(target, reason="test-race")
+        return result
+
+    monkeypatch.setattr(manager, "_materialize_semantic_projections", racing_materialize)
+    store.mark_semantic_map_dirty(build_id, reason="test-start")
+    with pytest.raises(cb.SemanticProjectionUnavailable):
+        manager.record_semantic_map(build_id, "r1")
+
+
+def test_an_unknown_record_is_still_a_missing_scope_not_a_race(tmp_path, monkeypatch):
+    import app.system_store as system_store_module
+
+    system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(system_store_module, "system_repository", system_repository)
+    store = system_store_module.SystemStore()
+    monkeypatch.setattr(cb, "system_store", store)
+
+    manager, repo, build_id = _manager(tmp_path)
+    repo.save_records(build_id, _records())
+    with pytest.raises(KeyError):
+        manager.record_semantic_map(build_id, "no-such-record")

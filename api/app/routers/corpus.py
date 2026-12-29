@@ -41,7 +41,12 @@ from ..celf_queries.access import AccessContext, InvalidQuery, NotFound
 from ..claim_memory import validated_claims_citing
 from ..concurrency import capacity_coordinator, provider_capacity_key, provider_limit
 from ..config import settings
-from ..corpus_builder import CORPUS_PROFILES, pdf_corpus_builds, pdf_corpus_repository
+from ..corpus_builder import (
+    CORPUS_PROFILES,
+    SemanticProjectionUnavailable,
+    pdf_corpus_builds,
+    pdf_corpus_repository,
+)
 from ..corpus_review_state import _queue_counts
 from ..http_auth import require_admin
 from ..llm import TouchupFailure
@@ -827,6 +832,8 @@ def get_pdf_corpus_semantic_content_graph(build_id: str) -> dict[str, Any]:
     """Current reviewer-safe semantic graph rebuilt from the latest Record revisions."""
     try:
         return pdf_corpus_builds.semantic_content_graph(build_id)
+    except SemanticProjectionUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
 
@@ -864,6 +871,8 @@ def get_pdf_corpus_semantic_content_graph_view(
             index_limit=index_limit,
             index_sort=index_sort,
         )
+    except SemanticProjectionUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
 
@@ -873,6 +882,8 @@ def get_pdf_corpus_record_semantic_map(build_id: str, record_id: str) -> dict[st
     """Reviewer-safe semantic map of one Record and the Records it shares nodes with."""
     try:
         return pdf_corpus_builds.record_semantic_map(build_id, record_id)
+    except SemanticProjectionUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build or record not found") from exc
 
@@ -889,6 +900,9 @@ def get_record_semantic_map(record_id: str) -> dict[str, Any]:
     if build_id:
         try:
             return pdf_corpus_builds.record_semantic_map(build_id, record_id)
+        except SemanticProjectionUnavailable as exc:
+            # Rebuild contention is retryable; it is not "no relationships derived".
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except KeyError:
             pass
     return {
@@ -967,6 +981,9 @@ def get_work_semantic_map(work: str) -> dict[str, Any]:
         payload: dict[str, Any] | None = None
         try:
             payload = pdf_corpus_builds.work_semantic_map(build_id, work)
+        except SemanticProjectionUnavailable:
+            # Rebuild contention: fall through to the per-Record derivation below.
+            payload = None
         except KeyError:
             # Older records may have acquired their Work association at publication
             # even when the build-time Record lacked a work field. The Record
@@ -983,6 +1000,8 @@ def get_work_semantic_map(work: str) -> dict[str, Any]:
         for record_id in record_ids:
             try:
                 record_map = pdf_corpus_builds.record_semantic_map(build_id, record_id)
+            except SemanticProjectionUnavailable as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
             except KeyError:
                 continue
             local_nodes = [
@@ -1030,6 +1049,8 @@ def get_pdf_corpus_semantic_graph_node(build_id: str, node_id: str) -> dict[str,
     """One semantic-graph node with its relations and Records, for graph walking."""
     try:
         return pdf_corpus_builds.semantic_graph_node(build_id, node_id)
+    except SemanticProjectionUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build or graph node not found") from exc
 
