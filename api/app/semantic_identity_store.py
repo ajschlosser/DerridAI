@@ -314,12 +314,25 @@ def build_registry(
     return registry
 
 
-def registry_factory(repo: Any, build_id: str, schema: Any) -> Callable[[dict[str, Any]], SemanticIdentityRegistry]:
-    """Per-Record registries for code that compares many records' values (exemplars, learning)."""
-    try:
-        alias_sets = list_alias_sets(repo, build_id)
-    except (KeyError, RuntimeError):
-        alias_sets = []
+def registry_factory(
+    repo: Any,
+    build_id: str,
+    schema: Any,
+    *,
+    alias_sets: list[dict[str, Any]] | None = None,
+) -> Callable[[dict[str, Any]], SemanticIdentityRegistry]:
+    """Per-Record registries for code that compares many records' values (exemplars, learning).
+
+    Pass ``alias_sets`` when the caller already read them — for example to derive
+    a cache context key from the same rows. Re-reading mid-flow can observe alias
+    writes the registry never used, and any structure cached against that key
+    would then outlive the mismatch.
+    """
+    if alias_sets is None:
+        try:
+            alias_sets = list_alias_sets(repo, build_id)
+        except (KeyError, RuntimeError):
+            alias_sets = []
 
     base = SemanticIdentityRegistry()
     register_alias_sets(base, alias_sets, schema)

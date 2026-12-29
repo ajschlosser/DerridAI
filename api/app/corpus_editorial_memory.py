@@ -165,7 +165,16 @@ class EditorialMemoryMixin:
             metadata_schema: Any = self._schema_for(build_id)
         except Exception:  # noqa: BLE001 - advisory memory must not fail enrichment
             metadata_schema = None
-        registry_for = registry_factory(self.repo, build_id, metadata_schema)
+        # Read alias sets once: the registry and the pass-learning context key
+        # must describe the same comparison inputs. Re-reading between them
+        # could key a contribution under rows a concurrent alias write changed.
+        try:
+            alias_rows = list_alias_sets(self.repo, build_id)
+        except (KeyError, RuntimeError):
+            alias_rows = []
+        registry_for = registry_factory(
+            self.repo, build_id, metadata_schema, alias_sets=alias_rows
+        )
         schema_fields = {
             str(item.get("name") or ""): item
             for item in schema_payload.get("fields") or []
@@ -632,7 +641,7 @@ class EditorialMemoryMixin:
             "requested_fields": sorted(field_filter) if field_filter is not None else None,
             "pass_learning": self._pass_learning_summary(
                 [row for row in rows if str(row.get("record_id") or "") != exclude_record_id],
-                metadata_schema, registry_for, build_id,
+                metadata_schema, registry_for, alias_rows,
             ),
         }
         if include_canonical:
@@ -642,7 +651,8 @@ class EditorialMemoryMixin:
         return memory
 
     def _pass_learning_summary(
-        self, records: list[dict[str, Any]], schema: Any, registry_for: Any, build_id: str,
+        self, records: list[dict[str, Any]], schema: Any, registry_for: Any,
+        alias_sets: list[dict[str, Any]],
     ) -> dict[str, Any]:
         """pass_learning for one enrichment task, reusing unchanged Records' contributions.
 
@@ -651,6 +661,11 @@ class EditorialMemoryMixin:
         feed the equivalence comparisons) and keyed by each Record's pass-learning
         content fingerprint, so a Record written since the previous task can never be
         served a stale contribution.
+
+        ``alias_sets`` are the exact rows ``registry_for`` was built from: the
+        context key must describe the comparison inputs this call actually used, so
+        re-reading alias sets here would risk keying a contribution under rows that
+        changed mid-flow.
         """
         cache = getattr(self, "_pass_learning_cache", None)
         if cache is None:
@@ -668,10 +683,6 @@ class EditorialMemoryMixin:
                     if cache is None:
                         cache = PassLearningContributionCache()
                         self._pass_learning_cache = cache
-        try:
-            alias_sets = list_alias_sets(self.repo, build_id)
-        except (KeyError, RuntimeError):
-            alias_sets = []
         context_source = json.dumps({
             "version": PASS_LEARNING_CONTRIBUTION_VERSION,
             "schema": schema.model_dump(mode="json") if schema is not None else None,

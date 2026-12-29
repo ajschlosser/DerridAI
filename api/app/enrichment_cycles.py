@@ -270,6 +270,10 @@ def pass_learning_record_fingerprint(record: dict[str, Any]) -> str:
     language, the DI projection, the record revision, and the text digest used by the
     DI binding check. Heavy keys pass learning never reads are excluded so unrelated
     writes do not invalidate a cached contribution.
+
+    The slim dump serializes with ``sort_keys``; a Record whose nested dict mixes
+    key types (only possible for in-memory Records never sourced from JSON) raises
+    ``TypeError`` here. JSON-stored Records cannot produce such shapes.
     """
     slim = {key: value for key, value in record.items() if key not in _FINGERPRINT_EXCLUDED_RECORD_KEYS}
     slim["text"] = hashlib.sha256(str(record.get("text") or "").encode("utf-8")).hexdigest()
@@ -341,6 +345,12 @@ def _fold_pass_contributions(contributions: list[dict[str, Any]]) -> dict[str, A
     Folding in row order reproduces the aggregate's dict insertion order (which
     decides the best-value tie-break and the stable sort), the four-example cap on
     rejected examples, and the judged-field suppression of pass-learning candidates.
+
+    Returned example dicts are copies, so a consumer mutating them cannot corrupt
+    cached contributions. Aggregated bucket ``value`` entries still alias the
+    contributing candidate's value: primitives are immutable, but consumers must
+    not mutate container values in place (the production prompt assembly
+    deep-copies before any edit).
     """
     stats: dict[str, dict[str, int]] = {}
     rejected: dict[str, list[dict[str, Any]]] = {}
@@ -354,7 +364,8 @@ def _fold_pass_contributions(contributions: list[dict[str, Any]]) -> dict[str, A
             target = rejected.setdefault(field, [])
             for example in examples:
                 if len(target) < 4:
-                    target.append(example)
+                    # Copy: contributions are shared across folds via the cache.
+                    target.append(dict(example))
         judged.update(contribution["stats"].keys())
         judged.update(contribution["judged_fields"])
     counts: dict[str, dict[str, dict[str, Any]]] = {}
@@ -400,6 +411,11 @@ class PassLearningContributionCache:
     build has more Records than ``max_entries``, the LRU degrades toward
     recomputation — a performance fallback to the direct path, never a correctness
     one.
+
+    The bound is on entry count, not bytes: measured at +13.6 MB RSS for 8,192
+    entries of realistic scholarly Records, with a larger worst case (~+69 MB)
+    when a pass-learning field value such as ``primary_text`` carries unreviewed
+    inference text. Eviction frees the retained structures.
     """
 
     def __init__(self, max_entries: int = 8192) -> None:
@@ -445,10 +461,18 @@ def cached_pass_learning(
     fingerprinting plus a cheap fold, which keeps pass learning from becoming
     quadratic across a book-length build.
 
-    Cached entries are shared: the fold reads them without copying, so a cached
-    result may alias cached contribution structures. Consumers must treat the
-    output as read-only — the production consumer (prompt assembly in
-    ``corpus_metadata_enrichment_execution``) deep-copies before any edit.
+    The fold copies rejected examples, but aggregated bucket ``value`` entries
+    still alias the contributing candidate's value; the production consumer
+    (prompt assembly in ``corpus_metadata_enrichment_execution``) deep-copies
+    before any edit either way.
+
+    Migration side-effect note: the direct aggregate migrated each passed row
+    once per loop that touched it (up to three; twice for gold Records, which
+    ``learn_from_review`` skips), while this path migrates a Record exactly once
+    on a cache miss and not at all on a hit. Migration is output-idempotent and
+    ``learn_from_pass`` never reads its side effects; task rows are freshly
+    decoded copies that no caller retains, so the call-count difference is
+    unobservable.
     """
     contributions: list[dict[str, Any]] = []
     for record in records:

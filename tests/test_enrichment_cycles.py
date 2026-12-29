@@ -394,6 +394,99 @@ def test_concurrent_cached_pass_learning_is_consistent():
     assert all(result == expected for result in results)
 
 
+def test_rejected_example_cap_keeps_global_scan_order():
+    """The four-example cap must pick the first four in global scan order.
+
+    Per-record capping inside the contribution plus the fold's cap only agrees
+    with the aggregate's single global cap when each record's list is a prefix of
+    its global subsequence. A future fold "cleanup" that reorders contributions
+    or caps in one place only must not silently change prompt content.
+    """
+    def rejection(value: str) -> dict:
+        return {"field": "stance", "rejected_value": value}
+
+    count_patterns = [
+        [6, 3], [3, 6], [1, 1, 1, 1, 1, 1], [4, 4], [5], [0, 7],
+        [7, 0], [2, 2, 2], [10], [4, 1, 4], [1, 4, 1], [6, 6],
+    ]
+    for counts in count_patterns:
+        records: list[dict[str, Any]] = []
+        cursor = 0
+        for index, count in enumerate(counts):
+            records.append({
+                "record_id": f"r{index}",
+                "text": f"t{index}",
+                "llm_rejections": [rejection(f"v{cursor + offset}") for offset in range(count)],
+            })
+            cursor += count
+        direct = ec.learn_from_pass([dict(row) for row in records])
+        cached = ec.cached_pass_learning(
+            [dict(row) for row in records],
+            cache=ec.PassLearningContributionCache(),
+            context_key=f"cap-{counts}",
+        )
+        assert cached == direct
+        examples = direct["rejected_examples"]["stance"]
+        # Values are numbered in global scan order, so the kept four are v0..v3
+        # for every pattern (all totals are >= 4).
+        assert [example["rejected_value"] for example in examples] == ["v0", "v1", "v2", "v3"]
+
+
+def test_best_value_tie_breaks_and_field_sort_order():
+    """Tied buckets pick the first-inserted value; tied fields keep insertion order.
+
+    ``max`` returns the first maximum and the field sort is stable, so dict
+    insertion order (row order x per-record contribution order) decides prompt
+    content. These are the most refactor-sensitive equivalences in the fold.
+    """
+    rows = [
+        {"record_id": f"a{index}", "text": "t", "stance": value,
+         "metadata_field_status": {"stance": {"status": "model_inferred", "confidence": 0.9}}}
+        for index, value in enumerate(["alpha", "beta", "alpha", "beta"])
+    ]
+    direct = ec.learn_from_pass([dict(row) for row in rows])
+    cached = ec.cached_pass_learning(
+        [dict(row) for row in rows],
+        cache=ec.PassLearningContributionCache(),
+        context_key="tie-values",
+    )
+    assert cached == direct
+    stance = direct["prior_pass"]["inferred_conventions"]["stance"]
+    assert stance["value"] == "alpha"  # first-inserted wins the (2, 2) tie
+    assert stance["records"] == 2
+
+    tied_rows = [
+        {"record_id": f"b{index}", "text": "t", "stance": "same", "speaker": "same",
+         "metadata_field_status": {
+             "stance": {"status": "model_inferred", "confidence": 0.8},
+             "speaker": {"status": "model_inferred", "confidence": 0.8}}}
+        for index in range(2)
+    ]
+    direct_tied = ec.learn_from_pass([dict(row) for row in tied_rows])
+    cached_tied = ec.cached_pass_learning(
+        [dict(row) for row in tied_rows],
+        cache=ec.PassLearningContributionCache(),
+        context_key="tie-fields",
+    )
+    assert cached_tied == direct_tied
+    # PASS_LEARNING_FIELDS order (speaker before stance) drives insertion order;
+    # the stable field sort must preserve it on equal record counts.
+    assert list(direct_tied["prior_pass"]["inferred_conventions"]) == ["speaker", "stance"]
+
+
+def test_mutating_cached_output_cannot_corrupt_later_hits():
+    """The fold copies examples; a consumer's in-place edits stay local."""
+    rows = _pass_learning_rows()
+    cache = ec.PassLearningContributionCache()
+    first = ec.cached_pass_learning([dict(row) for row in rows], cache=cache, context_key="mutate")
+    assert first["rejected_examples"], "fixture must carry a rejected example"
+    for examples in first["rejected_examples"].values():
+        for example in examples:
+            example["rejected_value"] = "MUTATED"
+    second = ec.cached_pass_learning([dict(row) for row in rows], cache=cache, context_key="mutate")
+    assert second == ec.learn_from_pass([dict(row) for row in rows])
+
+
 def test_global_store_promotes_only_generalizable_conventions_seen_in_several_builds(tmp_path: Path):
     """Names stay local; a role convention needs two builds with two confirmations each."""
     store = ec.GlobalLearningStore(tmp_path / "g.json")
