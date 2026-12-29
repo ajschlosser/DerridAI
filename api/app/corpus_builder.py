@@ -330,7 +330,11 @@ from .metadata_schema import (
 )
 from .metadata_schema_store import SchemaStore
 from .models import WorkMetadataRequest, WorkMetadataSeed
-from .nlp_annotations import annotate_record, annotation_run_summary
+from .nlp_annotations import (
+    annotate_record,
+    annotation_run_summary,
+    annotations_current,
+)
 from .operation_events import (
     note_corpus_build,
     note_record_metadata,
@@ -2997,7 +3001,13 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             for index, record in enumerate(records, start=1):
                 if self._cancelled(build_id):
                     raise InterruptedError("Corpus build cancelled")
-                annotation_results.append(annotate_record(record, schema, language=language))
+                if annotations_current(record, schema, language=language):
+                    # Unchanged text, model language, and tag-bound fields since the
+                    # last annotation: recomputing identical candidates is pure cost.
+                    # This is what makes a resumed or rerun pass O(changed records).
+                    annotation_results.append(record["nlp_candidates"])
+                else:
+                    annotation_results.append(annotate_record(record, schema, language=language))
                 if index == total or index % report_every == 0:
                     self._update(
                         build_id,
@@ -3012,6 +3022,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             linguistic_annotations=linguistic_annotations,
             document_intelligence_phase="analyzing" if profile != "none" else "",
         )
+        checkpoint_saved = False
         try:
             analysis = analyze_document(
                 records,
@@ -3034,11 +3045,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 ]
             projection_counts = project_annotations_to_records(records, analysis)
             self.repo.save_checkpoint(build_id, "document_intelligence", analysis)
+            checkpoint_saved = True
             semantic_graph = build_semantic_content_graph(
                 records, analysis, schema=schema,
                 registry=build_registry(self.repo, build_id, schema=schema, records=records),
             )
-            self.repo.save_checkpoint(build_id, "semantic_content_graph", semantic_graph)
+            # The full graph is deliberately not checkpointed: reads rebuild it
+            # deterministically from Records + the DI checkpoint, and no reader
+            # ever loads this file — persisting it wrote a multi-megabyte
+            # artifact per build that nothing consumed. The build-level summary
+            # below is what the UI reads.
             build = self.repo.get_build(build_id)
             build["document_intelligence"] = {
                 "status": analysis.get("status"),
@@ -3071,6 +3087,21 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # reviewer's decision: let it unwind the build instead of recording "unavailable".
             raise
         except Exception as exc:  # noqa: BLE001 - optional derived analysis must not fail corpus work
+            if checkpoint_saved:
+                # The complete analysis is safely checkpointed and its per-record
+                # projections are applied; only the graph/summary tail failed.
+                # Keep this run's work and report the partial failure instead of
+                # destroying the saved analysis on a late error. A failure before
+                # the checkpoint save still degrades to "unavailable" on purpose:
+                # a failed refresh must never leave an earlier run's analysis
+                # looking current (see test_failed_rerun_cannot_reuse_a_previous_
+                # successful_checkpoint_or_graph).
+                self._append_warning(
+                    build_id,
+                    f"Semantic graph refresh failed after Document Intelligence was saved; "
+                    f"the analysis was kept ({exc}).",
+                )
+                return analysis
             for record in records:
                 record.pop("document_intelligence", None)
             self._append_warning(
@@ -3104,6 +3135,42 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             "document_intelligence": self.document_intelligence(build_id),
             "semantic_content_graph": graph,
         }
+
+    def _reapply_reused_document_intelligence(
+        self,
+        build_id: str,
+        records: list[dict[str, Any]],
+        analysis: dict[str, Any],
+        manifest: dict[str, Any],
+    ) -> None:
+        """Restore per-record projections when a resume reuses a saved DI checkpoint.
+
+        The whole-document checkpoint is saved before the per-record projections
+        reach Record storage, so an interruption between the two leaves the
+        stored records without ``nlp_candidates``/``document_intelligence`` while
+        the checkpoint still looks reusable. Skipping re-application would
+        silently run enrichment with no NLP hints, no indexing candidates, and
+        degraded quotation routing. Reapply both: the DI projection is a cheap
+        in-memory binding, and record annotation re-runs only for records whose
+        candidates are missing or stale (``annotations_current``).
+        """
+        if str(analysis.get("profile") or "") == "none":
+            return
+        schema = self._schema_for(build_id)
+        language = str(manifest.get("language") or "")
+        if analysis.get("status") == "ok":
+            project_annotations_to_records(records, analysis)
+        results: list[dict[str, Any]] = []
+        for record in records:
+            if self._cancelled(build_id):
+                raise InterruptedError("Corpus build cancelled")
+            if annotations_current(record, schema, language=language):
+                results.append(record["nlp_candidates"])
+            else:
+                results.append(annotate_record(record, schema, language=language))
+        # The build-level audit summary must describe the projections the stored
+        # records actually carry after reapplication, not a stale earlier count.
+        self._update(build_id, linguistic_annotations=annotation_run_summary(results))
 
     def _document_intelligence_for_records(
         self,
@@ -4911,6 +4978,12 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             # NLP pass whose source text, topology and DI configuration are unchanged.
             # Reuse completes the stage immediately, so the previous attempt's live
             # counters must not linger as if annotation were still running.
+            # The checkpoint may have been saved before the previous attempt's
+            # per-record projections reached storage; reapply them so enrichment
+            # never silently runs without NLP hints and candidates.
+            self._reapply_reused_document_intelligence(
+                build_id, records, reusable_intelligence, manifest,
+            )
             self._update(
                 build_id,
                 document_intelligence_resume_reused=True,

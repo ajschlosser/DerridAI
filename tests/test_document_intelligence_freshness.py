@@ -236,6 +236,47 @@ def test_failed_rerun_cannot_reuse_a_previous_successful_checkpoint_or_graph(pre
     assert retained["document_intelligence"]["analysis_id"] != result["analysis_id"]
 
 
+def test_resume_reuse_restores_projections_that_never_reached_record_storage(prepared):
+    """An interruption between the checkpoint save and the preparation merge must
+    not silently leave the resumed build without per-record NLP/DI projections."""
+    repo, bid, manager = prepared
+    run_analysis(repo, bid, manager)
+    stored = repo.load_records(bid)
+    analysis = fake_analysis(stored)
+    # Simulate the interruption window: the checkpoint is persisted and reusable,
+    # but the previous attempt's per-record projections never reached storage.
+    for record in stored:
+        record.pop("document_intelligence", None)
+        record.pop("nlp_candidates", None)
+    repo.save_records(bid, stored)
+    assert all("document_intelligence" not in row for row in repo.load_records(bid))
+
+    manifest = {"language": "en"}
+    manager._reapply_reused_document_intelligence(bid, stored, analysis, manifest)
+
+    assert all("document_intelligence" in row for row in stored)
+    assert all(isinstance(row.get("nlp_candidates"), dict) for row in stored)
+    summary = repo.get_build(bid).get("linguistic_annotations") or {}
+    assert summary.get("records_total") == 2
+
+
+def test_failure_after_the_checkpoint_save_keeps_the_saved_analysis(prepared, monkeypatch):
+    """A late graph/summary failure must not destroy the analysis it was saved with."""
+    repo, bid, manager = prepared
+
+    def fail_graph(*args, **kwargs):
+        raise RuntimeError("Graph build failed")
+
+    monkeypatch.setattr(cb, "build_semantic_content_graph", fail_graph)
+    result = run_analysis(repo, bid, manager)
+
+    assert result["status"] == "ok"
+    assert manager.document_intelligence(bid)["status"] == "ok"
+    assert all("document_intelligence" in row for row in repo.load_records(bid))
+    warnings = " ".join(str(w) for w in repo.get_build(bid).get("warnings") or [])
+    assert "Semantic graph refresh failed" in warnings
+
+
 @pytest.mark.parametrize("change", ["none", "metadata", "neighbor", "legacy"])
 def test_metadata_routing_checks_document_context_without_loading_the_corpus(prepared, monkeypatch, change):
     repo, bid, manager = prepared
