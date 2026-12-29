@@ -24,6 +24,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from .source_safety import SOURCE_URL_MAX_REDIRECTS, validate_source_url_target
+
 SOURCE_TYPE_ALIASES = {
     "monograph": "book",
     "edited_book": "book",
@@ -183,12 +185,29 @@ def web_page_candidate(metadata: dict[str, Any]) -> dict[str, Any] | None:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         return None
-    response = httpx.get(
-        url,
-        timeout=10.0,
-        follow_redirects=True,
-        headers={"User-Agent": "DerridAI (source metadata lookup)"},
-    )
+    # The URL is requester-chosen (the jobs API seeds it freely), so the
+    # source-URL address policy applies here too: validate the target and
+    # every redirect hop before connecting. A refused target raises
+    # ValueError, which the batch runner records as a visible per-work error.
+    target = validate_source_url_target(parsed.geturl())
+    response: httpx.Response | None = None
+    for _ in range(SOURCE_URL_MAX_REDIRECTS + 1):
+        hop = httpx.get(
+            target,
+            timeout=10.0,
+            follow_redirects=False,
+            headers={"User-Agent": "DerridAI (source metadata lookup)"},
+        )
+        location = hop.headers.get("location", "")
+        if not hop.is_redirect or not location:
+            response = hop
+            break
+        target = validate_source_url_target(str(hop.url.join(location)))
+    if response is None:
+        raise ValueError(
+            f"The source URL was redirected too many times "
+            f"(limit: {SOURCE_URL_MAX_REDIRECTS} hops)."
+        )
     response.raise_for_status()
     parser = _PageMetadataParser()
     parser.feed(response.text[:2_000_000])

@@ -45,6 +45,7 @@ sys.path.insert(0, str(ROOT / "api"))
 import httpx  # noqa: E402
 from app import source_gutenberg as sg  # noqa: E402
 from app import source_safety as ss  # noqa: E402
+from app import work_metadata_sources as wms  # noqa: E402
 
 PUBLIC_IP = "93.184.216.34"
 
@@ -261,3 +262,92 @@ def test_fetch_routes_wikisource_urls_to_the_provider_without_generic_io(fake_st
     assert result == ("provider body", "page.txt", "text/html")
     assert seen == []
     assert calls[0][1] == "Le Signe des Autres"
+
+
+# ---------------------------------------------------------------------------
+# web_page_candidate: the jobs-API metadata lookup fetches a freely
+# requester-chosen URL, so the same address policy must apply to it
+# ---------------------------------------------------------------------------
+
+
+class _FakePage:
+    def __init__(self, *, status: int = 200, headers: dict | None = None, body: bytes = b"", url: str):
+        self.status_code = status
+        self.headers = headers or {}
+        self._body = body
+        self.url = httpx.URL(url)
+        self.text = body.decode("utf-8", errors="replace")
+
+    @property
+    def is_redirect(self) -> bool:
+        return self.status_code in {301, 302, 303, 307, 308}
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            request = httpx.Request("GET", str(self.url))
+            raise httpx.HTTPStatusError("error", request=request, response=self)
+
+
+@pytest.fixture()
+def fake_get(monkeypatch):
+    """Queue-based fake for httpx.get; records every requested URL."""
+    queue: list[_FakePage] = []
+    seen: list[str] = []
+
+    def get(url, **kwargs):
+        seen.append(str(url))
+        assert kwargs.get("follow_redirects") is False, "redirects must be validated per hop"
+        return queue.pop(0) if queue else _FakePage(status=200, body=b"<html></html>", url=str(url))
+
+    monkeypatch.setattr(wms.httpx, "get", get)
+    return queue, seen
+
+
+def test_web_page_candidate_reads_public_page_metadata(fake_get):
+    queue, seen = fake_get
+    html = (
+        b'<html><head><meta property="og:title" content="Le Signe">'
+        b"<title>Fallback</title></head></html>"
+    )
+    queue.append(_FakePage(status=200, body=html, url=f"http://{PUBLIC_IP}/page"))
+    candidate = wms.web_page_candidate({"url": f"http://{PUBLIC_IP}/page"})
+    assert candidate is not None
+    assert candidate["document_title"] == "Le Signe"
+    assert candidate["url"] == f"http://{PUBLIC_IP}/page"
+    assert seen == [f"http://{PUBLIC_IP}/page"]
+
+
+def test_web_page_candidate_ignores_non_http_urls(fake_get):
+    _, seen = fake_get
+    assert wms.web_page_candidate({"url": "ftp://example.com/x"}) is None
+    assert wms.web_page_candidate({"url": ""}) is None
+    assert seen == []
+
+
+def test_web_page_candidate_blocks_redirect_to_metadata_address(fake_get):
+    queue, seen = fake_get
+    queue.append(_FakePage(status=302, headers={"location": "http://169.254.169.254/latest/meta-data/"}, url=f"http://{PUBLIC_IP}/start"))
+    with pytest.raises(ValueError, match="public addresses"):
+        wms.web_page_candidate({"url": f"http://{PUBLIC_IP}/start"})
+    assert len(seen) == 1  # the metadata hop was never requested
+
+
+def test_web_page_candidate_bounds_redirect_chains(fake_get):
+    queue, seen = fake_get
+    looping = _FakePage(status=302, headers={"location": f"http://{PUBLIC_IP}/loop"}, url=f"http://{PUBLIC_IP}/loop")
+    queue.extend(looping for _ in range(ss.SOURCE_URL_MAX_REDIRECTS + 1))
+    with pytest.raises(ValueError, match="too many"):
+        wms.web_page_candidate({"url": f"http://{PUBLIC_IP}/loop"})
+    assert len(seen) == ss.SOURCE_URL_MAX_REDIRECTS + 1
+
+
+def test_web_page_candidate_validates_dns_before_connecting(fake_get, monkeypatch):
+    _, seen = fake_get
+    monkeypatch.setattr(
+        ss.socket,
+        "getaddrinfo",
+        lambda host, *args, **kwargs: [(2, 1, 6, "", ("10.0.0.7", 0))],
+    )
+    with pytest.raises(ValueError, match="public addresses"):
+        wms.web_page_candidate({"url": "http://internal.example.com/page"})
+    assert seen == []
