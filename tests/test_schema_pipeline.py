@@ -39,7 +39,7 @@ from app.field_assertions import (
     project_record_assertions,
 )
 from app.metadata_candidates import apply_indexing_nlp_candidates
-from app.nlp_annotations import text_digest
+from app.nlp_annotations import ANNOTATION_VERSION, text_digest
 
 
 def notes_schema():
@@ -265,7 +265,9 @@ def test_enrich_record_promotes_direct_ner_candidates_before_indexing_generation
             "engine": "spacy",
             "engine_version": "3.8.7",
             "model": "en_core_web_lg",
+            "version": ANNOTATION_VERSION,
             "text_sha256": text_digest(text),
+            "text_length": len(text),
             "fields": {
                 "persons": [{
                     "start": 0,
@@ -351,7 +353,9 @@ def test_scoped_indexing_reconciliation_preserves_preexisting_nlp_candidates(tmp
             "engine": "spacy",
             "engine_version": "3.8.7",
             "model": "en_core_web_lg",
+            "version": ANNOTATION_VERSION,
             "text_sha256": text_digest(text),
+            "text_length": len(text),
             "fields": {
                 "persons": [{
                     "start": 0,

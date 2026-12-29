@@ -38,7 +38,9 @@ def _record() -> dict:
             "engine": "spacy",
             "engine_version": "3.8.7",
             "model": "en_core_web_lg",
+            "version": app.nlp_annotations.ANNOTATION_VERSION,
             "text_sha256": app.nlp_annotations.text_digest(TEXT),
+            "text_length": len(TEXT),
             "fields": {
                 "persons": [
                     {
@@ -133,7 +135,9 @@ def test_crowded_direct_ner_set_is_deferred_to_semantic_indexing():
             "engine": "spacy",
             "engine_version": "3.8.7",
             "model": "en_core_web_lg",
+            "version": app.nlp_annotations.ANNOTATION_VERSION,
             "text_sha256": app.nlp_annotations.text_digest(text),
+            "text_length": len(text),
             "fields": {
                 "persons": [
                     {
