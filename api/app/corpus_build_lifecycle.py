@@ -104,6 +104,7 @@ class BuildLifecycleMixin:
         _schemas: Any
 
         def _cancelled(self, build_id: str) -> bool: ...
+        def invalidate_fingerprint_memos(self) -> None: ...
         def _update(self, build_id: str, **changes: Any) -> dict[str, Any]: ...
         def _increment_metric(self, build_id: str, key: str, amount: int = 1) -> None: ...
         def _rewrite_and_validate(self, build_id: str, records: list[dict[str, Any]], *, persist_records: bool = True) -> dict[str, Any]: ...
@@ -130,6 +131,19 @@ class BuildLifecycleMixin:
         with self._lock:
             self._cancel.clear()
             self._runtime_requests.clear()
+
+    def invalidate_corpus_write_state(self) -> None:
+        """Forget write counters and fingerprint memos after an external tree replacement.
+
+        An administrative restore replaces the corpus tree on disk under this
+        long-lived repository. The in-memory per-Record write counters and
+        pass-learning fingerprint memos then describe content that no longer
+        exists, and keeping them could let pre-restore derivations be reused
+        for restored Records. Call this immediately after replacing the tree;
+        clearing the state only ever forces recomputation.
+        """
+        self.repo.invalidate_record_write_tokens()
+        self.invalidate_fingerprint_memos()
 
 
     def _mark_interrupted(self) -> None:

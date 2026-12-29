@@ -750,6 +750,25 @@ class EditorialMemoryMixin:
             memos.move_to_end(build_id)
         return memo
 
+    def invalidate_fingerprint_memos(self) -> None:
+        """Drop every build's pass-learning fingerprint memo.
+
+        Used when the corpus tree is replaced outside the repository's own
+        write path — an administrative restore, for example. Memo entries are
+        validated against per-Record write counters that no longer describe
+        the restored content, so keeping them could serve a pre-restore
+        fingerprint for a post-restore Record. Dropping them only forces
+        recomputation; the content-addressed contribution cache is unaffected
+        (identical content hashes to an identical contribution).
+        """
+        memos: OrderedDict[str, RecordFingerprintMemo] = OrderedDict()
+        lock = getattr(self, "_cache_lock", None)
+        if lock is None:
+            self._pass_learning_fingerprint_memos = memos
+        else:
+            with lock:
+                self._pass_learning_fingerprint_memos = memos
+
 
     def metadata_precedents(
         self, build_id: str, record_id: str, field: str, *, refresh: bool = False

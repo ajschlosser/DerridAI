@@ -708,6 +708,11 @@ async def _restore_full_backup(backup: UploadFile) -> dict[str, Any]:
                     shutil.rmtree(live_corpus_dir, ignore_errors=True)
                 shutil.copytree(corpus_backup_dir, live_corpus_dir)
                 restored_pdf_corpus = True
+                # The tree was replaced under the live repository and
+                # manager: drop the in-memory write counters and fingerprint
+                # memos, which now describe content that no longer exists
+                # and could be reused for the restored Records.
+                pdf_corpus_builds.invalidate_corpus_write_state()
             prefs = workspace_payload.get("prefs") or {}
             app_config = (
                 prefs.get("appConfig")

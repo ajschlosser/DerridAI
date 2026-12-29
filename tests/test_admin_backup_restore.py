@@ -633,6 +633,51 @@ def test_full_backup_round_trip_preserves_every_domain(
 
 
 @pytest.mark.integration
+def test_restore_invalidates_corpus_write_tokens_and_fingerprint_memos(
+    client, seeded_users, seeded_corpus, seeded_build, clean_restore_assets
+):
+    """A corpus-domain restore must not leave pre-restore change state behind.
+
+    The restore replaces the corpus tree on disk under the long-lived
+    repository and manager. The in-memory per-Record write tokens and the
+    pass-learning fingerprint memos then describe content that no longer
+    exists: kept alive, they would judge a restored Record unchanged and
+    serve it pre-restore derivations. The restore must drop both.
+    """
+    from app.corpus_builder import pdf_corpus_builds
+
+    record_id = "record-backup-roundtrip"
+    # Simulate the state an enrichment task leaves behind on the pre-restore
+    # tree: the Record sits at write token 1 with its fingerprint memoized
+    # against that token.
+    with pdf_corpus_repository._lock:
+        pdf_corpus_repository._record_write_tokens.setdefault(BUILD_ID, {})[
+            record_id
+        ] = 1
+    pdf_corpus_builds._pass_learning_fingerprint_memo(BUILD_ID).put(
+        record_id, 1, "pre-restore-fingerprint"
+    )
+    try:
+        archive_bytes = _post_backup(client).content
+        restore = _post_restore(client, archive_bytes)
+        assert restore.status_code == 200
+        assert restore.json()["pdf_corpus_restored"] is True
+
+        # Neither change state survives the tree replacement.
+        assert pdf_corpus_repository.record_write_tokens(BUILD_ID) == {}
+        assert (
+            pdf_corpus_builds._pass_learning_fingerprint_memo(BUILD_ID).get(
+                record_id, 1
+            )
+            is None
+        )
+    finally:
+        with pdf_corpus_repository._lock:
+            pdf_corpus_repository._record_write_tokens.pop(BUILD_ID, None)
+        pdf_corpus_builds._pass_learning_fingerprint_memos.pop(BUILD_ID, None)
+
+
+@pytest.mark.integration
 def test_manifest_flags_provider_credentials_only_when_keys_are_present(client, monkeypatch):
     monkeypatch.setattr(
         admin_router,

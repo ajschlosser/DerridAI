@@ -2187,14 +2187,27 @@ class PdfCorpusRepository:
     def record_write_tokens(self, build_id: str) -> dict[str, int]:
         """Snapshot of the per-Record payload-write counters, under the repository lock.
 
-        A consumer pairs a snapshot with the Rows it is about to load, taken
-        BEFORE the load: a write landing between snapshot and load necessarily
-        changes the counter, so any cached derivation validated against the
-        snapshot is missed and recomputed rather than wrongly reused. Records
-        absent from the snapshot read as zero and behave the same way.
+        A consumer that reuses per-Record derivations brackets its Rows load
+        with two snapshots, taken BEFORE and AFTER the load: counters only
+        move forward, so a Record equal in both was not written during the
+        load and a derivation validated against the counter may be reused,
+        while one that moved has ambiguous content and must be recomputed.
+        Records absent from the snapshot read as zero and behave the same way.
         """
         with self._lock:
             return dict(self._record_write_tokens.get(build_id) or {})
+
+    def invalidate_record_write_tokens(self) -> None:
+        """Forget every per-Record write counter.
+
+        Used when the corpus tree is replaced outside the repository's own
+        write path — an administrative restore, for example. The counters
+        then describe content that no longer exists, and keeping them would
+        let cached derivations validated against them be reused for restored
+        content. Clearing them only ever forces recomputation.
+        """
+        with self._lock:
+            self._record_write_tokens.clear()
 
     def save_records(self, build_id: str, records: list[dict[str, Any]]) -> None:
         """Atomically persist the record store.
