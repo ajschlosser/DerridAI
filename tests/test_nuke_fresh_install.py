@@ -37,7 +37,7 @@ from starlette.responses import Response
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import auth
+from app import auth, job_state
 from app import chroma_store as cs
 from app import system_store as system_store_mod
 from app.auth import DEFAULT_RESEARCHER_CAPABILITIES, AuthStore
@@ -245,6 +245,11 @@ def test_nuke_route_clears_session_and_reports_bootstrap(monkeypatch, tmp_path: 
     monkeypatch.setattr(admin_routes, "llm_tool_jobs", IdleJobs())
     monkeypatch.setattr(admin_routes, "rag_jobs", IdleJobs())
     monkeypatch.setattr(admin_routes, "upsert_jobs", IdleJobs())
+    # capture_jobs and document_nlp_pack_jobs stay real so their durable
+    # clear_all() path still runs, but against an isolated empty ledger: rows
+    # another suite persisted into the process-shared job repository must not
+    # change the reported cleared_jobs count.
+    monkeypatch.setattr(job_state, "job_repository", SQLiteJobRepository(tmp_path / "jobs-ledger.sqlite3"))
     monkeypatch.setattr(admin_routes, "store", FakeChroma())
     monkeypatch.setattr(admin_routes, "pdf_corpus_repository", FakeCorpusRepo())
     builds = FakeCorpusBuilds()
