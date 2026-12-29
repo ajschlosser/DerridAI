@@ -1117,6 +1117,16 @@ class PdfCorpusRecordRerun(BaseModel):
     review_provider: PdfCorpusProviderConfig | None = None
     generation: OllamaTouchupOptions | None = None
     use_profile_defaults: bool = True
+    # Standalone operations (single-record rerun, enrichment rerun, autonomous
+    # run, schema preview) treat an omitted value as their own conservative
+    # single-slot default. The build-continuation endpoints (confirm-manifest,
+    # manifest regenerate, metadata retry) instead treat omission as "keep the
+    # build's stored concurrency": routers/corpus.py
+    # _resolved_build_operation_payload carries the stored value into the
+    # resolved payload instead of this default. An explicit value, including 1,
+    # is honored up to the resolved server profile's cap everywhere. Explicit
+    # null is not part of this model's contract; omit the field to ask for
+    # "keep". See tests/test_corpus_rerun_concurrency_semantics.py.
     max_concurrent_requests: ClampedConcurrency = Field(default=1)
     stage_limits: PdfCorpusStageLimits = Field(default_factory=PdfCorpusStageLimits)
     stage_timeouts: PdfCorpusStageTimeouts = Field(default_factory=PdfCorpusStageTimeouts)
