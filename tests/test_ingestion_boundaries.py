@@ -403,6 +403,58 @@ def test_rtf_rejects_malformed_resource_bombs_and_active_content(data):
         rtf_to_text(data)
 
 
+def test_rtf_ingest_versions_its_contract_and_bypasses_legacy_assets(tmp_path):
+    # The RTF decoder changed (group-scoped \ucN, keyword-terminating space,
+    # per-half surrogate fallbacks, four-digit hex cap) while the asset
+    # identity still used the shared "source-extraction-v2" contract, so a
+    # reimport of identical bytes hit the existing-asset early return and
+    # kept pre-fix corrupted text forever. The contract must be versioned
+    # per decoder; the legacy asset is bypassed, not served.
+    data = rb"{\rtf1 {\uc0\u233}\u232? fin}"
+    repo = PdfCorpusRepository(tmp_path)
+
+    # The identity pre-fix code computed for these bytes: the same suffix
+    # chain under the old contract string, replicated here so the legacy
+    # asset can sit where an older deployment would have left it.
+    digest = hashlib.sha256(data).hexdigest()
+    legacy = hashlib.sha256(
+        f"{digest}|rtf|source-extraction-v2|never|0.00".encode()
+    ).hexdigest()
+    legacy = hashlib.sha256(
+        f"{legacy}|page-detect-v{cb.PAGE_DETECTOR_VERSION}".encode()
+    ).hexdigest()
+    legacy_id = f"pdf-{legacy[:24]}"
+    legacy_meta = repo.asset_meta_path(legacy_id)
+    legacy_meta.parent.mkdir(parents=True, exist_ok=True)
+    legacy_meta.write_text(
+        json.dumps(
+            {"asset_id": legacy_id, "content_suffix": ".rtf", "sha256": digest}
+        )
+    )
+    repo.asset_content_path(legacy_id, ".rtf").write_bytes(data)
+
+    asset = repo.save_asset(data, filename="source.rtf")
+    assert asset["asset_id"] != legacy_id, (
+        "the pre-fix asset must not be served for an RTF reimport"
+    )
+    assert (
+        json.loads(repo.asset_blocks_path(asset["asset_id"]).read_text())["text"]
+        == "éè fin"
+    )
+    stored = json.loads(repo.asset_meta_path(asset["asset_id"]).read_text())
+    assert (
+        stored["extraction_provenance"]["contract"]
+        == "source-extraction-v3-rtf-unicode-fidelity"
+    )
+
+    # Reimport under the new contract stays idempotent, and the legacy
+    # asset remains on disk (old records stay readable) but is never
+    # returned.
+    again = repo.save_asset(data, filename="source.rtf")
+    assert again["asset_id"] == asset["asset_id"]
+    assert repo.asset_meta_path(legacy_id).exists()
+
+
 @pytest.mark.parametrize("kind", ["docx", "rtf", "image"])
 def test_oversized_sources_fail_before_extractors(monkeypatch, tmp_path, kind):
     monkeypatch.setattr(cb, "settings", replace(cb.settings, pdf_max_upload_mb=0))

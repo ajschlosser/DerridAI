@@ -96,6 +96,14 @@ class _SemanticIndex:
         self.records = [row for row in records if str(row.get("record_id") or "")]
         self.record_by_id = {str(row["record_id"]): row for row in self.records}
         self.record_order = {record_id: index for index, record_id in enumerate(self.record_by_id)}
+        # Work grouping for the visual Work-map sources, built once so a
+        # single Work read can project only that Work's Records instead of
+        # walking every Record in the corpus.
+        self.records_by_work: dict[str, list[str]] = {}
+        for record_id, record in self.record_by_id.items():
+            work = _normalize(record.get("work") or record.get("document_title"))
+            if work:
+                self.records_by_work.setdefault(work, []).append(record_id)
         self.nodes: dict[str, dict[str, Any]] = {}
         for node in graph.get("nodes") or []:
             if isinstance(node, dict) and node.get("id"):
@@ -501,6 +509,55 @@ class _SemanticIndex:
             "epistemic_note": EPISTEMIC_NOTE,
         }
 
+    def _work_source_entry(self, record_id: str) -> dict[str, Any]:
+        """One Record's contribution to its Work's map sources.
+
+        Canonical graph identities only - term nodes stay out - with each
+        kind deduplicated by its text key and sorted case-insensitively so
+        the projection is deterministic.
+        """
+        record = self.record_by_id[record_id]
+        work = _normalize(record.get("work") or record.get("document_title"))
+        concepts: list[str] = []
+        topics: list[str] = []
+        persons: list[str] = []
+        seen: set[tuple[str, str]] = set()
+        for node_id in self.nodes_by_record.get(record_id, set()):
+            node = self.nodes.get(node_id)
+            if not node or node.get("type") == "term":
+                continue
+            kind = str(node.get("type") or "")
+            label = _normalize(node.get("label"))
+            key = (kind, text_key(label))
+            if not label or key in seen:
+                continue
+            seen.add(key)
+            if kind == "concept":
+                concepts.append(label)
+            elif kind == "topic":
+                topics.append(label)
+            elif kind in {"person", "character"}:
+                persons.append(label)
+        return {
+            "id": record_id,
+            "work": work,
+            "concepts": sorted(concepts, key=str.casefold),
+            "topics": sorted(topics, key=str.casefold),
+            "persons": sorted(persons, key=str.casefold),
+        }
+
+    @staticmethod
+    def _work_payload(work: str, sources: list[dict[str, Any]]) -> dict[str, Any]:
+        """The visual Work-map contract around one Work's source rows."""
+        return {
+            "version": RECORD_SEMANTIC_MAP_VERSION,
+            "kind": "work_semantic_map_sources",
+            "work": work,
+            "sources": sources,
+            "record_count": len(sources),
+            "epistemic_note": EPISTEMIC_NOTE,
+        }
+
     def work_sources(self) -> dict[str, dict[str, Any]]:
         """Project canonical graph identities into the visual Work-map contract.
 
@@ -508,49 +565,28 @@ class _SemanticIndex:
         topics and persons now come from this same indexed semantic graph rather
         than a second browser-built semantic model.
         """
-        by_work: defaultdict[str, list[dict[str, Any]]] = defaultdict(list)
-        for record_id, record in self.record_by_id.items():
-            work = _normalize(record.get("work") or record.get("document_title"))
-            if not work:
-                continue
-            concepts: list[str] = []
-            topics: list[str] = []
-            persons: list[str] = []
-            seen: set[tuple[str, str]] = set()
-            for node_id in self.nodes_by_record.get(record_id, set()):
-                node = self.nodes.get(node_id)
-                if not node or node.get("type") == "term":
-                    continue
-                kind = str(node.get("type") or "")
-                label = _normalize(node.get("label"))
-                key = (kind, text_key(label))
-                if not label or key in seen:
-                    continue
-                seen.add(key)
-                if kind == "concept":
-                    concepts.append(label)
-                elif kind == "topic":
-                    topics.append(label)
-                elif kind in {"person", "character"}:
-                    persons.append(label)
-            by_work[work].append({
-                "id": record_id,
-                "work": work,
-                "concepts": sorted(concepts, key=str.casefold),
-                "topics": sorted(topics, key=str.casefold),
-                "persons": sorted(persons, key=str.casefold),
-            })
         return {
-            work: {
-                "version": RECORD_SEMANTIC_MAP_VERSION,
-                "kind": "work_semantic_map_sources",
-                "work": work,
-                "sources": sources,
-                "record_count": len(sources),
-                "epistemic_note": EPISTEMIC_NOTE,
-            }
-            for work, sources in by_work.items()
+            work: self._work_payload(
+                work, [self._work_source_entry(record_id) for record_id in record_ids]
+            )
+            for work, record_ids in self.records_by_work.items()
         }
+
+    def work_source(self, work: str) -> dict[str, Any] | None:
+        """The visual Work-map contract for one Work, or None when no Record carries it.
+
+        A single Work read must not compute every Work's projection: on
+        book-sized corpora the bulk path serialized thousands of rows per
+        click. The lookup matches the raw request against the normalized Work
+        keys exactly as the bulk index has always been keyed, so an unknown
+        scope stays a miss for the caller's 404.
+        """
+        record_ids = self.records_by_work.get(work)
+        if not record_ids:
+            return None
+        return self._work_payload(
+            work, [self._work_source_entry(record_id) for record_id in record_ids]
+        )
 
     def materialize(
         self,

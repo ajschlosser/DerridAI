@@ -49,7 +49,7 @@ from .semantic_identity import SEMANTIC_IDENTITY_VERSION, entity_name_key, lexic
 
 logger = logging.getLogger(__name__)
 
-ANNOTATION_VERSION = 3
+ANNOTATION_VERSION = 4
 MAX_TEXT_CHARS = 20000
 MAX_CANDIDATES_PER_FIELD = 12
 MAX_TERMS = 60
@@ -86,14 +86,24 @@ _lock = threading.Lock()
 _pipelines: dict[str, Any] = {}
 _loaded_names: dict[str, str] = {}
 _missing: set[str] = set()
+_engine_version_cache: str | None = None
+_model_versions: dict[str, str] = {}
 
 
 def _engine_version() -> str:
-    """Installed spaCy library version used for deterministic linguistic annotation."""
-    try:
-        return version("spacy")
-    except PackageNotFoundError:
-        return ""
+    """Installed spaCy library version used for deterministic linguistic annotation.
+
+    Memoized: the library loaded in this process cannot change version under
+    it, and the reuse gate consults this per record. ``reset_pipelines``
+    clears the memo, e.g. when a pack install replaces spaCy itself.
+    """
+    global _engine_version_cache
+    if _engine_version_cache is None:
+        try:
+            _engine_version_cache = version("spacy")
+        except PackageNotFoundError:
+            _engine_version_cache = ""
+    return _engine_version_cache
 
 
 def _model_name(language: str) -> str | None:
@@ -103,12 +113,33 @@ def _model_name(language: str) -> str | None:
     )
 
 
+def _model_version(name: str) -> str:
+    """Installed distribution version behind a reported model name, else ''.
+
+    A managed pack name carries its pack identity (``pack_id (language
+    pack)``) and has no distribution; the lookup covers pip-installed models
+    whose version can change under a fixed name. Memoized per name and
+    cleared by ``reset_pipelines``.
+    """
+    if not name:
+        return ""
+    if name not in _model_versions:
+        try:
+            _model_versions[name] = version(name.split(" ")[0])
+        except PackageNotFoundError:
+            _model_versions[name] = ""
+    return _model_versions[name]
+
+
 def reset_pipelines() -> None:
     """Forget loaded and missing pipelines, e.g. after a spaCy language pack is (un)installed."""
+    global _engine_version_cache
     with _lock:
         _pipelines.clear()
         _loaded_names.clear()
         _missing.clear()
+        _model_versions.clear()
+        _engine_version_cache = None
 
 
 def _candidate_models(language: str) -> list[tuple[str, str]]:
@@ -346,10 +377,18 @@ def annotate_record(record: dict[str, Any], schema: Any, *, language: str = "") 
         "engine_version": _engine_version(),
         "language": code,
         "model": "",
+        "model_version": "",
         "fields": {},
         "terms": [],
         "text_sha256": text_digest(text),
+        # The digest covers only the first MAX_TEXT_CHARS; the full length
+        # binds the payload to the exact text it was computed from, so a
+        # grown tail cannot reuse a head-only annotation.
+        "text_length": len(text),
         "schema_fingerprint": _schema_fingerprint(schema),
+        # Term identity keys are derived under this version; a bump must not
+        # let old identity keys ride along as current.
+        "semantic_identity_version": SEMANTIC_IDENTITY_VERSION,
         # Candidates cover at most the first MAX_TEXT_CHARS; report partial
         # coverage instead of letting a head-only annotation read as complete.
         "truncated": len(text) > MAX_TEXT_CHARS,
@@ -364,12 +403,17 @@ def annotate_record(record: dict[str, Any], schema: Any, *, language: str = "") 
         return result
     pipeline = load_pipeline(code)
     if pipeline is None:
-        result.update(status="unavailable", reason="model_not_installed", model=_model_name(code) or "")
+        model = _model_name(code) or ""
+        result.update(
+            status="unavailable", reason="model_not_installed",
+            model=model, model_version=_model_version(model),
+        )
         record["nlp_candidates"] = result
         return result
     bounded = text[:MAX_TEXT_CHARS]
     doc = pipeline(bounded)
-    result.update(status="ok", model=_model_name(code) or "")
+    model = _model_name(code) or ""
+    result.update(status="ok", model=model, model_version=_model_version(model))
     for field in fields:
         candidates = field_candidates(doc, bounded, pos_tags=list(field.pos_tags), ner_tags=list(field.ner_tags))
         if candidates:
@@ -387,19 +431,49 @@ def annotations_current(record: dict[str, Any], schema: Any, *, language: str = 
     field set is pure cost, but candidates from a different text, language, or
     schema must never be presented as current. ``unavailable`` is never reused —
     a model that was missing at annotation time may be installed now.
+
+    Reuse additionally requires the same computation: engine and engine
+    version, effective model name and model package version, semantic
+    identity version, and the full text length (the digest covers only the
+    first MAX_TEXT_CHARS, so a grown tail must not reuse a head-only
+    annotation whose ``truncated`` flag then reads as complete coverage).
+    Payloads from an earlier ANNOTATION_VERSION are rejected, never
+    migrated: annotations are derived, rebuildable data, so the conservative
+    answer is to recompute. Before the pipeline is loaded in this process the
+    configured model name is the effective one, so a build may recompute its
+    first record per language once.
     """
     data = record.get("nlp_candidates")
     if not isinstance(data, dict) or data.get("version") != ANNOTATION_VERSION:
         return False
-    if str(data.get("status") or "") not in {"ok", "skipped"}:
+    status = str(data.get("status") or "")
+    if status not in {"ok", "skipped"}:
         return False
-    if data.get("text_sha256") != text_digest(str(record.get("text") or "")):
+    text = str(record.get("text") or "")
+    if data.get("text_sha256") != text_digest(text):
+        return False
+    if data.get("text_length") != len(text):
         return False
     if str(data.get("schema_fingerprint") or "") != _schema_fingerprint(schema):
         return False
     languages = record.get("region_language") if isinstance(record.get("region_language"), list) else []
     code = language_code(language) or next((c for c in (language_code(v) for v in languages) if c), "")
-    return str(data.get("language") or "") == code
+    if str(data.get("language") or "") != code:
+        return False
+    if status != "ok":
+        return True  # empty text: no model output to go stale
+    if str(data.get("engine") or "") != "spacy":
+        return False
+    if str(data.get("engine_version") or "") != _engine_version():
+        return False
+    if data.get("semantic_identity_version") != SEMANTIC_IDENTITY_VERSION:
+        return False
+    model = _model_name(code) or ""
+    if str(data.get("model") or "") != model:
+        return False
+    if str(data.get("model_version") or "") != _model_version(model):
+        return False
+    return True
 
 
 def annotation_run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -443,14 +517,44 @@ def annotation_run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _current_annotation(record: dict[str, Any]) -> dict[str, Any] | None:
+    """The record's stored annotation when its computation identity is current.
+
+    Readers serve the term and candidate layers to projections, resolvers and
+    prompts; they must refuse payloads from an earlier annotation version, from
+    a text that grew past the annotated prefix, or from a different computation
+    identity - the same version, engine, engine-version, and semantic-identity
+    checks the reuse gate enforces - rather than present stale offsets or
+    surface forms as current. The gate's schema-fingerprint and language
+    checks need per-call context the readers do not receive and stay with it;
+    the gate remains the sole authority on recomputation.
+    """
+    data = record.get("nlp_candidates")
+    if not isinstance(data, dict) or data.get("version") != ANNOTATION_VERSION:
+        return None
+    if data.get("status") != "ok":
+        return None
+    text = str(record.get("text") or "")
+    if data.get("text_sha256") != text_digest(text):
+        return None
+    if data.get("text_length") != len(text):
+        return None
+    if str(data.get("engine") or "") != "spacy":
+        return None
+    if str(data.get("engine_version") or "") != _engine_version():
+        return None
+    if data.get("semantic_identity_version") != SEMANTIC_IDENTITY_VERSION:
+        return None
+    return data
+
+
 def current_terms(record: dict[str, Any]) -> list[dict[str, Any]] | None:
     """The record's term layer if it was computed from the current text, else None."""
-    data = record.get("nlp_candidates")
-    if not isinstance(data, dict) or data.get("status") != "ok" or "terms" not in data:
-        return None
-    if data.get("text_sha256") != text_digest(str(record.get("text") or "")):
+    data = _current_annotation(record)
+    if data is None or "terms" not in data:
         return None
     return [item for item in data.get("terms") or [] if isinstance(item, dict)]
+
 
 def current_field_candidates(
     record: dict[str, Any],
@@ -462,10 +566,8 @@ def current_field_candidates(
     them to prompt-only strings. The returned dictionaries are copies so callers
     cannot mutate the rebuildable annotation projection in place.
     """
-    data = record.get("nlp_candidates")
-    if not isinstance(data, dict) or data.get("status") != "ok":
-        return {}
-    if data.get("text_sha256") != text_digest(str(record.get("text") or "")):
+    data = _current_annotation(record)
+    if data is None:
         return {}
     wanted = {str(name) for name in field_names} if field_names is not None else None
     fields = data.get("fields")
@@ -477,12 +579,11 @@ def current_field_candidates(
         if (wanted is None or str(name) in wanted) and isinstance(values, list) and values
     }
 
+
 def prompt_hints(record: dict[str, Any], field_names: list[str]) -> dict[str, list[str]]:
     """Candidate surface forms for the given fields, for a prompt. Empty when not ok."""
-    data = record.get("nlp_candidates")
-    if not isinstance(data, dict) or data.get("status") != "ok":
-        return {}
-    if data.get("text_sha256") != text_digest(str(record.get("text") or "")):
+    data = _current_annotation(record)
+    if data is None:
         return {}  # the text changed since annotation; offsets and surface forms are stale
     fields = data.get("fields") or {}
     return {

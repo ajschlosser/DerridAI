@@ -30,6 +30,12 @@ undefined keep their latin-1 meaning. A hex-letter argument is tolerated as
 a non-standard producer variant and never consumes a fallback character;
 the inherent ambiguity - a decimal escape whose alternative character is a
 hex letter - is pinned in ``test_documented_hex_letter_ambiguity``.
+
+The decoder also honours the specification's scoping and delimiter rules:
+``\\ucN`` is scoped like a character property and restored when its group
+closes, the keyword-terminating space is consumed with the control word and
+never counted, an open fallback run ends at a group delimiter, and each
+surrogate half's alternative character follows it.
 """
 
 import sys
@@ -80,6 +86,25 @@ def test_documented_hex_letter_ambiguity():
     # or \'hh, never bare hex letters, so conformant documents decode
     # exactly.
     assert _rtf(r"x\u233ay") == f"x{chr(0x233a)}y"
+    # A fallback starting with a non-hex letter (the specification's own
+    # example) terminates the argument naturally: \u915 is decimal 915, 'G'
+    # is the skipped alternative character, and "Value" survives intact.
+    assert _rtf(r"Lab\u915GValue") == "LabΓValue"
+
+
+@pytest.mark.unit
+def test_hex_unicode_runs_are_capped_at_four_digits():
+    # A hex argument denotes at most one UTF-16 code unit, so a run longer
+    # than four digits is not swallowed whole: the first four digits form
+    # the code unit and the remainder returns to the stream as text. This
+    # keeps the escape from stealing the leading digits of a following
+    # word that happens to be entirely hex letters.
+    assert _rtf(r"\u00e8crire") == "ècrire"
+    assert _rtf(r"x\u1234abcdy") == f"x{chr(0x1234)}abcdy"
+    assert _rtf(r"\u1234a") == f"{chr(0x1234)}a"
+    # A negative argument is capped the same way: four digits after the
+    # sign, remainder returned as text, signed UTF-16 reading unchanged.
+    assert _rtf(r"x\u-abcd1234y") == f"x{chr(0x10000 - 0xABCD)}1234y"
 
 
 @pytest.mark.unit
@@ -99,6 +124,115 @@ def test_cp1252_undefined_bytes_keep_their_latin1_meaning(code: int):
 @pytest.mark.unit
 def test_signed_surrogate_pairs_combine():
     assert _rtf(r"\u-10179\u-8704? emoji") == "\U0001F600 emoji"
+
+
+@pytest.mark.unit
+def test_fallback_after_each_surrogate_half_is_skipped():
+    # A producer may write the alternative character after each half of a
+    # surrogate pair. The high half's fallback follows it (it must not
+    # survive as literal text), and the pair's fallback follows the pair -
+    # without either fallback eating the real text that comes next.
+    assert _rtf(r"\u-10179?\u-8704? emoji") == "\U0001F600 emoji"
+    # The escaped-byte form of the same fallback behaves identically.
+    assert _rtf(r"\u-10179\'3f\u-8704\'3f emoji") == "\U0001F600 emoji"
+    # A dangling high half still arms its fallback run before the replacement
+    # character is emitted for the unpaired half.
+    assert _rtf(r"\u-10179?x") == "\ufffdx"
+
+
+@pytest.mark.unit
+def test_uc_skip_count_is_scoped_to_its_group():
+    # Spec: \ucN values are scoped like character properties; on exiting the
+    # group the previous value is restored. A group-local \uc0 must not leak
+    # past its closing brace and suppress the outer default of one.
+    assert _rtf(r"{\uc0\u233}\u232? fin") == "éè fin"
+    assert _rtf(r"{\uc2\u233??}\u232? fin") == "éè fin"
+    # Nested scopes restore the enclosing scope's value, not the default.
+    assert _rtf(r"{\uc0{\uc2\u233??}\u232? fin}") == "éè? fin"
+
+
+@pytest.mark.unit
+def test_keyword_terminating_space_is_not_counted_as_fallback():
+    # Spec: a keyword-terminating space before the ANSI fallback characters
+    # is consumed with the control word and is not counted in the characters
+    # to skip. The fallback character after it is still skipped.
+    assert _rtf(r"\u233 ? fin") == "é fin"
+    # Only one space is the delimiter; a second space is a real character
+    # (and with \uc1 the first fallback character is that space).
+    assert _rtf(r"\u233  ? fin") == "é? fin"
+    # A hex-letter escape is a non-standard producer: the spec's delimiter
+    # convention cannot be assumed, so its following space is real text.
+    assert _rtf(r"Caf\u00e9 society") == "Café society"
+
+
+@pytest.mark.unit
+def test_fallback_run_ends_at_a_group_delimiter():
+    # Spec: if a scope delimiter is encountered while scanning skippable
+    # data, the skippable data ends before the delimiter - the budget never
+    # eats the brace, and whatever budget remains is void.
+    assert _rtf(r"\uc2\u233{ab}") == "éab"
+    assert _rtf(r"\u233?{ab}") == "éab"
+    assert _rtf(r"\u233{ab}cd") == "éabcd"
+
+
+def _cp1252_forms(phrase: str) -> list[str]:
+    """One phrase encoded through the three supported RTF text mechanisms.
+
+    Decimal ``\\u`` escapes with a ``?`` fallback, hex-letter ``\\u``
+    escapes, and cp1252 ``\\'hh`` bytes where cp1252 has the character.
+    A hex form is only unambiguous when it contains a hex letter: an
+    all-digit argument (U+0153's ``0153``, U+2018's ``2018``) is
+    indistinguishable from the decimal escape, and the spec makes ``\\u``
+    decimal, so those characters use the decimal form in every mechanism.
+    """
+    decimal: list[str] = []
+    hexed: list[str] = []
+    ansi: list[str] = []
+    for char in phrase:
+        code = ord(char)
+        if code < 128:
+            for form in (decimal, hexed, ansi):
+                form.append(char)
+            continue
+        decimal_form = f"\\u{code}?"
+        decimal.append(decimal_form)
+        hex_digits = f"{code:04x}"
+        hexed.append(f"\\u{hex_digits}" if any(c in "abcdef" for c in hex_digits) else decimal_form)
+        try:
+            ansi.append("\\'" + char.encode("cp1252").hex())
+        except UnicodeEncodeError:
+            ansi.append(decimal_form)
+    return decimal, hexed, ansi
+
+
+@pytest.mark.unit
+def test_multilingual_equivalence_across_escape_mechanisms():
+    # French ligatures and accents, German diacritics, and cp1252
+    # typographic punctuation, encoded three ways: extraction must agree
+    # character for character, with no fallback characters surviving.
+    phrases = (
+        "différance, écriture, œuvre",
+        "Größe, Müller, Straße",
+        "‘guillemets’ — 1900… €",
+    )
+    for phrase in phrases:
+        forms = _cp1252_forms(phrase)
+        results = [_rtf("".join(form)) for form in forms]
+        assert results[0] == phrase, (phrase, results[0])
+        assert results[1] == phrase, (phrase, results[1])
+        assert results[2] == phrase, (phrase, results[2])
+
+
+@pytest.mark.unit
+def test_non_latin_scripts_and_combining_marks_are_conserved():
+    # Greek, Cyrillic, and Arabic through decimal escapes; a combining
+    # diacritic must stay a combining sequence (no silent normalization);
+    # a supplementary-plane character arrives as a signed surrogate pair.
+    assert _rtf(r"\u955\u972\u947\u959\u962") == "λόγος"
+    assert _rtf(r"\u1046\u1076") == "Жд"  # Cyrillic
+    assert _rtf(r"\u1593\u1602") == "عق"  # Arabic
+    assert _rtf("e\\u769") == "e\u0301"  # e + combining acute, not NFC
+    assert _rtf(r"\u-10176\u-9216?x") == "\U00020000x"  # CJK ext. B pair
 
 
 @pytest.mark.unit

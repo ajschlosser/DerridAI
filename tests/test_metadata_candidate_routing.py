@@ -346,6 +346,9 @@ def test_graph_verify_fallback_joins_direct_inference_without_extra_fields():
     row = record()
     row["text"] = "Rousseau and Levinas."
     row["nlp_candidates"]["text_sha256"] = nlp_annotations.text_digest(row["text"])
+    # The stored payload binds the digest and the full length; a re-texted
+    # fixture must rebind both, exactly as a fresh annotation would.
+    row["nlp_candidates"]["text_length"] = len(row["text"])
     row["nlp_candidates"]["fields"]["persons"].append(
         {"text": "Levinas", "start": 13, "end": 20, "tag": "PERSON", "source": "ner"}
     )

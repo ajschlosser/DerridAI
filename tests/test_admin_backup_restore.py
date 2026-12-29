@@ -54,7 +54,7 @@ from app.auth import SESSION_COOKIE, auth_store  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.corpus_builder import pdf_corpus_repository  # noqa: E402
 from app.routers import admin as admin_router  # noqa: E402
-from app.services import store  # noqa: E402
+from app.services import llm_jobs, rag_jobs, store  # noqa: E402
 from app.system_store import system_store  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
@@ -155,6 +155,35 @@ def clean_restore_assets():
     yield pdf_path, meta_path
     pdf_path.unlink(missing_ok=True)
     meta_path.unlink(missing_ok=True)
+
+
+@pytest.fixture()
+def seeded_finished_job():
+    """A durable finished operation record a failed restore must not destroy.
+
+    Planted through the manager's own snapshot primitive and removed through
+    its public delete, so no other test's job state is touched.
+    """
+    job_id = "backup-restore-history-job"
+    assert (
+        llm_jobs.restore_snapshot(
+            [
+                {
+                    "id": job_id,
+                    "status": "succeeded",
+                    "owner": "1",
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                    "finished_at": "2026-01-01T00:00:01+00:00",
+                }
+            ]
+        )
+        == 1
+    )
+    yield job_id
+    try:
+        llm_jobs.delete(job_id)
+    except Exception:
+        pass
 
 
 def _workspace_payload(*, api_key: str = "") -> dict:
@@ -604,6 +633,51 @@ def test_full_backup_round_trip_preserves_every_domain(
 
 
 @pytest.mark.integration
+def test_restore_invalidates_corpus_write_tokens_and_fingerprint_memos(
+    client, seeded_users, seeded_corpus, seeded_build, clean_restore_assets
+):
+    """A corpus-domain restore must not leave pre-restore change state behind.
+
+    The restore replaces the corpus tree on disk under the long-lived
+    repository and manager. The in-memory per-Record write tokens and the
+    pass-learning fingerprint memos then describe content that no longer
+    exists: kept alive, they would judge a restored Record unchanged and
+    serve it pre-restore derivations. The restore must drop both.
+    """
+    from app.corpus_builder import pdf_corpus_builds
+
+    record_id = "record-backup-roundtrip"
+    # Simulate the state an enrichment task leaves behind on the pre-restore
+    # tree: the Record sits at write token 1 with its fingerprint memoized
+    # against that token.
+    with pdf_corpus_repository._lock:
+        pdf_corpus_repository._record_write_tokens.setdefault(BUILD_ID, {})[
+            record_id
+        ] = 1
+    pdf_corpus_builds._pass_learning_fingerprint_memo(BUILD_ID).put(
+        record_id, 1, "pre-restore-fingerprint"
+    )
+    try:
+        archive_bytes = _post_backup(client).content
+        restore = _post_restore(client, archive_bytes)
+        assert restore.status_code == 200
+        assert restore.json()["pdf_corpus_restored"] is True
+
+        # Neither change state survives the tree replacement.
+        assert pdf_corpus_repository.record_write_tokens(BUILD_ID) == {}
+        assert (
+            pdf_corpus_builds._pass_learning_fingerprint_memo(BUILD_ID).get(
+                record_id, 1
+            )
+            is None
+        )
+    finally:
+        with pdf_corpus_repository._lock:
+            pdf_corpus_repository._record_write_tokens.pop(BUILD_ID, None)
+        pdf_corpus_builds._pass_learning_fingerprint_memos.pop(BUILD_ID, None)
+
+
+@pytest.mark.integration
 def test_manifest_flags_provider_credentials_only_when_keys_are_present(client, monkeypatch):
     monkeypatch.setattr(
         admin_router,
@@ -624,7 +698,17 @@ def test_manifest_flags_provider_credentials_only_when_keys_are_present(client, 
 
 
 @pytest.mark.integration
-def test_restore_failure_rolls_back_every_domain(client, seeded_users, seeded_corpus):
+def test_restore_failure_during_auth_rolls_back_chroma_and_accounts(
+    client, seeded_users, seeded_corpus
+):
+    """An invalid role payload fails inside the auth block.
+
+    This test proves the early-failure path only: Chroma (replaced by nuke)
+    is rolled back and the live accounts are re-asserted. The full
+    every-domain guarantee — including the operation history, PDF asset, and
+    corpus tree restored after the auth block — is pinned by
+    test_restore_failure_midway_rolls_back_every_touched_domain below.
+    """
     collection_before = _collection_payload(seeded_corpus)
     bad_roles = [{"id": "BAD ROLE ID", "name": "bad", "permissions": []}]
     archive = _zip_bytes(
@@ -658,6 +742,328 @@ def test_restore_failure_rolls_back_every_domain(client, seeded_users, seeded_co
     # No credential-bearing temp snapshot may linger after the failure.
     assert not list(_tmp_roots().glob("restore-*"))
     assert not list(_tmp_roots().glob("rollback-*"))
+
+
+@pytest.mark.integration
+def test_restore_failure_midway_rolls_back_every_touched_domain(
+    client,
+    seeded_users,
+    seeded_corpus,
+    seeded_finished_job,
+    clean_restore_assets,
+    monkeypatch,
+):
+    """A failure after the auth block must undo every domain it touched.
+
+    Pre-fix, the operation-history, current-PDF, and corpus restores ran
+    after the rollback-protected block with no compensation: a manager
+    failure there left the vector store replaced, the finished job history
+    destroyed, and the previous PDF asset deleted, reported as a bare 400.
+    """
+    collection_before = _collection_payload(seeded_corpus)
+    pdf_path, meta_path = admin_router._restore_asset_paths()
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.write_bytes(b"%PDF-1.4 pre-restore asset that must survive")
+    meta_path.write_text(json.dumps({"filename": "before.pdf"}), encoding="utf-8")
+
+    real_restore = rag_jobs.restore_snapshot
+    calls = {"count": 0}
+
+    def flaky_restore(jobs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise RuntimeError("injected operations failure")
+        return real_restore(jobs)
+
+    monkeypatch.setattr(rag_jobs, "restore_snapshot", flaky_restore)
+
+    archive = _zip_bytes(
+        {
+            "manifest.json": json.dumps(_minimal_manifest()).encode(),
+            "workspace.json": json.dumps({"files": [], "prefs": {}}).encode(),
+            "operations.json": json.dumps(
+                {"llm": [], "llm_tool": [], "rag": [], "upsert": []}
+            ).encode(),
+        }
+    )
+    response = _post_restore(client, archive)
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "injected operations failure" in detail
+    assert "rolled back" in detail
+
+    # Chroma was replaced (nuke) and then rolled back: exact contents return.
+    names = [item.name for item in store.client.list_collections()]
+    assert seeded_corpus in names
+    corpus_after = _collection_payload(seeded_corpus)
+    assert corpus_after.keys() == collection_before.keys()
+    for record_id in collection_before:
+        before_doc, before_meta, before_embedding = collection_before[record_id]
+        after_doc, after_meta, after_embedding = corpus_after[record_id]
+        assert after_doc == before_doc
+        assert after_meta == before_meta
+        assert after_embedding == pytest.approx(before_embedding)
+
+    # The finished operation record the restore destroyed is back.
+    assert seeded_finished_job in [job.get("id") for job in llm_jobs.snapshot()]
+
+    # The previous current-PDF asset is back, not the restore's (absent) one.
+    assert pdf_path.read_bytes() == b"%PDF-1.4 pre-restore asset that must survive"
+    assert json.loads(meta_path.read_text(encoding="utf-8"))["filename"] == "before.pdf"
+
+    # Accounts survived, and no temp or rollback directory lingers.
+    usernames = {user["username"] for user in auth_store.snapshot_users()}
+    assert {ADMIN_USERNAME, RESEARCHER_USERNAME} <= usernames
+    assert not list(_tmp_roots().glob("restore-*"))
+    assert not list(_tmp_roots().glob("rollback-*"))
+
+
+@pytest.mark.integration
+def test_failed_restore_restores_the_previous_rag_concurrency_limit(
+    client, seeded_corpus, clean_restore_assets, monkeypatch
+):
+    """A restore that fails while applying the concurrency limit must undo it.
+
+    The backup's Ollama concurrency limit is applied to the live manager and
+    the shared capacity coordinator as the restore's last mutation. Like
+    every touched domain, a failure at that point must put the pre-restore
+    limit back; before the fix the limit was never snapshotted, so a failed
+    restore left the running limit silently changed.
+    """
+    original_limit = int(rag_jobs.concurrency_status()["ollama_max_concurrent"])
+    changed_limit = 5 if original_limit != 5 else 6
+    rag_jobs.set_ollama_limit(changed_limit)
+    try:
+        real_set = rag_jobs.set_ollama_limit
+
+        def failing_set(limit):
+            result = real_set(limit)
+            if int(limit) != changed_limit:
+                # The manager already holds the new value when the error
+                # surfaces, exactly as a partial application would.
+                raise RuntimeError("injected limit failure")
+            return result
+
+        monkeypatch.setattr(rag_jobs, "set_ollama_limit", failing_set)
+        archive = _zip_bytes(
+            {
+                "manifest.json": json.dumps(_minimal_manifest()).encode(),
+                "workspace.json": json.dumps(
+                    {
+                        "files": [],
+                        "prefs": {"appConfig": {"ollama_rag_concurrency": 3}},
+                    }
+                ).encode(),
+            }
+        )
+        response = _post_restore(client, archive)
+        assert response.status_code == 400
+        assert "injected limit failure" in response.json()["detail"]
+
+        # The pre-restore limit is back, not the backup's.
+        assert (
+            int(rag_jobs.concurrency_status()["ollama_max_concurrent"])
+            == changed_limit
+        )
+    finally:
+        # real_set bypasses the patched attribute, which is still in place
+        # until fixture teardown and would reject the restore value.
+        real_set(original_limit)
+
+
+@pytest.mark.integration
+def test_failed_restore_removes_roles_the_failed_restore_created(
+    client, seeded_users
+):
+    """A failed restore must not leave roles it created behind.
+
+    The role compensation upserts the pre-restore snapshot back, which
+    cannot remove a role the failed restore added. Roles absent from the
+    snapshot were created during the restore window, so they go — together
+    with their assignments and permissions.
+    """
+    assert "extra-role" not in auth_store.role_ids()
+    existing_roles = auth_store.snapshot_roles()
+    archive = _zip_bytes(
+        {
+            "manifest.json": json.dumps(_minimal_manifest()).encode(),
+            "workspace.json": json.dumps({"files": [], "prefs": {}}).encode(),
+            "roles.json": json.dumps(
+                existing_roles
+                + [{"id": "extra-role", "name": "Extra", "permissions": []}]
+            ).encode(),
+            # An invalid account: the users block fails after roles applied.
+            "users.json": json.dumps([{"username": "x"}]).encode(),
+        }
+    )
+    try:
+        response = _post_restore(client, archive)
+        assert response.status_code == 400
+        # The role the failed restore created is gone; the pre-existing
+        # roles are untouched.
+        assert "extra-role" not in auth_store.role_ids()
+        assert {role["id"] for role in existing_roles} <= auth_store.role_ids()
+    finally:
+        if "extra-role" in auth_store.role_ids():
+            auth_store.delete_role("extra-role")
+
+
+@pytest.mark.integration
+def test_restore_rejects_invalid_operations_before_touching_any_domain(
+    client, seeded_corpus, seeded_finished_job
+):
+    """An unparseable operations.json must be rejected before the first write.
+
+    Pre-fix, the archive was extracted, Chroma was nuked and re-restored, and
+    finished job history was destroyed BEFORE operations.json was even read —
+    the parse failure then arrived as a 400 over an already-mutated store.
+    """
+    collection_before = _collection_payload(seeded_corpus)
+    archive = _zip_bytes(
+        {
+            "manifest.json": json.dumps(_minimal_manifest()).encode(),
+            "workspace.json": json.dumps({"files": [], "prefs": {}}).encode(),
+            "operations.json": b"{ this is not valid json",
+        }
+    )
+    response = _post_restore(client, archive)
+    assert response.status_code == 400
+    assert "operations" in response.json()["detail"].lower()
+
+    # Nothing was mutated: the archive was rejected before any destructive step.
+    names = [item.name for item in store.client.list_collections()]
+    assert seeded_corpus in names
+    corpus_after = _collection_payload(seeded_corpus)
+    assert corpus_after.keys() == collection_before.keys()
+    assert seeded_finished_job in [job.get("id") for job in llm_jobs.snapshot()]
+
+
+@pytest.mark.integration
+def test_restore_rejects_declared_pdf_missing_from_archive(
+    client, clean_restore_assets
+):
+    """An archive that declares a current PDF it does not carry must be rejected.
+
+    Pre-fix, the previous asset was deleted first and the missing file was
+    then silently skipped, so a broken archive quietly destroyed the restored
+    PDF instead of failing the restore.
+    """
+    pdf_path, meta_path = admin_router._restore_asset_paths()
+    pdf_path.parent.mkdir(parents=True, exist_ok=True)
+    pdf_path.write_bytes(PDF_BYTES)
+    meta_path.write_text(json.dumps({"filename": "chapter.pdf"}), encoding="utf-8")
+
+    archive = _zip_bytes(
+        {
+            "manifest.json": json.dumps(
+                _minimal_manifest(
+                    current_pdf={"file": "assets/current.pdf", "filename": "chapter.pdf"}
+                )
+            ).encode(),
+            "workspace.json": json.dumps({"files": [], "prefs": {}}).encode(),
+            # Deliberately no assets/current.pdf member.
+        }
+    )
+    response = _post_restore(client, archive)
+    assert response.status_code == 400
+    assert "assets/current.pdf" in response.json()["detail"]
+
+    # The previously restored asset is untouched by a rejected restore.
+    assert pdf_path.read_bytes() == PDF_BYTES
+    served = client.get("/api/admin/restore/current-pdf")
+    assert served.status_code == 200
+    assert served.content == PDF_BYTES
+
+
+@pytest.mark.integration
+def test_restore_preserves_recovery_artifacts_when_rollback_fails(
+    client, seeded_corpus, monkeypatch
+):
+    """When compensation itself fails, artifacts must survive and be reported.
+
+    Pre-fix, rollback failures were logged only and the finally block deleted
+    the rollback directory unconditionally, destroying the only recovery
+    artifacts while reporting nothing about the failure.
+    """
+    real_chroma_restore = store.restore_logical_backup
+    chroma_calls = {"count": 0}
+
+    def flaky_chroma_restore(*args, **kwargs):
+        chroma_calls["count"] += 1
+        if chroma_calls["count"] == 2:  # the compensation call
+            raise RuntimeError("injected rollback failure")
+        return real_chroma_restore(*args, **kwargs)
+
+    monkeypatch.setattr(store, "restore_logical_backup", flaky_chroma_restore)
+
+    real_rag_restore = rag_jobs.restore_snapshot
+    rag_calls = {"count": 0}
+
+    def flaky_rag_restore(jobs):
+        rag_calls["count"] += 1
+        if rag_calls["count"] == 1:
+            raise RuntimeError("injected operations failure")
+        return real_rag_restore(jobs)
+
+    monkeypatch.setattr(rag_jobs, "restore_snapshot", flaky_rag_restore)
+
+    preserved_dirs: list[Path] = []
+    try:
+        archive = _zip_bytes(
+            {
+                "manifest.json": json.dumps(_minimal_manifest()).encode(),
+                "workspace.json": json.dumps({"files": [], "prefs": {}}).encode(),
+                "operations.json": json.dumps(
+                    {"llm": [], "llm_tool": [], "rag": [], "upsert": []}
+                ).encode(),
+            }
+        )
+        response = _post_restore(client, archive)
+        assert response.status_code == 400
+        detail = response.json()["detail"]
+        assert "injected operations failure" in detail
+        assert "rollback" in detail.lower()
+
+        # The recovery artifacts survive for manual recovery...
+        preserved_dirs = list(_tmp_roots().glob("rollback-*"))
+        assert len(preserved_dirs) == 1
+        assert str(preserved_dirs[0]) in detail
+
+        # ...but the credential-bearing extraction temp must not.
+        assert not list(_tmp_roots().glob("restore-*"))
+    finally:
+        for directory in preserved_dirs:
+            shutil.rmtree(directory, ignore_errors=True)
+
+
+@pytest.mark.integration
+def test_backup_and_restore_reject_concurrent_admission(client):
+    """Backup and restore must serialize: one at a time, conflict otherwise.
+
+    Pre-fix there was no admission lock at all: a second backup/restore could
+    interleave with the first, and a backup could read state mid-restore.
+    """
+    assert not admin_router._ADMISSION_LOCK.locked()
+    admin_router._ADMISSION_LOCK.acquire()
+    try:
+        backup = _post_backup(client)
+        assert backup.status_code == 409
+        assert "already in progress" in backup.json()["detail"]
+
+        archive = _zip_bytes(
+            {
+                "manifest.json": json.dumps(_minimal_manifest()).encode(),
+                "workspace.json": json.dumps({"files": [], "prefs": {}}).encode(),
+            }
+        )
+        restore = _post_restore(client, archive)
+        assert restore.status_code == 409
+        assert "already in progress" in restore.json()["detail"]
+    finally:
+        admin_router._ADMISSION_LOCK.release()
+
+    # After release, admission works again (the lock is not left broken).
+    assert _post_backup(client).status_code == 200
 
 
 # ---------------------------------------------------------------------------

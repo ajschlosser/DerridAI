@@ -487,6 +487,160 @@ def test_mutating_cached_output_cannot_corrupt_later_hits():
     assert second == ec.learn_from_pass([dict(row) for row in rows])
 
 
+def test_fingerprint_memo_reuses_unchanged_records_and_recomputes_written_ones(monkeypatch):
+    """The memo skips fingerprint work only when the write token proves nothing changed.
+
+    An enrichment task fingerprints every Record it folds; across a book-length
+    build that is quadratic even when every contribution is cached. The write
+    token is the change signal: equal means no committed write since the entry,
+    so the fingerprint is reused; changed means exactly that Record recomputes.
+    """
+    rows = _pass_learning_rows()
+    computed: list[str] = []
+    original = ec.pass_learning_record_fingerprint
+
+    def counting(record):
+        computed.append(str(record.get("record_id")))
+        return original(record)
+
+    monkeypatch.setattr(ec, "pass_learning_record_fingerprint", counting)
+    memo = ec.RecordFingerprintMemo()
+    tokens = {row["record_id"]: 3 for row in rows}
+
+    first = ec.cached_pass_learning(
+        [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
+        context_key="memo", fingerprint_memo=memo,
+        write_tokens=tokens, write_tokens_after=tokens,
+    )
+    assert computed == ["r1", "r2", "r3", "r4"]
+    assert len(memo) == 4
+
+    computed.clear()
+    second = ec.cached_pass_learning(
+        [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
+        context_key="memo", fingerprint_memo=memo,
+        write_tokens=tokens, write_tokens_after=tokens,
+    )
+    assert computed == []  # unchanged Records: no fingerprint work at all
+    assert second == first
+
+    tokens["r2"] = 4  # a committed write to exactly one Record
+    computed.clear()
+    third = ec.cached_pass_learning(
+        [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
+        context_key="memo", fingerprint_memo=memo,
+        write_tokens=tokens, write_tokens_after=tokens,
+    )
+    assert computed == ["r2"]
+    assert third == first  # same content: the same aggregate
+
+
+def test_fingerprint_memo_never_hits_or_stores_across_an_unstable_window(monkeypatch):
+    """A write landing between the two token snapshots voids the whole window.
+
+    The loaded row's true counter is ambiguous between the snapshots, so the
+    task recomputes and stores nothing: an entry whose token still matches
+    the stale pre-write snapshot is not reused for post-write content, and a
+    fingerprint computed from ambiguous content can never enter the memo.
+    """
+    rows = _pass_learning_rows()
+    computed: list[str] = []
+    original = ec.pass_learning_record_fingerprint
+
+    def counting(record):
+        computed.append(str(record.get("record_id")))
+        return original(record)
+
+    monkeypatch.setattr(ec, "pass_learning_record_fingerprint", counting)
+    memo = ec.RecordFingerprintMemo()
+    stable = {row["record_id"]: 3 for row in rows}
+    ec.cached_pass_learning(
+        [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
+        context_key="unstable", fingerprint_memo=memo,
+        write_tokens=stable, write_tokens_after=stable,
+    )
+    assert len(memo) == 4
+    computed.clear()
+
+    # r2 was written between the snapshots: token 3 before, 4 after.
+    after = dict(stable)
+    after["r2"] = 4
+    ec.cached_pass_learning(
+        [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
+        context_key="unstable", fingerprint_memo=memo,
+        write_tokens=stable, write_tokens_after=after,
+    )
+    # r2 recomputes even though its memo entry still matches the pre-write
+    # snapshot, and nothing new is stored for it.
+    assert computed == ["r2"]
+    assert memo.get("r2", 4) is None
+    assert memo.get("r2", 3) is not None  # the stable entry survives intact
+    assert len(memo) == 4
+
+
+def test_fingerprint_memo_requires_both_token_snapshots(monkeypatch):
+    """A caller passing only one snapshot gets no memo behavior at all.
+
+    The two-snapshot window is the safety condition; a single snapshot
+    cannot prove the loaded row matches its token, so the memo stays out of
+    the way entirely instead of half-guarding.
+    """
+    rows = _pass_learning_rows()
+    computed: list[str] = []
+    original = ec.pass_learning_record_fingerprint
+
+    def counting(record):
+        computed.append(str(record.get("record_id")))
+        return original(record)
+
+    monkeypatch.setattr(ec, "pass_learning_record_fingerprint", counting)
+    memo = ec.RecordFingerprintMemo()
+    tokens = {row["record_id"]: 3 for row in rows}
+    ec.cached_pass_learning(
+        [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
+        context_key="single", fingerprint_memo=memo, write_tokens=tokens,
+    )
+    assert computed == ["r1", "r2", "r3", "r4"]
+    assert len(memo) == 0
+
+
+def test_cached_pass_learning_with_memo_matches_direct_for_every_exclusion():
+    """Memoized fingerprints keep the aggregate identical to the direct pass."""
+    rows = _pass_learning_rows()
+    cache = ec.PassLearningContributionCache()
+    memo = ec.RecordFingerprintMemo()
+    tokens = {row["record_id"]: 7 for row in rows}
+    for excluded in [""] + [row["record_id"] for row in rows]:
+        subset = [dict(row) for row in rows if not excluded or row["record_id"] != excluded]
+        subset_tokens = {row["record_id"]: tokens[row["record_id"]] for row in subset}
+        assert ec.cached_pass_learning(
+            subset, cache=cache, context_key="memo-oracle",
+            fingerprint_memo=memo, write_tokens=subset_tokens,
+        ) == ec.learn_from_pass([dict(row) for row in subset])
+    # A Record missing from the token snapshot falls back to computing.
+    partial = {rid: tok for rid, tok in tokens.items() if rid != "r3"}
+    assert ec.cached_pass_learning(
+        [dict(row) for row in rows], cache=ec.PassLearningContributionCache(),
+        context_key="memo-oracle", fingerprint_memo=memo, write_tokens=partial,
+    ) == ec.learn_from_pass([dict(row) for row in rows])
+
+
+def test_fingerprint_memo_bounds_its_entries_and_never_matches_a_stale_token():
+    memo = ec.RecordFingerprintMemo(max_entries=2)
+    memo.put("a", 1, "fa")
+    memo.put("b", 1, "fb")
+    assert memo.get("a", 1) == "fa"
+    memo.put("c", 1, "fc")  # the least recently used entry goes
+    assert memo.get("b", 1) is None
+    assert memo.get("a", 1) == "fa"
+    assert memo.get("c", 1) == "fc"
+    # A changed token never returns an entry, even when the id matches.
+    memo.put("d", 5, "fd")
+    assert memo.get("d", 6) is None
+    assert memo.get("d", 5) == "fd"
+    assert len(memo) <= 2
+
+
 def test_global_store_promotes_only_generalizable_conventions_seen_in_several_builds(tmp_path: Path):
     """Names stay local; a role convention needs two builds with two confirmations each."""
     store = ec.GlobalLearningStore(tmp_path / "g.json")

@@ -40,7 +40,7 @@ import unicodedata
 import uuid
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
@@ -897,6 +897,13 @@ class PdfCorpusRepository:
         # idempotent and every writer already migrates, so re-running it on every read
         # of an unchanged payload was most of the cost of loading or saving a corpus.
         self._migration_fixed_points: set[tuple[bytes, bytes]] = set()
+        # Per-Record payload-write counters, maintained in memory and bumped under
+        # _lock by every committed write (save_records, update_record, reconcile).
+        # They let consumers validate cached derivations cheaply: an equal counter
+        # proves no committed write since, a changed one proves the cache may be
+        # stale. Counters reset with the process; a fresh instance starts every
+        # Record at zero, which only ever forces recomputation.
+        self._record_write_tokens: dict[str, dict[str, int]] = {}
         self._metadata_projection_callback: Callable[[str], None] | None = None
         self._initialized_record_databases: dict[str, tuple[int, int, int]] = {}
         # A cold JSONL -> SQLite bootstrap creates the database file before its
@@ -950,11 +957,17 @@ class PdfCorpusRepository:
             illegibility = 0.0
         digest = hashlib.sha256(data).hexdigest()
         # Default PDF uploads keep the historical content-addressed id.
-        extraction_contract = (
-            "source-extraction-v3-word-speakers"
-            if kind == "audio"
-            else "source-extraction-v2"
-        )
+        if kind == "audio":
+            extraction_contract = "source-extraction-v3-word-speakers"
+        elif kind == "rtf":
+            # The decoder now honours group-scoped \ucN counts, the
+            # keyword-terminating space, per-half surrogate fallbacks, and
+            # the four-digit hex cap; assets extracted before that decode
+            # to different text and must not be served for a reimport of
+            # the same bytes.
+            extraction_contract = "source-extraction-v3-rtf-unicode-fidelity"
+        else:
+            extraction_contract = "source-extraction-v2"
         identity = digest
         if kind != "pdf" or ocr_mode != "auto" or illegibility:
             identity = hashlib.sha256(
@@ -2159,6 +2172,43 @@ class PdfCorpusRepository:
         self._remember_fixed_point(migrated_payload, signature)
         return migrated, migrated_payload
 
+    def _bump_record_write_tokens(self, build_id: str, record_ids: Iterable[str]) -> None:
+        """Count committed payload writes per Record. The caller holds _lock.
+
+        Every committed write of a Record's payload raises its counter, whether
+        the write touched content consumers of the payload read or not; the
+        counter is a change signal, not a content summary.
+        """
+        tokens = self._record_write_tokens.setdefault(build_id, {})
+        for record_id in record_ids:
+            if record_id:
+                tokens[record_id] = tokens.get(record_id, 0) + 1
+
+    def record_write_tokens(self, build_id: str) -> dict[str, int]:
+        """Snapshot of the per-Record payload-write counters, under the repository lock.
+
+        A consumer that reuses per-Record derivations brackets its Rows load
+        with two snapshots, taken BEFORE and AFTER the load: counters only
+        move forward, so a Record equal in both was not written during the
+        load and a derivation validated against the counter may be reused,
+        while one that moved has ambiguous content and must be recomputed.
+        Records absent from the snapshot read as zero and behave the same way.
+        """
+        with self._lock:
+            return dict(self._record_write_tokens.get(build_id) or {})
+
+    def invalidate_record_write_tokens(self) -> None:
+        """Forget every per-Record write counter.
+
+        Used when the corpus tree is replaced outside the repository's own
+        write path — an administrative restore, for example. The counters
+        then describe content that no longer exists, and keeping them would
+        let cached derivations validated against them be reused for restored
+        content. Clearing them only ever forces recomputation.
+        """
+        with self._lock:
+            self._record_write_tokens.clear()
+
     def save_records(self, build_id: str, records: list[dict[str, Any]]) -> None:
         """Atomically persist the record store.
 
@@ -2210,6 +2260,9 @@ class PdfCorpusRepository:
                 )
                 self._ensure_review_projection(connection, build_id, rebuild=True)
                 connection.commit()
+            self._bump_record_write_tokens(
+                build_id, (str(record.get("record_id") or "") for record in records)
+            )
             self._set_records_projection_state(build_id, dirty=False)
             self._invalidate_review_records_cache(build_id)
         # Semantic maps are System Data. Invalidate by generation in O(1);
@@ -2274,6 +2327,7 @@ class PdfCorpusRepository:
                     raise RuntimeError("Committed Record requires a matching review queue row.")
                 state_version = int(version[0])
                 connection.commit()
+            self._bump_record_write_tokens(build_id, [record_id])
             self._remember_fixed_point(payload, self._schema_signature(self._record_schema(build_id)))
             self._invalidate_review_records_cache(build_id)
         # Committed single-record write (not a per-batch build write): readers may hold stale text.
@@ -2363,6 +2417,11 @@ class PdfCorpusRepository:
             connection,
             [(ordinal, record) for ordinal, record, _payload in changed],
             schema=self._record_schema(build_id),
+        )
+        # Both callers hold _lock; a failed commit after this point only
+        # over-invalidates cached derivations, which recomputes safely.
+        self._bump_record_write_tokens(
+            build_id, (str(record["record_id"]) for _ordinal, record, _payload in changed)
         )
 
     def _reconcile_records_optimistic(
@@ -3345,7 +3404,9 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     audience=audience,
                 )
             elif scope_type == "work":
-                payload = index.work_sources().get(scope_id)
+                # Scoped projection: compute only the requested Work's
+                # sources, never the corpus-wide bulk map.
+                payload = index.work_source(scope_id)
                 if payload is None:
                     raise KeyError(scope_id)
                 system_store.put_semantic_map_projection(

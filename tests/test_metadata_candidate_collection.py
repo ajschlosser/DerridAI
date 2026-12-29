@@ -47,7 +47,11 @@ def record():
         "source_spans": [{"block_id": "b1"}], "text": TEXT,
         "nlp_candidates": {
             "status": "ok", "engine": "spacy", "model": "test",
+            "engine_version": nlp_annotations._engine_version(),
+            "semantic_identity_version": nlp_annotations.SEMANTIC_IDENTITY_VERSION,
+            "version": nlp_annotations.ANNOTATION_VERSION,
             "text_sha256": nlp_annotations.text_digest(TEXT),
+            "text_length": len(TEXT),
             "fields": {"persons": [{"text": "Rousseau", "start": 0, "end": 8, "tag": "PERSON", "source": "ner"}]},
         },
     }

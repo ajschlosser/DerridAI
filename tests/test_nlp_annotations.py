@@ -101,6 +101,30 @@ def test_hints_go_stale_when_the_text_changes(fake_pipeline):
     assert nlp.prompt_hints(record, ["position_holder"]) == {}
 
 
+def test_readers_refuse_payloads_from_another_computation_identity(fake_pipeline):
+    """The readers enforce the reuse gate's computation identity, not just its text binding.
+
+    A payload written by a different engine generation or semantic-identity
+    generation describes different analysis even when the annotation version
+    and text binding match. Serving it as current would present stale surface
+    forms; the readers must refuse it exactly as the gate refuses reuse.
+    """
+    record = {"text": TEXT, "region_language": ["English"]}
+    nlp.annotate_record(record, SCHEMA)
+    assert nlp.prompt_hints(record, ["position_holder"]) == {"position_holder": ["Rousseau"]}
+
+    mutations = {
+        "engine": "booknlp",
+        "engine_version": "0.0.0-other-generation",
+        "semantic_identity_version": nlp.SEMANTIC_IDENTITY_VERSION + 1,
+    }
+    for key, value in mutations.items():
+        mutated = dict(record)
+        mutated["nlp_candidates"] = {**record["nlp_candidates"], key: value}
+        assert nlp.prompt_hints(mutated, ["position_holder"]) == {}, key
+        assert nlp.current_field_candidates(mutated, {"position_holder"}) == {}, key
+
+
 def test_structured_field_candidates_are_current_scoped_and_copied(fake_pipeline):
     record = {"text": TEXT, "region_language": ["English"]}
     result = nlp.annotate_record(record, SCHEMA)
@@ -164,6 +188,100 @@ def test_truncated_annotation_reports_its_partial_coverage(fake_pipeline):
     assert result["truncated"] is True
     summary = nlp.annotation_run_summary([result])
     assert summary["records_truncated"] == 1
+
+
+def test_gate_rejects_annotations_bound_to_another_model(fake_pipeline, monkeypatch):
+    # A dedicated pack installed after a fallback-model annotation was
+    # stored: the reuse gate must compare the effective model, so the
+    # fallback result is recomputed instead of surviving the install.
+    record = {"text": TEXT, "region_language": ["German"]}
+    monkeypatch.setattr(
+        nlp, "_model_name", lambda language: "xx_ent_wiki_sm (multilingual fallback)"
+    )
+    nlp.annotate_record(record, SCHEMA)
+    assert nlp.annotations_current(record, SCHEMA)
+
+    monkeypatch.setattr(nlp, "_model_name", lambda language: "spacy-de-deep (language pack)")
+    assert not nlp.annotations_current(record, SCHEMA)
+    nlp.annotate_record(record, SCHEMA)
+    assert nlp.annotations_current(record, SCHEMA)
+    assert record["nlp_candidates"]["model"] == "spacy-de-deep (language pack)"
+
+
+def test_gate_rejects_after_engine_version_change(fake_pipeline, monkeypatch):
+    record = {"text": TEXT, "region_language": ["English"]}
+    monkeypatch.setattr(nlp, "_engine_version", lambda: "3.8.7")
+    nlp.annotate_record(record, SCHEMA)
+    assert nlp.annotations_current(record, SCHEMA)
+    monkeypatch.setattr(nlp, "_engine_version", lambda: "3.9.0")
+    assert not nlp.annotations_current(record, SCHEMA)
+
+
+def test_gate_rejects_when_the_model_package_version_changes(fake_pipeline, monkeypatch):
+    # Same reported model name, upgraded distribution: the annotation output
+    # can differ, so the package version is part of the computation binding.
+    record = {"text": TEXT, "region_language": ["English"]}
+    monkeypatch.setattr(nlp, "_model_version", lambda name: "3.8.0")
+    nlp.annotate_record(record, SCHEMA)
+    assert nlp.annotations_current(record, SCHEMA)
+    monkeypatch.setattr(nlp, "_model_version", lambda name: "3.9.0")
+    assert not nlp.annotations_current(record, SCHEMA)
+
+
+def test_gate_rejects_when_semantic_identity_version_changes(fake_pipeline, monkeypatch):
+    # Term identity keys are derived under SEMANTIC_IDENTITY_VERSION; a
+    # bump must not let old identity keys ride along as current.
+    record = {"text": TEXT, "region_language": ["English"]}
+    nlp.annotate_record(record, SCHEMA)
+    assert nlp.annotations_current(record, SCHEMA)
+    monkeypatch.setattr(nlp, "SEMANTIC_IDENTITY_VERSION", 99)
+    assert not nlp.annotations_current(record, SCHEMA)
+
+
+def test_gate_rejects_when_text_outgrows_the_annotated_prefix(fake_pipeline):
+    # The digest covers only the first MAX_TEXT_CHARS. A grown tail keeps
+    # the prefix digest, so length must bind too: without it a
+    # truncated=False annotation is presented as complete coverage.
+    # Exactly MAX_TEXT_CHARS, and it must contain the fixture's entity names.
+    record = {"text": "Rousseau left Geneva quietly. " * 666 + "Rousseau left Geneva",
+              "region_language": ["English"]}
+    assert len(record["text"]) == nlp.MAX_TEXT_CHARS
+    result = nlp.annotate_record(record, SCHEMA)
+    assert result["truncated"] is False
+    assert nlp.annotations_current(record, SCHEMA)
+
+    record["text"] += "a"
+    assert result["truncated"] is False  # the stored payload still claims full coverage
+    assert not nlp.annotations_current(record, SCHEMA)
+
+
+def test_readers_reject_legacy_versions_and_grown_text():
+    # A pre-version payload (no version/length binding) must not be served
+    # as current by the bounded readers.
+    legacy = {
+        "status": "ok",
+        "text_sha256": nlp.text_digest(TEXT),
+        "fields": {},
+        "terms": [],
+    }
+    record = {"text": TEXT, "nlp_candidates": legacy}
+    assert nlp.current_terms(record) is None
+    assert nlp.current_field_candidates(record) == {}
+    assert nlp.prompt_hints(record, ["position_holder"]) == {}
+
+    # A versioned payload whose text grew past the annotated prefix: the
+    # prefix digest still matches, the length binding must refuse.
+    payload = {
+        "status": "ok",
+        "version": nlp.ANNOTATION_VERSION,
+        "text_sha256": nlp.text_digest("mot " * 5000),
+        "text_length": nlp.MAX_TEXT_CHARS,
+        "fields": {},
+        "terms": [],
+    }
+    record = {"text": "mot " * 5000 + "a", "nlp_candidates": payload}
+    assert nlp.current_terms(record) is None
+    assert nlp.current_field_candidates(record) == {}
 
 
 def test_missing_model_is_reported_not_silently_empty(monkeypatch):

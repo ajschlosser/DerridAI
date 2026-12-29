@@ -36,9 +36,12 @@ def _record() -> dict:
         "nlp_candidates": {
             "status": "ok",
             "engine": "spacy",
-            "engine_version": "3.8.7",
+            "engine_version": app.nlp_annotations._engine_version(),
+            "semantic_identity_version": app.nlp_annotations.SEMANTIC_IDENTITY_VERSION,
             "model": "en_core_web_lg",
+            "version": app.nlp_annotations.ANNOTATION_VERSION,
             "text_sha256": app.nlp_annotations.text_digest(TEXT),
+            "text_length": len(TEXT),
             "fields": {
                 "persons": [
                     {
@@ -112,7 +115,7 @@ def test_safe_direct_ner_indexing_candidates_become_unreviewed_assertions():
         "source": "ner",
         "text_sha256": app.nlp_annotations.text_digest(TEXT),
         "engine": "spacy",
-        "engine_version": "3.8.7",
+        "engine_version": app.nlp_annotations._engine_version(),
         "model": "en_core_web_lg",
     }]
     assert persons.legacy_metadata["candidate_only"] is True
@@ -131,9 +134,12 @@ def test_crowded_direct_ner_set_is_deferred_to_semantic_indexing():
         "nlp_candidates": {
             "status": "ok",
             "engine": "spacy",
-            "engine_version": "3.8.7",
+            "engine_version": app.nlp_annotations._engine_version(),
+            "semantic_identity_version": app.nlp_annotations.SEMANTIC_IDENTITY_VERSION,
             "model": "en_core_web_lg",
+            "version": app.nlp_annotations.ANNOTATION_VERSION,
             "text_sha256": app.nlp_annotations.text_digest(text),
+            "text_length": len(text),
             "fields": {
                 "persons": [
                     {

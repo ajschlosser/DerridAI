@@ -29,7 +29,12 @@ from types import SimpleNamespace
 import pytest
 from app.enrichment_ledger import ACCEPTED, UNRESOLVED
 from app.metadata_schema import default_schema
-from app.nlp_annotations import record_terms, text_digest
+from app.nlp_annotations import (
+    ANNOTATION_VERSION,
+    _engine_version,
+    record_terms,
+    text_digest,
+)
 from app.record_semantic_map import record_semantic_map, semantic_node_neighborhood
 from app.semantic_content_graph import build_semantic_content_graph
 from app.semantic_identity import SEMANTIC_IDENTITY_VERSION, set_default_lemmatizer
@@ -241,7 +246,7 @@ def test_terms_join_nodes_by_identity_and_keep_exact_spans(lemmatizer):
     text = "He spoke of pushing boundaries and of J.P. Dingus."
     terms = [term(text, "pushing boundaries", "push boundary", "pos", "VERB+NOUN"), term(text, "J.P. Dingus", "j p dingus", "ner", "PERSON")]
     record = {**unreviewed("r1", concepts=["push boundaries"], persons=["JP Dingus"]), "text": text,
-              "nlp_candidates": {"status": "ok", "terms": terms, "text_sha256": text_digest(text)}}
+              "nlp_candidates": {"status": "ok", "terms": terms, "version": ANNOTATION_VERSION, "engine": "spacy", "engine_version": _engine_version(), "semantic_identity_version": SEMANTIC_IDENTITY_VERSION, "text_sha256": text_digest(text), "text_length": len(text)}}
     graph = build_semantic_content_graph([record], schema=default_schema())
     view = record_semantic_map(graph, [record], "r1")
     by_text = {m["text"]: m for m in view["mentions"]}
@@ -259,7 +264,7 @@ def test_unmatched_equivalent_terms_share_one_term_node_and_unknown_ones_do_not(
     terms[1] = {**term(text, "boundary;", "boundary", "pos", "NOUN")}
     terms[1]["end"] -= 1
     terms[1]["text"] = "boundary"
-    record = {**unreviewed("r1"), "text": text, "nlp_candidates": {"status": "ok", "terms": terms, "text_sha256": text_digest(text)}}
+    record = {**unreviewed("r1"), "text": text, "nlp_candidates": {"status": "ok", "terms": terms, "version": ANNOTATION_VERSION, "engine": "spacy", "engine_version": _engine_version(), "semantic_identity_version": SEMANTIC_IDENTITY_VERSION, "text_sha256": text_digest(text), "text_length": len(text)}}
     view = record_semantic_map(build_semantic_content_graph([record]), [record], "r1")
     ids = [m["node_id"] for m in view["mentions"]]
     assert ids[0] == ids[1] != ids[2]
