@@ -14,24 +14,97 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Bound untrusted source parsing before invoking format-specific extractors."""
+"""Bound untrusted source parsing and fetch targets before format-specific extractors run."""
 
 from __future__ import annotations
 
 import io
+import ipaddress
 import platform
 import re
+import socket
 import subprocess
 import warnings
 import zipfile
 from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
+from urllib.parse import urlparse
 from xml.etree import ElementTree as ET
 
 MAX_SOURCE_BYTES = 32 * 1024 * 1024
 MAX_XML_BYTES = 8 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
 MAX_IMAGE_PIXELS = 20_000_000
+
+# Redirect hops a researcher-supplied source URL may follow; every hop is
+# re-validated against the address policy below, so the cap only bounds work.
+SOURCE_URL_MAX_REDIRECTS = 10
+
+
+def is_blocked_network_address(address: str) -> bool:
+    """True unless ``address`` is a globally routable unicast address.
+
+    Refuses every internal or special-purpose range — loopback, RFC1918,
+    link-local (including the cloud metadata address 169.254.169.254),
+    unique-local IPv6, multicast, reserved, and unspecified — plus the
+    IPv4-mapped IPv6 forms of them. A string that is not an address at all is
+    refused too: callers validate addresses, not names.
+    """
+    try:
+        ip = ipaddress.ip_address(address)
+    except ValueError:
+        return True
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    if not ip.is_global:
+        return True
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
+
+
+def validate_source_url_target(url: str) -> str:
+    """Normalize a researcher-supplied source URL and refuse internal targets.
+
+    The scheme must be http(s), the host must resolve (IP literals need no
+    DNS), and every resolved address must be globally routable. This closes
+    the window in which a researcher-supplied URL — or a redirect from one —
+    could reach the server's own loopback API, cloud metadata, or the local
+    network. Resolution here and the transport's later resolution are
+    separate, so a rebinding DNS answer between the two remains a
+    theoretical window; the provider paths (Gutenberg, Wikisource) pin
+    hosts instead of addresses.
+    """
+    parsed = urlparse(str(url or "").strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ValueError("Source URL must be an http(s) address.")
+    host = parsed.hostname
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        try:
+            answers = socket.getaddrinfo(host, None)
+        except (OSError, UnicodeError):
+            raise ValueError(
+                f"The source URL host {host!r} could not be resolved."
+            ) from None
+        blocked = not answers or any(
+            is_blocked_network_address(str(answer[4][0])) for answer in answers
+        )
+    else:
+        blocked = is_blocked_network_address(host)
+    if blocked:
+        raise ValueError(
+            "Source URLs must resolve to public addresses; internal "
+            f"targets are refused (host {host!r})."
+        )
+    return parsed.geturl()
 
 
 def check_size(data: bytes, maximum: int = MAX_SOURCE_BYTES) -> None:

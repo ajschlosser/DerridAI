@@ -48,7 +48,11 @@ from .source_provider import (
     ProgressCallback,
     ProviderHttp,
 )
-from .source_safety import MAX_SOURCE_BYTES
+from .source_safety import (
+    MAX_SOURCE_BYTES,
+    SOURCE_URL_MAX_REDIRECTS,
+    validate_source_url_target,
+)
 
 # Wikisource moved to its own provider module; these names stay importable from here.
 from .source_wikisource import (  # noqa: F401
@@ -288,19 +292,38 @@ def fetch_source_url(url: str, *, max_bytes: int) -> tuple[bytes, str, str]:
     wiki_title = _wikisource_page_title(parsed)
     if wiki_title:
         return fetch_wikisource_page(parsed, wiki_title, max_bytes=max_bytes)
-    with httpx.stream(
-        "GET", parsed.geturl(), timeout=45.0, follow_redirects=True,
-        headers={"User-Agent": _USER_AGENT},
-    ) as response:
-        response.raise_for_status()
-        content_type = response.headers.get("content-type", "")
-        chunks: list[bytes] = []
-        total = 0
-        for chunk in response.iter_bytes():
-            total += len(chunk)
-            if total > max_bytes:
-                raise ValueError("The URL exceeds the upload size limit.")
-            chunks.append(chunk)
+    # Validate the target before connecting, then follow redirects manually:
+    # every hop is re-validated, so a public host cannot bounce the fetch at
+    # the server's own API, a metadata address, or the local network.
+    target = validate_source_url_target(parsed.geturl())
+    chunks: list[bytes] = []
+    total = 0
+    content_type = ""
+    for _ in range(SOURCE_URL_MAX_REDIRECTS + 1):
+        with httpx.stream(
+            "GET", target, timeout=45.0, follow_redirects=False,
+            headers={"User-Agent": _USER_AGENT},
+        ) as response:
+            if response.is_redirect:
+                location = response.headers.get("location", "")
+                if not location:
+                    response.raise_for_status()
+                    break
+                target = validate_source_url_target(str(response.url.join(location)))
+                continue
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "")
+            for chunk in response.iter_bytes():
+                total += len(chunk)
+                if total > max_bytes:
+                    raise ValueError("The URL exceeds the upload size limit.")
+                chunks.append(chunk)
+            break
+    else:
+        raise ValueError(
+            f"The source URL was redirected too many times "
+            f"(limit: {SOURCE_URL_MAX_REDIRECTS} hops)."
+        )
     name = unquote(Path(parsed.path).name) or "source"
     if "." not in name:
         kind = content_type.split(";", 1)[0].lower()
