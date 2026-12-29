@@ -129,6 +129,43 @@ def test_record_terms_are_exact_spans_computed_without_tagged_fields(fake_pipeli
     assert nlp.current_terms(record) is None
 
 
+def test_annotations_current_gates_reuse_on_text_schema_and_language(fake_pipeline):
+    record = {"text": TEXT, "region_language": ["English"]}
+    nlp.annotate_record(record, SCHEMA)
+    assert nlp.annotations_current(record, SCHEMA)
+
+    record["text"] = TEXT + " again"
+    assert not nlp.annotations_current(record, SCHEMA)
+    record["text"] = TEXT
+
+    retagged = NS(fields=[
+        NS(name="position_holder", pos_tags=[], ner_tags=["PERSON", "ORG"]),
+    ])
+    assert not nlp.annotations_current(record, retagged)
+    assert not nlp.annotations_current(record, SCHEMA, language="French")
+    assert nlp.annotations_current(record, SCHEMA)
+
+
+def test_unavailable_annotations_are_retried_never_reused(monkeypatch):
+    monkeypatch.setattr(nlp, "load_pipeline", lambda language: None)
+    record = {"text": TEXT, "region_language": ["English"]}
+    result = nlp.annotate_record(record, SCHEMA)
+    assert result["status"] == "unavailable"
+    # A model that was missing at annotation time may be installed now.
+    assert not nlp.annotations_current(record, SCHEMA)
+
+
+def test_truncated_annotation_reports_its_partial_coverage(fake_pipeline):
+    # 13-char units so the 20000-char cut lands mid-word, never on a space.
+    record = {"text": "RousseauGeneva " * 1600, "region_language": ["English"]}
+    assert len(record["text"]) > nlp.MAX_TEXT_CHARS
+    result = nlp.annotate_record(record, SCHEMA)
+    assert result["status"] == "ok"
+    assert result["truncated"] is True
+    summary = nlp.annotation_run_summary([result])
+    assert summary["records_truncated"] == 1
+
+
 def test_missing_model_is_reported_not_silently_empty(monkeypatch):
     monkeypatch.setattr(nlp, "load_pipeline", lambda language: None)
     record = {"text": TEXT, "region_language": ["fr"]}

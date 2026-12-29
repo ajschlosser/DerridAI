@@ -857,6 +857,140 @@ def _rtf_page_breaks(raw: str) -> tuple[str, list[str] | None, str | None]:
     return "\f".join(chunks), [str(label) for label in labels], pattern
 
 
+def _skip_alternative_characters(text: str, budget: int) -> tuple[str, int]:
+    """Drop up to ``budget`` fallback characters from the front of ``text``.
+
+    A leading form feed is a page-break marker inserted by ``_rtf_page_breaks``:
+    structural. An open budget at that point means the producer omitted the
+    fallback before a chunk boundary, so the budget is dropped and the marker
+    kept — the next page's first character is real text, not the missing
+    fallback.
+    """
+    if budget <= 0 or not text:
+        return text, budget
+    if text.startswith("\f"):
+        return text, 0
+    return text[budget:], 0
+
+
+# One RTF text-stream token: the \ucN skip count, the \uNNNN escape, the \'hh
+# ANSI byte escape, any other control word (passed through untouched so the
+# caller's stripper still sees it), or a stray backslash (passed through too).
+_RTF_TEXT_ESCAPE = re.compile(
+    r"\\uc(-?\d+) ?"
+    r"|\\u(-?[0-9a-fA-F]+)"
+    r"|\\'([0-9a-fA-F]{2})"
+    r"|\\[a-zA-Z]+-?\d* ?"
+    r"|\\'?"
+)
+
+
+def _rtf_ansi_byte(code: int) -> str:
+    """Map one ``\\'hh`` byte through cp1252, the RTF ANSI convention.
+
+    The five bytes cp1252 leaves undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) keep
+    their latin-1 (C1) meaning, as the specification's fallback requires.
+    """
+    try:
+        return bytes([code]).decode("cp1252")
+    except UnicodeDecodeError:
+        return bytes([code]).decode("latin-1")
+
+
+def _rtf_decode_text_escapes(raw: str) -> str:
+    """Decode ``\\uNNNN`` and ``\\'hh`` text escapes; other control words pass through.
+
+    ``\\uNNNN`` is decimal per the RTF specification, where a negative value is
+    a signed UTF-16 code unit (how Word writes surrogate halves). Each decimal
+    escape is followed by ``\\ucN`` alternative characters (default 1) that
+    carry no meaning: they are skipped, counting literal characters and
+    ``\\'hh`` escapes only. Other control words pass through untouched (the
+    caller's stripper removes them) and never consume the skip budget, so
+    ``\\u233\\tab?`` keeps ``\\tab`` and drops the ``?``. Unpaired surrogates
+    become U+FFFD.
+
+    An argument containing hex letters is read as hexadecimal, the tolerated
+    non-standard variant; such an escape consumes no fallback character,
+    because a producer leaving the spec cannot be assumed to follow the
+    fallback convention. The inherent ambiguity: a decimal escape whose
+    alternative character happens to be a hex letter (``\\u233a``) is read as
+    the hex value instead. Word-family fallbacks are ``?`` or ``\\'hh``, never
+    bare hex letters, so spec-conformant documents decode exactly.
+    """
+    out: list[str] = []
+    skip = 0  # alternative characters still to discard after a \u escape
+    next_skip = 1  # \ucN default per the RTF specification
+    pending_high = 0  # high surrogate awaiting its low half
+    pos = 0
+    for match in _RTF_TEXT_ESCAPE.finditer(raw):
+        is_hex_variant = False
+        if match.group(1) is not None:  # \ucN
+            kind, code = "uc", int(match.group(1))
+        elif match.group(2) is not None:  # \uNNNN
+            kind = "u"
+            argument = match.group(2)
+            try:
+                code = int(argument)  # spec decimal; negative = signed UTF-16 unit
+            except ValueError:
+                code = int(argument, 16)  # hex-letter variant
+                is_hex_variant = True
+            if code < 0:
+                code += 0x10000
+        elif match.group(3) is not None:  # \'hh
+            kind, code = "byte", int(match.group(3), 16)
+        else:  # any other control word, or a stray backslash
+            kind, code = "passthrough", 0
+        is_low = kind == "u" and 0xDC00 <= code <= 0xDFFF
+        if pending_high and not is_low:
+            out.append("\ufffd")  # the dangling high surrogate ends here
+            pending_high = 0
+        segment = raw[pos:match.start()]
+        if skip:
+            segment, skip = _skip_alternative_characters(segment, skip)
+        out.append(segment)
+        pos = match.end()
+        if kind == "passthrough":
+            out.append(match.group())
+            continue
+        if kind == "uc":
+            next_skip = max(0, code)
+            continue
+        if kind == "byte":
+            if skip:
+                skip -= 1  # this escape is the alternative character
+                continue
+            out.append(_rtf_ansi_byte(code))
+            continue
+        # kind == "u"
+        if 0xD800 <= code <= 0xDBFF:
+            pending_high = code
+            continue
+        if is_low:
+            if pending_high:
+                out.append(chr(0x10000 + (pending_high - 0xD800) * 0x400 + (code - 0xDC00)))
+            else:
+                out.append("\ufffd")  # low surrogate with no high half
+            pending_high = 0
+            if not is_hex_variant:
+                skip = next_skip
+            continue
+        if not 0 <= code <= 0x10FFFF:
+            out.append("\ufffd")  # not a Unicode code point at all
+            if not is_hex_variant:
+                skip = next_skip
+            continue
+        out.append(chr(code))
+        if not is_hex_variant:
+            skip = next_skip
+    if pending_high:
+        out.append("\ufffd")
+    tail = raw[pos:]
+    if skip:
+        tail, _ = _skip_alternative_characters(tail, skip)
+    out.append(tail)
+    return "".join(out)
+
+
 def rtf_to_text(data: bytes) -> tuple[str, dict[str, Any]]:
     validate_rtf(data)
     raw = data.decode("latin-1", errors="replace")
@@ -871,7 +1005,7 @@ def rtf_to_text(data: bytes) -> tuple[str, dict[str, Any]]:
         embedded["author"] = _rtf_plain(author.group(1))
     if title:
         embedded["title"] = _rtf_plain(title.group(1))
-    text = re.sub(r"\\'([0-9a-fA-F]{2})", lambda match: chr(int(match.group(1), 16)), raw)
+    text = _rtf_decode_text_escapes(raw)
     text = text.replace("\\par", "\n").replace("\\line", "\n").replace("\\tab", "\t")
     text = re.sub(r"\\[a-zA-Z]+-?\d* ?", "", text)
     text = text.replace("{", "").replace("}", "").replace("\\", "")
@@ -879,7 +1013,7 @@ def rtf_to_text(data: bytes) -> tuple[str, dict[str, Any]]:
 
 
 def _rtf_plain(value: str) -> str:
-    text = re.sub(r"\\'([0-9a-fA-F]{2})", lambda match: chr(int(match.group(1), 16)), value)
+    text = _rtf_decode_text_escapes(value)
     return re.sub(r"\s+", " ", text).strip()
 
 

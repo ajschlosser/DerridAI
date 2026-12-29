@@ -36,6 +36,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app import document_intelligence as di  # noqa: E402
 from app import document_nlp_packs as packs  # noqa: E402
+from app import job_state  # noqa: E402
+from app.persistence import SQLiteJobRepository  # noqa: E402
 
 PAYLOADS = {"entity": b"entity-model", "coref": b"coref-model", "quote": b"quote-model"}
 
@@ -182,12 +184,16 @@ def test_uninstall_removes_files_and_the_route(models_dir, monkeypatch):
     assert di.booknlp_url_for("xx") == ""
 
 
-def test_install_job_reports_progress(monkeypatch):
+def test_install_job_reports_progress(monkeypatch, tmp_path):
     from app import job_document_nlp
 
     packs.add_custom_pack(_entry())
     real_install = packs.install_pack
     monkeypatch.setattr(packs, "install_pack", lambda pack_id, **kw: real_install(pack_id, opener=_opener(), **kw))
+    # Isolate the durable job ledger before manager construction: the manager
+    # hydrates and persists through the process-shared job_state.job_repository,
+    # and rows leaked there resurface in other suites' durable job counts.
+    monkeypatch.setattr(job_state, "job_repository", SQLiteJobRepository(tmp_path / "jobs-ledger.sqlite3"))
     manager = job_document_nlp.DocumentNlpPackJobManager()
 
     job = manager.wait(manager.start("booknlp-xx-test", owner="admin")["id"])

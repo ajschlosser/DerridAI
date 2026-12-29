@@ -598,3 +598,13 @@ def semantic_node_neighborhood(
 ) -> dict[str, Any]:
     """One node, its adjacent relations, and the Records it occurs in; KeyError if unknown."""
     return _SemanticIndex(graph, records).node_neighborhood(node_id)
+
+
+def semantic_index(graph: dict[str, Any], records: list[dict[str, Any]]) -> _SemanticIndex:
+    """The shared traversal index for one graph generation.
+
+    Building it folds every Record's term layer into the graph, so consecutive
+    scope reads within one generation should reuse a single index instead of
+    rebuilding it per read. Callers own its lifetime; it is derived state only.
+    """
+    return _SemanticIndex(graph, records)

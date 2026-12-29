@@ -330,7 +330,11 @@ from .metadata_schema import (
 )
 from .metadata_schema_store import SchemaStore
 from .models import WorkMetadataRequest, WorkMetadataSeed
-from .nlp_annotations import annotate_record, annotation_run_summary
+from .nlp_annotations import (
+    annotate_record,
+    annotation_run_summary,
+    annotations_current,
+)
 from .operation_events import (
     note_corpus_build,
     note_record_metadata,
@@ -340,7 +344,7 @@ from .page_markers import DETECTOR_VERSION as PAGE_DETECTOR_VERSION
 from .persistence_errors import PersistenceBusyError
 from .pipelines.corpus_document_manifest import DocumentManifestSession
 from .pipelines.corpus_text_touchup import TextTouchupSession
-from .record_semantic_map import build_semantic_map_projections
+from .record_semantic_map import semantic_index
 from .reviewer_context import current_reviewer
 from .run_guidance import find_guidance_matches
 from .semantic_content_graph import (
@@ -382,6 +386,25 @@ from .text_noise import (
 
 PUBLICATION_SCHEMA_VERSION = "derridai-corpus-jsonl-v1"
 logger = logging.getLogger(__name__)
+
+
+class SemanticProjectionUnavailable(RuntimeError):
+    """A semantic scope exists but could not be stabilized for this read.
+
+    A concurrent writer advanced the build's semantic generation between
+    materialization and validation, so the freshly written projection row is
+    already one generation behind. The read is retryable; the Record/build/node
+    is not missing, and callers must not translate this into a 404.
+    """
+
+    def __init__(self, build_id: str, scope_type: str, scope_id: str) -> None:
+        super().__init__(
+            f"Semantic projections for {scope_type} '{scope_id}' (build '{build_id}') "
+            "are being rebuilt; retry shortly."
+        )
+        self.build_id = build_id
+        self.scope_type = scope_type
+        self.scope_id = scope_id
 
 
 _PROMPT_TAG_RE = re.compile(r"</?\s*SOURCE[_ ]?TEXT\s*/?\s*>", re.I)
@@ -907,6 +930,7 @@ class PdfCorpusRepository:
         from .source_media import (
             clamp_illegibility,
             content_suffix_for,
+            declared_text_charset,
             detect_media_kind,
             infer_initial_metadata,
             media_type_for,
@@ -917,6 +941,7 @@ class PdfCorpusRepository:
         check_size(data, settings.pdf_max_upload_mb * 1024 * 1024)
         illegibility = clamp_illegibility(source_illegibility)
         kind = detect_media_kind(filename, data, content_type)
+        declared_charset = declared_text_charset(content_type)
         # OCR is an image-region operation. Keep legacy request fields accepted for
         # compatibility, but never let them affect text, audio, URL, or Gutenberg
         # extraction identities or behavior.
@@ -935,6 +960,12 @@ class PdfCorpusRepository:
             identity = hashlib.sha256(
                 f"{digest}|{kind}|{extraction_contract}|{ocr_mode}|{illegibility:.2f}".encode()
             ).hexdigest()
+        if declared_charset and kind in {"html", "text", "gutenberg", "url"}:
+            # A usable declared charset changes the decoded text, so it changes
+            # the asset: separate it from the legacy forced decode and from
+            # other declarations. Undeclared and utf-8-family imports keep
+            # their historical identities (see declared_text_charset).
+            identity = hashlib.sha256(f"{identity}|charset-{declared_charset}".encode()).hexdigest()
         if catalog_metadata and catalog_metadata.get("gutenberg_id"):
             identity = hashlib.sha256(f"{identity}|gutenberg|{catalog_metadata['gutenberg_id']}".encode()).hexdigest()
         if kind == "audio" and not audio_diarization:
@@ -963,7 +994,7 @@ class PdfCorpusRepository:
                 data, filename=filename, kind=kind, ocr_mode=ocr_mode, ocr_languages=ocr_languages,
                 source_illegibility=illegibility, catalog_metadata=catalog_metadata,
                 detect_page_numbers=detect_page_numbers, page_llm=page_llm,
-                audio_diarization=audio_diarization,
+                audio_diarization=audio_diarization, charset=declared_charset,
             )
             if catalog_metadata and catalog_metadata.get("gutenberg_id"):
                 extracted["media_kind"] = "gutenberg"
@@ -1141,6 +1172,7 @@ class PdfCorpusRepository:
         detect_page_numbers: bool = True,
         page_llm: Any = None,
         audio_diarization: bool = True,
+        charset: str = "",
     ) -> dict[str, Any]:
         from .source_media import (
             extract_non_pdf,
@@ -1179,7 +1211,7 @@ class PdfCorpusRepository:
         return extract_non_pdf(
             data, filename=filename, kind=kind, catalog=catalog_metadata,
             detect_page_numbers=detect_page_numbers, page_llm=page_llm,
-            audio_diarization=audio_diarization,
+            audio_diarization=audio_diarization, charset=charset,
         )
 
     def get_asset(self, asset_id: str) -> dict[str, Any]:
@@ -2811,10 +2843,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         self._metadata_request_coalescer = MetadataRequestCoalescer()
         # Semantic projections are persisted as rebuildable System Data. Per-build
         # locks make generation single-flight so concurrent Record/Work opens join
-        # one materialization instead of repeating graph traversal. Do not retain
-        # an additional process-lifetime graph copy; persisted projections are the
-        # cache and are already generation/audience scoped.
+        # one materialization instead of repeating graph traversal. Persisted
+        # projections remain the cache; never retain full projection payloads in
+        # process. The one exception is a single per-build working traversal
+        # index, validated by (generation, audience) and dropped as soon as
+        # either changes: consecutive Record/node/Work opens inside one
+        # generation then share the term fold without reloading the build, and
+        # no stale derived state can outlive its generation.
         self._semantic_projection_locks: dict[str, threading.RLock] = {}
+        self._semantic_index_cache: dict[str, tuple[int, str, Any, dict[str, Any]]] = {}
         self._executor = ThreadPoolExecutor(max_workers=max(1, max_workers), thread_name_prefix="derridai-pdf-corpus")
         # Conventions confirmed independently in several builds; see enrichment_cycles.
         self._global_learning = GlobalLearningStore(self.repo.root / "global_learning.json")
@@ -2973,7 +3010,13 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             for index, record in enumerate(records, start=1):
                 if self._cancelled(build_id):
                     raise InterruptedError("Corpus build cancelled")
-                annotation_results.append(annotate_record(record, schema, language=language))
+                if annotations_current(record, schema, language=language):
+                    # Unchanged text, model language, and tag-bound fields since the
+                    # last annotation: recomputing identical candidates is pure cost.
+                    # This is what makes a resumed or rerun pass O(changed records).
+                    annotation_results.append(record["nlp_candidates"])
+                else:
+                    annotation_results.append(annotate_record(record, schema, language=language))
                 if index == total or index % report_every == 0:
                     self._update(
                         build_id,
@@ -2988,6 +3031,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             linguistic_annotations=linguistic_annotations,
             document_intelligence_phase="analyzing" if profile != "none" else "",
         )
+        checkpoint_saved = False
         try:
             analysis = analyze_document(
                 records,
@@ -3010,11 +3054,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 ]
             projection_counts = project_annotations_to_records(records, analysis)
             self.repo.save_checkpoint(build_id, "document_intelligence", analysis)
+            checkpoint_saved = True
             semantic_graph = build_semantic_content_graph(
                 records, analysis, schema=schema,
                 registry=build_registry(self.repo, build_id, schema=schema, records=records),
             )
-            self.repo.save_checkpoint(build_id, "semantic_content_graph", semantic_graph)
+            # The full graph is deliberately not checkpointed: reads rebuild it
+            # deterministically from Records + the DI checkpoint, and no reader
+            # ever loads this file — persisting it wrote a multi-megabyte
+            # artifact per build that nothing consumed. The build-level summary
+            # below is what the UI reads.
             build = self.repo.get_build(build_id)
             build["document_intelligence"] = {
                 "status": analysis.get("status"),
@@ -3047,6 +3096,21 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # reviewer's decision: let it unwind the build instead of recording "unavailable".
             raise
         except Exception as exc:  # noqa: BLE001 - optional derived analysis must not fail corpus work
+            if checkpoint_saved:
+                # The complete analysis is safely checkpointed and its per-record
+                # projections are applied; only the graph/summary tail failed.
+                # Keep this run's work and report the partial failure instead of
+                # destroying the saved analysis on a late error. A failure before
+                # the checkpoint save still degrades to "unavailable" on purpose:
+                # a failed refresh must never leave an earlier run's analysis
+                # looking current (see test_failed_rerun_cannot_reuse_a_previous_
+                # successful_checkpoint_or_graph).
+                self._append_warning(
+                    build_id,
+                    f"Semantic graph refresh failed after Document Intelligence was saved; "
+                    f"the analysis was kept ({exc}).",
+                )
+                return analysis
             for record in records:
                 record.pop("document_intelligence", None)
             self._append_warning(
@@ -3080,6 +3144,42 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             "document_intelligence": self.document_intelligence(build_id),
             "semantic_content_graph": graph,
         }
+
+    def _reapply_reused_document_intelligence(
+        self,
+        build_id: str,
+        records: list[dict[str, Any]],
+        analysis: dict[str, Any],
+        manifest: dict[str, Any],
+    ) -> None:
+        """Restore per-record projections when a resume reuses a saved DI checkpoint.
+
+        The whole-document checkpoint is saved before the per-record projections
+        reach Record storage, so an interruption between the two leaves the
+        stored records without ``nlp_candidates``/``document_intelligence`` while
+        the checkpoint still looks reusable. Skipping re-application would
+        silently run enrichment with no NLP hints, no indexing candidates, and
+        degraded quotation routing. Reapply both: the DI projection is a cheap
+        in-memory binding, and record annotation re-runs only for records whose
+        candidates are missing or stale (``annotations_current``).
+        """
+        if str(analysis.get("profile") or "") == "none":
+            return
+        schema = self._schema_for(build_id)
+        language = str(manifest.get("language") or "")
+        if analysis.get("status") == "ok":
+            project_annotations_to_records(records, analysis)
+        results: list[dict[str, Any]] = []
+        for record in records:
+            if self._cancelled(build_id):
+                raise InterruptedError("Corpus build cancelled")
+            if annotations_current(record, schema, language=language):
+                results.append(record["nlp_candidates"])
+            else:
+                results.append(annotate_record(record, schema, language=language))
+        # The build-level audit summary must describe the projections the stored
+        # records actually carry after reapplication, not a stale earlier count.
+        self._update(build_id, linguistic_annotations=annotation_run_summary(results))
 
     def _document_intelligence_for_records(
         self,
@@ -3135,14 +3235,17 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         """Materialize only the semantic projections needed by the current read.
 
         The graph overview is the common entry point and Document Intelligence has
-        already done the expensive document-level annotation. Building every
-        Record/node/Work view before the overview can render needlessly constructs
-        the reverse Record-term index for the whole corpus. Persist the current
-        graph first; expand the secondary projections only when one of them is
-        requested.
+        already done the expensive document-level annotation. A single
+        Record/node/Work read expands exactly its own scope row: the previous
+        bulk path wrote every Record/node/Work projection of the build for any
+        one read, which on book-sized corpora serialized hundreds of megabytes
+        and thousands of rows per click. Consecutive scope reads inside one
+        generation share a working traversal index (``_semantic_index``) instead
+        of reloading the build.
 
-        Audience separation remains part of the cache key so blind second-opinion
-        values cannot leak through a projection built for another reviewer.
+        Audience separation remains part of both the cache key and the persisted
+        rows so blind second-opinion values cannot leak through a projection
+        built for another reviewer.
         """
         lock = self._semantic_projection_lock(build_id)
         audience = self._semantic_projection_audience()
@@ -3158,8 +3261,10 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 and int(graph_row.get("generation") or 0) == generation
             )
 
-            records: list[dict[str, Any]] | None = None
-            analysis: dict[str, Any] | None = None
+            # Records/analysis the rebuild below computes, reused by the scope
+            # expansion so a cold read never loads the build or recomputes the
+            # document analysis twice.
+            reused: tuple[list[dict[str, Any]], dict[str, Any]] | None = None
             if graph_is_current:
                 graph = graph_row["payload"]
             else:
@@ -3190,9 +3295,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     graph,
                     audience=audience,
                 )
+                # The graph row is complete and current even if the scope
+                # expansion below raises for a missing scope: mark clean here so
+                # an unknown-scope read cannot strand the build dirty and force
+                # every later read to rebuild the graph again. The store-side
+                # compare-and-set keeps a concurrent writer that advanced the
+                # generation safe.
+                system_store.mark_semantic_map_clean(build_id, generation)
+                reused = (records, analysis)
             if scope_type == "graph":
-                if not graph_is_current:
-                    system_store.mark_semantic_map_clean(build_id, generation)
                 return generation, graph
 
             requested = system_store.get_semantic_map_projection(
@@ -3206,70 +3317,100 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 and requested is not None
                 and int(requested.get("generation") or 0) == generation
             ):
-                return generation, graph
+                return generation, requested["payload"]
 
-            if records is None:
-                records = [
-                    json.loads(json.dumps(row))
-                    for row in self.repo.load_records(build_id)
-                ]
-                for row in records:
-                    _present_for_reviewer(row)
-            if analysis is None:
-                analysis = self._document_intelligence_for_records(build_id, records)
+            index, analysis = self._semantic_index(
+                build_id, generation, audience, graph, loaded=reused
+            )
+            if scope_type == "record":
+                stored = index.record_by_id.get(scope_id) or {}
+                payload = index.record_map(scope_id, analysis)
+                system_store.put_semantic_map_projection(
+                    "record",
+                    scope_id,
+                    build_id,
+                    generation,
+                    payload,
+                    audience=audience,
+                    work=str(stored.get("work") or stored.get("document_title") or "").strip() or None,
+                )
+            elif scope_type == "node":
+                payload = index.node_neighborhood(scope_id)
+                system_store.put_semantic_map_projection(
+                    "node",
+                    scope_id,
+                    build_id,
+                    generation,
+                    payload,
+                    audience=audience,
+                )
+            elif scope_type == "work":
+                payload = index.work_sources().get(scope_id)
+                if payload is None:
+                    raise KeyError(scope_id)
+                system_store.put_semantic_map_projection(
+                    "work",
+                    scope_id,
+                    build_id,
+                    generation,
+                    payload,
+                    audience=audience,
+                    # The payload carries the normalized Work key the sources
+                    # were grouped under; store that, not the raw request.
+                    work=str(payload.get("work") or scope_id),
+                )
+            else:
+                raise ValueError(f"Unknown semantic projection scope: {scope_type!r}")
 
-            record_maps, node_maps, work_maps = build_semantic_map_projections(
-                graph,
-                records,
-                analysis=analysis,
-            )
-            work_by_record = {
-                str(row.get("record_id") or ""): str(
-                    row.get("work") or row.get("document_title") or ""
-                ).strip()
-                for row in records
-            }
-            projection_rows: list[dict[str, Any]] = []
-            projection_rows.extend(
-                {
-                    "scope_type": "record",
-                    "scope_id": record_id,
-                    "build_id": build_id,
-                    "generation": generation,
-                    "audience": audience,
-                    "work": work_by_record.get(record_id) or None,
-                    "payload": payload,
-                }
-                for record_id, payload in record_maps.items()
-            )
-            projection_rows.extend(
-                {
-                    "scope_type": "node",
-                    "scope_id": node_id,
-                    "build_id": build_id,
-                    "generation": generation,
-                    "audience": audience,
-                    "payload": payload,
-                }
-                for node_id, payload in node_maps.items()
-            )
-            projection_rows.extend(
-                {
-                    "scope_type": "work",
-                    "scope_id": work,
-                    "build_id": build_id,
-                    "generation": generation,
-                    "audience": audience,
-                    "work": work,
-                    "payload": payload,
-                }
-                for work, payload in work_maps.items()
-            )
-            system_store.put_semantic_map_projections(projection_rows)
-
-            if not graph_is_current:
-                system_store.mark_semantic_map_clean(build_id, generation)
             return generation, graph
+
+    def _semantic_index(
+        self,
+        build_id: str,
+        generation: int,
+        audience: str,
+        graph: dict[str, Any],
+        *,
+        loaded: tuple[list[dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> tuple[Any, dict[str, Any]]:
+        """The build's working traversal index, reused inside one generation.
+
+        Callers hold the per-build projection lock. The index is derived only
+        from the current generation's presented Records and graph, and every
+        Record mutation advances the generation, so a (generation, audience)
+        hit can never serve another generation's or reviewer's derived state.
+
+        ``loaded`` carries the presented Records and document analysis a
+        same-lock graph rebuild already computed, so a cold read does not pay
+        for loading the build and recomputing the analysis a second time.
+        """
+        with self._cache_lock:
+            cached = self._semantic_index_cache.get(build_id)
+        if cached is not None and cached[0] == generation and cached[1] == audience:
+            with self._cache_lock:
+                # Re-insert on hit so eviction follows least-recently-used
+                # builds. Same-build access is serialized by the caller's
+                # projection lock, so this entry cannot be newer.
+                self._semantic_index_cache.pop(build_id, None)
+                self._semantic_index_cache[build_id] = cached
+            return cached[2], cached[3]
+        if loaded is not None:
+            records, analysis = loaded
+        else:
+            records = [
+                json.loads(json.dumps(row))
+                for row in self.repo.load_records(build_id)
+            ]
+            for row in records:
+                _present_for_reviewer(row)
+            analysis = self._document_intelligence_for_records(build_id, records)
+        index = semantic_index(graph, records)
+        with self._cache_lock:
+            if build_id not in self._semantic_index_cache and len(self._semantic_index_cache) >= 8:
+                # Bound the working set; the least recently used build goes.
+                self._semantic_index_cache.pop(next(iter(self._semantic_index_cache)), None)
+            self._semantic_index_cache[build_id] = (generation, audience, index, analysis)
+        return index, analysis
 
     def _semantic_projection(
         self,
@@ -3278,6 +3419,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         scope_id: str,
     ) -> dict[str, Any]:
         audience = self._semantic_projection_audience()
+        raced = False
         for _attempt in range(2):
             state = system_store.semantic_map_state(build_id)
             generation = int(state["generation"])
@@ -3294,6 +3436,8 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             ):
                 return row["payload"]
 
+            # An unknown Record/node/Work raises KeyError from materialization:
+            # a true 404, not a race, and it must not trigger another rebuild.
             self._materialize_semantic_projections(
                 build_id,
                 scope_type=scope_type,
@@ -3312,21 +3456,14 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 and int(row.get("generation") or 0) == int(state["generation"])
             ):
                 return row["payload"]
+            raced = row is not None
 
+        if raced:
+            # The scope exists, but a concurrent writer kept advancing the
+            # generation between materialization and validation. That is a
+            # retryable conflict, not a missing Record/build/node.
+            raise SemanticProjectionUnavailable(build_id, scope_type, scope_id)
         raise KeyError(scope_id)
-
-    def _current_semantic_graph(
-        self, build_id: str
-    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
-        """Compatibility helper for callers that still need graph + source inputs.
-
-        New map reads do not use this method: they read persisted projections.
-        """
-        graph = self._semantic_projection(build_id, "graph", build_id)
-        records = [json.loads(json.dumps(row)) for row in self.repo.load_records(build_id)]
-        for row in records:
-            _present_for_reviewer(row)
-        return graph, records, self.document_intelligence(build_id)
 
     def record_semantic_map(self, build_id: str, record_id: str) -> dict[str, Any]:
         """Persisted bounded semantic map centred on one Record."""
@@ -4864,6 +5001,12 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             # NLP pass whose source text, topology and DI configuration are unchanged.
             # Reuse completes the stage immediately, so the previous attempt's live
             # counters must not linger as if annotation were still running.
+            # The checkpoint may have been saved before the previous attempt's
+            # per-record projections reached storage; reapply them so enrichment
+            # never silently runs without NLP hints and candidates.
+            self._reapply_reused_document_intelligence(
+                build_id, records, reusable_intelligence, manifest,
+            )
             self._update(
                 build_id,
                 document_intelligence_resume_reused=True,

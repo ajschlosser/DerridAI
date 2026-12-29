@@ -36,6 +36,13 @@ import type {
 } from "./types";
 import { LEGACY_CORPUS_BASE, legacyCorpusUrl } from "./compatibility";
 
+/** First semantic-projection reads may rebuild the build graph for book-sized
+ *  corpora, so they outlive the 30s default. Server-side materialization is
+ *  bounded per scope; the first graph build is not. */
+const SEMANTIC_PROJECTION_TIMEOUT_MS = 120_000;
+/** A DI rerun synchronously recomputes whole-document NLP in the request. */
+const DI_RERUN_TIMEOUT_MS = 600_000;
+
 export const corpusBuildsApi = {
   listBuilds: (offset = 0, limit = 50, assetId = "") =>
     apiRequest<{ items: CorpusBuild[]; total: number; offset: number; limit: number }>(
@@ -70,6 +77,7 @@ export const corpusBuildsApi = {
   semanticContentGraph: (buildId: string) =>
     apiRequest<SemanticContentGraph>(
       `${LEGACY_CORPUS_BASE}/corpus-builds/${encodeURIComponent(buildId)}/semantic-content-graph`,
+      { timeoutMs: SEMANTIC_PROJECTION_TIMEOUT_MS },
     ),
   semanticContentGraphView: (
     buildId: string,
@@ -85,7 +93,9 @@ export const corpusBuildsApi = {
     const suffix = query.toString() ? `?${query}` : "";
     return apiRequest<SemanticContentGraphView>(
       `${LEGACY_CORPUS_BASE}/corpus-builds/${encodeURIComponent(buildId)}/semantic-content-graph/view${suffix}`,
-      init,
+      // The caller's signal cancels superseded walks; the timeout still
+      // bounds the first graph rebuild the view may trigger.
+      { ...init, timeoutMs: SEMANTIC_PROJECTION_TIMEOUT_MS },
     );
   },
   recordSemanticMapBuild: (recordId: string) =>
@@ -101,10 +111,13 @@ export const corpusBuildsApi = {
       `/api/works/${encodeURIComponent(work)}/semantic-map-records`,
     ),
   workSemanticMap: (work: string) =>
-    apiRequest<WorkSemanticMapProjection>(`/api/works/${encodeURIComponent(work)}/semantic-map`),
+    apiRequest<WorkSemanticMapProjection>(`/api/works/${encodeURIComponent(work)}/semantic-map`, {
+      timeoutMs: SEMANTIC_PROJECTION_TIMEOUT_MS,
+    }),
   recordSemanticMap: (buildId: string, recordId: string) =>
     apiRequest<RecordSemanticMap>(
       `${LEGACY_CORPUS_BASE}/corpus-builds/${encodeURIComponent(buildId)}/records/${encodeURIComponent(recordId)}/semantic-map`,
+      { timeoutMs: SEMANTIC_PROJECTION_TIMEOUT_MS },
     ),
   semanticAliases: (buildId: string, includeRetired = false) =>
     apiRequest<SemanticAliasList>(
@@ -140,6 +153,7 @@ export const corpusBuildsApi = {
   semanticGraphNode: (buildId: string, nodeId: string) =>
     apiRequest<SemanticNodeNeighborhood>(
       `${LEGACY_CORPUS_BASE}/corpus-builds/${encodeURIComponent(buildId)}/semantic-content-graph/nodes/${encodeURIComponent(nodeId)}`,
+      { timeoutMs: SEMANTIC_PROJECTION_TIMEOUT_MS },
     ),
   rerunDocumentIntelligence: (buildId: string) =>
     apiRequest<{
@@ -147,7 +161,7 @@ export const corpusBuildsApi = {
       semantic_content_graph: SemanticContentGraph;
     }>(
       `${LEGACY_CORPUS_BASE}/corpus-builds/${encodeURIComponent(buildId)}/document-intelligence/rerun`,
-      { method: "POST" },
+      { method: "POST", timeoutMs: DI_RERUN_TIMEOUT_MS },
     ),
   runAutonomous: (buildId: string, payload: Record<string, unknown>) =>
     apiRequest<CorpusBuild>(

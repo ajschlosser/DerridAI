@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app import memory_prefill as mp  # noqa: E402
 from app.corpus_metadata import DISCOURSE_ROLES  # noqa: E402
+from app.corpus_publication import serialize_public_record  # noqa: E402
 from app.field_assertions import (  # noqa: E402
     create_human_assertion,
     current_assertion_by_name,
@@ -227,3 +228,14 @@ def test_cancellation_propagates_instead_of_being_reported_unavailable():
             records(), BLOCKS, default_schema(), FakeIndex([]),
             build_id="b-new", cancelled=lambda: True,
         )
+
+
+def test_memory_hints_are_review_aids_and_never_reach_publication():
+    record = {
+        "record_id": "t",
+        "text": "x",
+        "memory_hints": [{"field_name": "speaker", "value": "Levinas", "similarity": 0.9}],
+    }
+    published = serialize_public_record(record)
+    assert "memory_hints" not in published
+    assert published["record_id"] == "t"

@@ -41,7 +41,12 @@ from ..celf_queries.access import AccessContext, InvalidQuery, NotFound
 from ..claim_memory import validated_claims_citing
 from ..concurrency import capacity_coordinator, provider_capacity_key, provider_limit
 from ..config import settings
-from ..corpus_builder import CORPUS_PROFILES, pdf_corpus_builds, pdf_corpus_repository
+from ..corpus_builder import (
+    CORPUS_PROFILES,
+    SemanticProjectionUnavailable,
+    pdf_corpus_builds,
+    pdf_corpus_repository,
+)
 from ..corpus_review_state import _queue_counts
 from ..http_auth import require_admin
 from ..llm import TouchupFailure
@@ -131,18 +136,28 @@ def _page_llm(
 
 def _attach_wikisource_scans(asset: dict[str, Any], data: bytes, url: str) -> dict[str, Any]:
     """Best-effort DjVu page renders for a Wikisource import. The transcription is already saved."""
-    if "wikisource.org" not in url.lower():
-        return asset
     try:
         from urllib.parse import urlparse
 
+        from ..source_wikisource import is_wikisource_host
+
+        parsed = urlparse(url)
+        host = parsed.hostname or ""
+    except ValueError:
+        return asset
+    # Hostname comparison, not substring containment, and the provider's own
+    # predicate: "wikisource.org.evil.com" or a query string mentioning the
+    # host must not open the scan fetch. ProviderHttp stays the real defense;
+    # this keeps the gate honest.
+    if not is_wikisource_host(host):
+        return asset
+    try:
         from ..source_provider import ProviderHttp
         from ..source_wikisource import fetch_wikisource_scans, scan_targets_from_html
 
         targets = scan_targets_from_html(data.decode("utf-8", errors="replace"))
         if not targets:
             return asset
-        parsed = urlparse(url)
         base = f"{parsed.scheme}://{parsed.netloc}"
         scans, warnings = fetch_wikisource_scans(ProviderHttp("wikimedia"), base, targets)
         if scans or warnings:
@@ -827,6 +842,8 @@ def get_pdf_corpus_semantic_content_graph(build_id: str) -> dict[str, Any]:
     """Current reviewer-safe semantic graph rebuilt from the latest Record revisions."""
     try:
         return pdf_corpus_builds.semantic_content_graph(build_id)
+    except SemanticProjectionUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
 
@@ -864,6 +881,8 @@ def get_pdf_corpus_semantic_content_graph_view(
             index_limit=index_limit,
             index_sort=index_sort,
         )
+    except SemanticProjectionUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
 
@@ -873,6 +892,8 @@ def get_pdf_corpus_record_semantic_map(build_id: str, record_id: str) -> dict[st
     """Reviewer-safe semantic map of one Record and the Records it shares nodes with."""
     try:
         return pdf_corpus_builds.record_semantic_map(build_id, record_id)
+    except SemanticProjectionUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build or record not found") from exc
 
@@ -889,6 +910,9 @@ def get_record_semantic_map(record_id: str) -> dict[str, Any]:
     if build_id:
         try:
             return pdf_corpus_builds.record_semantic_map(build_id, record_id)
+        except SemanticProjectionUnavailable as exc:
+            # Rebuild contention is retryable; it is not "no relationships derived".
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
         except KeyError:
             pass
     return {
@@ -967,6 +991,9 @@ def get_work_semantic_map(work: str) -> dict[str, Any]:
         payload: dict[str, Any] | None = None
         try:
             payload = pdf_corpus_builds.work_semantic_map(build_id, work)
+        except SemanticProjectionUnavailable:
+            # Rebuild contention: fall through to the per-Record derivation below.
+            payload = None
         except KeyError:
             # Older records may have acquired their Work association at publication
             # even when the build-time Record lacked a work field. The Record
@@ -983,6 +1010,8 @@ def get_work_semantic_map(work: str) -> dict[str, Any]:
         for record_id in record_ids:
             try:
                 record_map = pdf_corpus_builds.record_semantic_map(build_id, record_id)
+            except SemanticProjectionUnavailable as exc:
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
             except KeyError:
                 continue
             local_nodes = [
@@ -1030,6 +1059,8 @@ def get_pdf_corpus_semantic_graph_node(build_id: str, node_id: str) -> dict[str,
     """One semantic-graph node with its relations and Records, for graph walking."""
     try:
         return pdf_corpus_builds.semantic_graph_node(build_id, node_id)
+    except SemanticProjectionUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build or graph node not found") from exc
 
@@ -1039,6 +1070,10 @@ def rerun_pdf_corpus_document_intelligence(build_id: str) -> dict[str, Any]:
     """Refresh derived document NLP after text/topology review changes."""
     try:
         return pdf_corpus_builds.rerun_document_intelligence(build_id)
+    except SemanticProjectionUnavailable as exc:
+        # The rerun ends with a graph read; sustained write contention there is
+        # a retryable conflict, and the saved analysis stays inspectable.
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
     except ValueError as exc:
@@ -1448,6 +1483,11 @@ def accept_pdf_corpus_record(build_id: str, record_id: str, body: PdfCorpusRecor
         return pdf_corpus_builds.accept_record(build_id, record_id, body.accepted, body.expected_revision)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus record not found") from exc
+    except ValueError as exc:
+        # A stale expected_revision (or any refused disposition) is a 422,
+        # matching the sibling disposition endpoint; letting it escape turned
+        # a staleness guard into a 500.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/api/pdf/corpus-builds/{build_id}/records/{record_id}/disposition")

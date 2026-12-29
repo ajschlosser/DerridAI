@@ -18,14 +18,18 @@
 
 from __future__ import annotations
 
+import logging
+
 import pytest
 from app.corpus_record_quality import _metadata_source_quality_gate
 from app.field_assertions import (
     FieldAssertion,
+    _assertions,
     confirm_absence,
     confirm_assertion,
     create_model_assertion,
     create_nlp_assertion,
+    current_assertion,
     current_assertion_by_name,
     get_assertions,
     migrate_record_assertions,
@@ -533,3 +537,108 @@ def test_accept_unreviewed_suggestions_accepts_model_values_but_keeps_human_and_
     assert current_assertion_by_name(record, "speaker").authority_status == "human_confirmed"
     assert current_assertion_by_name(record, "discourse_role").value_status == "invalid"
     assert record["stance"] == "describe" and record["claim_scope"] == "local"
+
+
+def _valid_assertion_dict(assertion_id: str) -> dict:
+    return {
+        "assertion_id": assertion_id,
+        "record_id": "rec-1",
+        "field_id": "stance",
+        "derivation_method": "model",
+        "evaluation_status": "not_evaluated",
+        # value_status defaults to "present", which requires a value.
+        "value": "describe",
+    }
+
+
+def test_dropped_assertions_stay_visible_without_leaking_content(caplog):
+    """A malformed entry is an integrity failure: log it, never its content.
+
+    The second malformed entry puts the marker in a value pydantic rejects, so
+    the exception message could embed it - the drop log must not.
+    """
+    marker = "unique-source-text-marker"
+    record = {
+        "record_id": "rec-1",
+        "field_assertions": {
+            "stance": [
+                _valid_assertion_dict("a-ok"),
+                marker,  # not an object at all
+                {
+                    "assertion_id": "a-bad",
+                    "record_id": "rec-1",
+                    "field_id": "stance",
+                    "derivation_method": marker,  # not in the Literal vocabulary
+                    "evaluation_status": "not_evaluated",
+                },
+            ]
+        },
+    }
+    with caplog.at_level(logging.WARNING):
+        result = get_assertions(record, "stance")
+    assert [item.assertion_id for item in result] == ["a-ok"]
+    assert "rec-1" in caplog.text
+    assert "stance" in caplog.text
+    assert "Dropped 2" in caplog.text
+    assert marker not in caplog.text
+
+
+def test_non_list_field_value_is_tolerated_and_reported(caplog):
+    record = {"record_id": "rec-2", "field_assertions": {"stance": "corrupt", "speaker": 7}}
+    with caplog.at_level(logging.WARNING):
+        assert get_assertions(record, "stance") == []
+        assert get_assertions(record, "speaker") == []
+    assert caplog.text.count("non-list") == 2
+
+
+def test_empty_and_missing_field_values_stay_quiet(caplog):
+    record = {"record_id": "rec-3", "field_assertions": {"stance": []}}
+    with caplog.at_level(logging.WARNING):
+        assert get_assertions(record, "stance") == []
+        assert get_assertions(record, "missing") == []
+        assert get_assertions({"record_id": "rec-3"}, "stance") == []
+    assert caplog.text == ""
+
+
+def test_current_assertion_picks_the_valid_sibling(caplog):
+    record = {
+        "record_id": "rec-4",
+        "field_assertions": {
+            "stance": [
+                {
+                    "assertion_id": "a-bad",
+                    "record_id": "rec-4",
+                    "field_id": "stance",
+                    "derivation_method": "model",
+                    "evaluation_status": "not_a_status",
+                },
+                _valid_assertion_dict("a-good"),
+            ]
+        },
+        "current_field_assertions": {"stance": "a-good"},
+    }
+    with caplog.at_level(logging.WARNING):
+        selected = current_assertion(record, "stance")
+    assert selected is not None and selected.assertion_id == "a-good"
+    assert "Dropped 1" in caplog.text
+
+
+def test_corrupt_field_assertions_container_is_replaced_visibly(caplog):
+    """A present-but-wrong-typed container is corrupt, not merely absent.
+
+    Normalization stays (readers expect a dict), but the wipe must not be
+    silent, and the log must not carry the corrupt content.
+    """
+    marker = "unique-corrupt-container-marker"
+    record = {"record_id": "rec-5", "field_assertions": [marker]}
+    with caplog.at_level(logging.WARNING):
+        assert _assertions(record) == {}
+    assert record["field_assertions"] == {}
+    assert "rec-5" in caplog.text
+    assert "list" in caplog.text
+    assert marker not in caplog.text
+    # Absent (None) is the normal state and stays quiet.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert _assertions({"record_id": "rec-6"}) == {}
+    assert caplog.text == ""

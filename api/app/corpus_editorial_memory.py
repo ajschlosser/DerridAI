@@ -25,6 +25,7 @@ why every mixin's mypy stub block must be wrapped in `if TYPE_CHECKING:`).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -34,7 +35,11 @@ from . import experiment
 from .corpus_enrichment_helpers import _editorial_tokens
 from .corpus_record_quality import iso_now
 from .corpus_reviewer_helpers import _second_opinion_owed
-from .enrichment_cycles import learn_from_pass
+from .enrichment_cycles import (
+    PASS_LEARNING_CONTRIBUTION_VERSION,
+    PassLearningContributionCache,
+    cached_pass_learning,
+)
 from .field_assertions import (
     current_assertions,
     migrate_record_assertions,
@@ -58,7 +63,11 @@ from .metadata_precedents_cache import (
     resolve_cached_precedents,
 )
 from .pipelines.precedent_remap import RemapSession
-from .semantic_identity_store import registry_factory, reviewed_value_relation
+from .semantic_identity_store import (
+    list_alias_sets,
+    registry_factory,
+    reviewed_value_relation,
+)
 
 
 class EditorialMemoryMixin:
@@ -156,7 +165,16 @@ class EditorialMemoryMixin:
             metadata_schema: Any = self._schema_for(build_id)
         except Exception:  # noqa: BLE001 - advisory memory must not fail enrichment
             metadata_schema = None
-        registry_for = registry_factory(self.repo, build_id, metadata_schema)
+        # Read alias sets once: the registry and the pass-learning context key
+        # must describe the same comparison inputs. Re-reading between them
+        # could key a contribution under rows a concurrent alias write changed.
+        try:
+            alias_rows = list_alias_sets(self.repo, build_id)
+        except (KeyError, RuntimeError):
+            alias_rows = []
+        registry_for = registry_factory(
+            self.repo, build_id, metadata_schema, alias_sets=alias_rows
+        )
         schema_fields = {
             str(item.get("name") or ""): item
             for item in schema_payload.get("fields") or []
@@ -621,13 +639,57 @@ class EditorialMemoryMixin:
             # preserve that scope so its kept cache cannot masquerade as a completed
             # lookup for fields that were deliberately never searched.
             "requested_fields": sorted(field_filter) if field_filter is not None else None,
-            "pass_learning": learn_from_pass([row for row in rows if str(row.get("record_id") or "") != exclude_record_id], metadata_schema, registry_for),
+            "pass_learning": self._pass_learning_summary(
+                [row for row in rows if str(row.get("record_id") or "") != exclude_record_id],
+                metadata_schema, registry_for, alias_rows,
+            ),
         }
         if include_canonical:
             memory["canonical_exemplars"] = {
                 str(item["metadata_exemplar_id"]): item for item in canonical_exemplars
             }
         return memory
+
+    def _pass_learning_summary(
+        self, records: list[dict[str, Any]], schema: Any, registry_for: Any,
+        alias_sets: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """pass_learning for one enrichment task, reusing unchanged Records' contributions.
+
+        Output is identical to ``enrichment_cycles.learn_from_pass`` on the same
+        Records. Cache entries are scoped by the schema and alias-set identity (both
+        feed the equivalence comparisons) and keyed by each Record's pass-learning
+        content fingerprint, so a Record written since the previous task can never be
+        served a stale contribution.
+
+        ``alias_sets`` are the exact rows ``registry_for`` was built from: the
+        context key must describe the comparison inputs this call actually used, so
+        re-reading alias sets here would risk keying a contribution under rows that
+        changed mid-flow.
+        """
+        cache = getattr(self, "_pass_learning_cache", None)
+        if cache is None:
+            # The manager guards lazy creation with _cache_lock; a bare harness
+            # mixing in only editorial memory may not have one. The cache object
+            # is internally thread-safe, so a racy duplicate creation there costs
+            # cache hits at worst, never correctness.
+            lock = getattr(self, "_cache_lock", None)
+            if lock is None:
+                cache = PassLearningContributionCache()
+                self._pass_learning_cache = cache
+            else:
+                with lock:
+                    cache = getattr(self, "_pass_learning_cache", None)
+                    if cache is None:
+                        cache = PassLearningContributionCache()
+                        self._pass_learning_cache = cache
+        context_source = json.dumps({
+            "version": PASS_LEARNING_CONTRIBUTION_VERSION,
+            "schema": schema.model_dump(mode="json") if schema is not None else None,
+            "aliases": alias_sets,
+        }, sort_keys=True, default=str)
+        context_key = hashlib.sha256(context_source.encode("utf-8")).hexdigest()
+        return cached_pass_learning(records, schema=schema, registry_for=registry_for, cache=cache, context_key=context_key)
 
 
     def metadata_precedents(

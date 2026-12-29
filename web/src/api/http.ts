@@ -111,18 +111,35 @@ function fullDetail(payload: unknown, text: string, statusText: string): string 
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
-/** `timeoutMs` overrides the default abort for requests known to do long synchronous work. */
+/**
+ * `timeoutMs` overrides the default abort for requests known to do long
+ * synchronous work. A caller-supplied `signal` takes over cancellation — no
+ * default timeout is armed — unless the call also passes an explicit
+ * `timeoutMs`; then the timeout is composed with the caller's signal and
+ * either side may abort the request.
+ */
 export async function apiRequest<T>(
   path: string,
-  { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, ...init }: RequestInit & { timeoutMs?: number } = {},
+  { timeoutMs, ...init }: RequestInit & { timeoutMs?: number } = {},
 ): Promise<T> {
   const method = String(init.method || "GET").toUpperCase();
   let response: Response;
-  const hasOwnSignal = Boolean(init.signal);
-  const timeoutController = hasOwnSignal ? null : new AbortController();
-  const timeoutId = timeoutController
-    ? setTimeout(() => timeoutController.abort(), timeoutMs)
-    : null;
+  const effectiveTimeoutMs = timeoutMs ?? (init.signal ? null : DEFAULT_REQUEST_TIMEOUT_MS);
+  const timeoutController = effectiveTimeoutMs === null ? null : new AbortController();
+  const timeoutId =
+    timeoutController === null || effectiveTimeoutMs === null
+      ? null
+      : setTimeout(() => timeoutController.abort(), effectiveTimeoutMs);
+  // With a caller signal and an armed timeout, aborting either ends the
+  // request: mirror caller cancellation into the timeout controller.
+  let mirrorCallerAbort: (() => void) | null = null;
+  if (init.signal && timeoutController) {
+    if (init.signal.aborted) timeoutController.abort();
+    else {
+      mirrorCallerAbort = () => timeoutController.abort();
+      init.signal.addEventListener("abort", mirrorCallerAbort, { once: true });
+    }
+  }
   try {
     const isFormData = typeof FormData !== "undefined" && init.body instanceof FormData;
     const headers = new Headers(init.headers || {});
@@ -131,21 +148,21 @@ export async function apiRequest<T>(
     response = await fetch(path, {
       ...init,
       headers,
-      signal: init.signal ?? timeoutController?.signal,
+      signal: timeoutController?.signal ?? init.signal,
     });
   } catch (cause) {
     // A deliberately cancelled request is not a failure worth recording.
     if (init.signal?.aborted) throw cause;
     const timedOut =
-      !hasOwnSignal &&
       Boolean(timeoutController?.signal.aborted) &&
       cause instanceof DOMException &&
       cause.name === "AbortError";
-    const detail = timedOut
-      ? `timed out after ${timeoutMs / 1000}s`
-      : cause instanceof Error
-        ? cause.message
-        : String(cause);
+    const detail =
+      timedOut && effectiveTimeoutMs !== null
+        ? `timed out after ${effectiveTimeoutMs / 1000}s`
+        : cause instanceof Error
+          ? cause.message
+          : String(cause);
     const message = `Network error · ${detail}`;
     storeHttpError({
       timestamp: new Date().toISOString(),
@@ -163,6 +180,7 @@ export async function apiRequest<T>(
     });
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
+    if (mirrorCallerAbort) init.signal?.removeEventListener("abort", mirrorCallerAbort);
   }
 
   const text = await response.text();

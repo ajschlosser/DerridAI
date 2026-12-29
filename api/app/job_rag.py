@@ -502,9 +502,15 @@ class RAGJobManager(PersistentJobStateMixin):
         provider_permit: CapacityPermit | None = None
         try:
             # Every profile receives its own concurrency gate, including Ollama.
-            # Local Ollama work then passes through the process-wide GPU gate as
-            # a second constraint. This makes a researcher profile's max value
-            # authoritative without allowing one profile to raise the global cap.
+            # Ollama-provider jobs then also pass through the process-wide GPU
+            # gate as a second constraint. This makes a researcher profile's max
+            # value authoritative without allowing one profile to raise the
+            # global cap. The gate covers this job's generation work: embedding
+            # calls resolved to Ollama by a collection's embedding spec are
+            # query-sized and do not acquire it, so a non-Ollama generation
+            # provider does not bound those a second time. Bounding them needs
+            # reentrancy-aware admission (a job that already holds a permit must
+            # not queue behind itself), not a call-site acquire.
             provider_permit = self._acquire_provider_slot(job_id, body)
             if provider_permit is None:
                 with self._lock:

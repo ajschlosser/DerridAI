@@ -139,6 +139,23 @@ def text_digest(text: str) -> str:
     return hashlib.sha256(text[:MAX_TEXT_CHARS].encode("utf-8")).hexdigest()
 
 
+def _schema_fingerprint(schema: Any) -> str:
+    """Stable hash of the schema's tag-bound fields, so reuse notices schema edits.
+
+    Candidates are only current for the exact field/tag set they were computed
+    against: a schema that adds, removes, or retags a field invalidates them even
+    when the record text is unchanged.
+    """
+    fields: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+    for field in getattr(schema, "fields", []) or []:
+        pos = tuple(str(tag) for tag in getattr(field, "pos_tags", None) or [])
+        ner = tuple(str(tag) for tag in getattr(field, "ner_tags", None) or [])
+        if pos or ner:
+            fields.append((str(getattr(field, "name", "") or ""), pos, ner))
+    fields.sort()
+    return hashlib.sha256(repr(fields).encode("utf-8")).hexdigest()
+
+
 def language_code(value: Any) -> str:
     """Two-letter code for a language name or tag, else ''."""
     text = str(value or "").strip().lower().replace("_", "-")
@@ -332,6 +349,10 @@ def annotate_record(record: dict[str, Any], schema: Any, *, language: str = "") 
         "fields": {},
         "terms": [],
         "text_sha256": text_digest(text),
+        "schema_fingerprint": _schema_fingerprint(schema),
+        # Candidates cover at most the first MAX_TEXT_CHARS; report partial
+        # coverage instead of letting a head-only annotation read as complete.
+        "truncated": len(text) > MAX_TEXT_CHARS,
     }
     if not text.strip():
         record["nlp_candidates"] = result
@@ -356,6 +377,29 @@ def annotate_record(record: dict[str, Any], schema: Any, *, language: str = "") 
     result["terms"] = record_terms(doc, bounded)
     record["nlp_candidates"] = result
     return result
+
+
+def annotations_current(record: dict[str, Any], schema: Any, *, language: str = "") -> bool:
+    """True when the Record's stored candidates can be reused for its current state.
+
+    This is the reuse gate for the annotation pass: recomputing identical
+    candidates over unchanged text with the same model, language and tag-bound
+    field set is pure cost, but candidates from a different text, language, or
+    schema must never be presented as current. ``unavailable`` is never reused —
+    a model that was missing at annotation time may be installed now.
+    """
+    data = record.get("nlp_candidates")
+    if not isinstance(data, dict) or data.get("version") != ANNOTATION_VERSION:
+        return False
+    if str(data.get("status") or "") not in {"ok", "skipped"}:
+        return False
+    if data.get("text_sha256") != text_digest(str(record.get("text") or "")):
+        return False
+    if str(data.get("schema_fingerprint") or "") != _schema_fingerprint(schema):
+        return False
+    languages = record.get("region_language") if isinstance(record.get("region_language"), list) else []
+    code = language_code(language) or next((c for c in (language_code(v) for v in languages) if c), "")
+    return str(data.get("language") or "") == code
 
 
 def annotation_run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
@@ -395,6 +439,7 @@ def annotation_run_summary(results: list[dict[str, Any]]) -> dict[str, Any]:
         "records_total": len(results),
         "records_annotated": len(ok),
         "records_unavailable": len(unavailable),
+        "records_truncated": sum(1 for result in ok if result.get("truncated")),
     }
 
 

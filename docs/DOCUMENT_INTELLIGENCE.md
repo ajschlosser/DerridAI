@@ -55,7 +55,7 @@ Version 2 annotation runs additionally bind a derived documentary-context epoch 
 
 The analyzer's input snapshot must match that context before execution. A change during analysis leaves the retained result visibly stale and prevents installation of current Record annotations. Local annotations also bind their own documentary fingerprint. Metadata routing checks the context and latest successful analysis ID before using quotation/entity hints, without loading all Records. A text change elsewhere in the document can therefore invalidate coreference or speaker hints even when the current Record's own text is unchanged.
 
-Record split/merge operations do not make a provider result authoritative. A rerun remaps fresh whole-document annotations to the current topology. Legacy successful checkpoints lacking an exact context binding remain inspectable but require **Reanalyse document** before reuse. A failed rerun records an unavailable checkpoint and invalidates current graph projections rather than making an older success appear to be the new result. Provider output cannot replace server-owned source identity, text digests, offset maps, or contract version.
+Record split/merge operations do not make a provider result authoritative. A rerun remaps fresh whole-document annotations to the current topology. Legacy successful checkpoints lacking an exact context binding remain inspectable but require **Reanalyse document** before reuse. A rerun that fails before its checkpoint save records an unavailable checkpoint and invalidates current graph projections rather than making an older success appear to be the new result; a failure confined to the post-save graph/summary tail keeps the saved analysis and reports the partial failure as a warning. Provider output cannot replace server-owned source identity, text digests, offset maps, or contract version.
 
 ## Providers
 
@@ -168,7 +168,7 @@ BookNLP event annotations are opt-in and experimental. BookNLP's event head is s
 
 The retained `document_intelligence` checkpoint contains provider/model/version identity, capabilities, profile, complete-text digest, record offset map, normalized entity clusters, entity mentions, quotations, warnings, and status.
 
-Record-local `document_intelligence` data contains only the compact projection intersecting that Record. It is a prompt/navigation aid and is excluded from canonical publication JSONL. `nlp_candidates` is likewise excluded from publication.
+Record-local `document_intelligence` data contains only the compact projection intersecting that Record. It is a prompt/navigation aid and is excluded from canonical publication JSONL. `nlp_candidates` and memory-prefill `memory_hints` suggestions are likewise excluded from publication: they are review aids derived from other Records' reviewed material, never scholarly metadata.
 
 The primary application read interface is GraphQL:
 
@@ -217,8 +217,12 @@ POST /api/pdf/corpus-builds/{build_id}/document-intelligence/rerun
 The Semantic Content Graph remains a separate derived read surface at
 `GET /api/pdf/corpus-builds/{build_id}/semantic-content-graph`. It rebuilds
 against current reviewer-presented Records so blind-review sealing is preserved.
-The rebuilt graph is cached in process against a digest of those Records and the
-Document Intelligence run, so repeated reads do not recompute it.
+The rebuilt graph is persisted per build generation and audience in System
+SQLite, so repeated reads inside one generation do not recompute it; any
+Record, Document Intelligence checkpoint, or alias change advances the
+generation and the next read rebuilds once. Consecutive reads inside one
+generation additionally share one bounded in-process traversal index instead
+of reloading the build.
 
 Interactive clients use the bounded view instead of the full projection:
 
@@ -242,7 +246,7 @@ GET /api/pdf/corpus-builds/{build_id}/records/{record_id}/semantic-map
 GET /api/pdf/corpus-builds/{build_id}/semantic-content-graph/nodes/{node_id}
 ```
 
-Both rebuild from the same reviewer-presented Records without persisting anything and are bounded (local and neighbour nodes, adjacent relations, linked Records, per-node Record lists).
+Both expand exactly their own requested scope from the same reviewer-presented Records and persist that one projection row; consecutive reads inside one generation reuse a bounded working index instead of rebuilding. Each projection is bounded (local and neighbour nodes, adjacent relations, linked Records, per-node Record lists) and never bulk-materializes the rest of the build. An unknown Record or node is a 404; a read that loses a generation race to a concurrent writer is a retryable 503, never a misleading 404.
 
 ## Metadata enrichment
 

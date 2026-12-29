@@ -473,6 +473,31 @@ def strip_evidence_markers(text: str) -> str:
     return re.sub(r"\s{2,}", " ", value).strip()
 
 
+_BARE_EVIDENCE_TOKEN = re.compile(r"\bE\d+\b")
+
+
+def unbound_evidence_tokens(text: str) -> list[str]:
+    """E-ID-shaped tokens outside any accepted marker syntax, in order of first use.
+
+    Such a token was probably meant as a citation, but binding never sees it:
+    marker extraction skips it, substitution does not replace it, Works Cited
+    does not list it, and durable claim/support binding does not attach to it.
+    It reaches the reader as bare prose. Report it; never rewrite it - a bare
+    "E7" can also be legitimate prose (Euclidean space, a model designation),
+    and inventing a citation there would be worse than surfacing the
+    ambiguity.
+    """
+    value = str(text or "")
+    for pattern in EVIDENCE_MARKER_PATTERNS:
+        value = re.sub(pattern, " ", value)
+    value = _STRAY_MEMORY_TAG_PATTERN.sub(" ", value)
+    tokens: list[str] = []
+    for match in _BARE_EVIDENCE_TOKEN.finditer(value):
+        if match.group(0) not in tokens:
+            tokens.append(match.group(0))
+    return tokens
+
+
 _JSON_OUTPUT_REQUEST_PATTERN = re.compile(
     r"(?is)(?:"
     r"\b(?:return|respond|output|format|provide|give|answer)\b.{0,50}\bjson\b|"
@@ -2753,6 +2778,17 @@ packet, and do not switch to prose unless the researcher requested prose.
         if request.bind_citations
         else _STRAY_MEMORY_TAG_PATTERN.sub("", raw_answer)
     )
+    if request.bind_citations:
+        # A bare E-token outside marker syntax is a citation-shaped failure:
+        # binding never sees it, so it ships as prose with no Works Cited
+        # entry and no claim binding. Surface it instead of silently passing.
+        unbound = unbound_evidence_tokens(raw_answer)
+        if unbound:
+            warnings.append(
+                "Answer mentions evidence IDs outside citation markers ("
+                + ", ".join(unbound)
+                + "); they reached the reader as prose and were not bound as citations."
+            )
     _annotate_mla(evidence, raw_answer)
     stages.append({
         "name": "bind_sources",

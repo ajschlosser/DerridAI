@@ -89,6 +89,32 @@ def test_review_decision_is_atomic_and_returns_next(tmp_path: Path):
     assert result["build"]["publication_readiness"]["records_pending"] == 1
 
 
+def test_stale_accept_is_a_422_not_a_500(tmp_path, monkeypatch):
+    """The accept endpoint maps a refused disposition to 422, like its sibling.
+
+    Why: accept routes through set_disposition, whose staleness guard raises
+    ValueError; the endpoint caught only KeyError, so a stale expected_revision
+    surfaced as a 500 while the identical condition on the disposition endpoint
+    surfaced as a 422 the UI can act on.
+    """
+    from app.models import PdfCorpusRecordAccept
+    from app.routers import corpus as corpus_routes
+    from fastapi import HTTPException
+
+    repo, build = install_repo(tmp_path, [rec("r1", "b1")])
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    monkeypatch.setattr(corpus_routes, "pdf_corpus_builds", manager)
+    build_id = build["build_id"]
+    try:
+        body = PdfCorpusRecordAccept(accepted=True, expected_revision=9)
+        with pytest.raises(HTTPException) as caught:
+            corpus_routes.accept_pdf_corpus_record(build_id, "r1", body)
+        assert caught.value.status_code == 422
+        assert "changed after it was opened" in str(caught.value.detail)
+    finally:
+        manager._executor.shutdown(wait=True)
+
+
 def test_text_save_returns_its_committed_payload_and_operational_version(tmp_path, monkeypatch):
     repo, build = install_repo(tmp_path, [rec("r1", "b1")])
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)

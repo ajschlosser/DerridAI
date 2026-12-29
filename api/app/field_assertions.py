@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -34,6 +35,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from .metadata_values import is_placeholder
+
+logger = logging.getLogger(__name__)
 
 # The specification lets a profile add namespaced derivation methods. ``derridai:memory`` is a value
 # suggested by reviewed precedents matched on the source span, ``derridai:nlp`` a statistical tagger's
@@ -209,18 +212,51 @@ def assertion_from_dict(value: Any) -> FieldAssertion:
 def _assertions(record: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     value = record.get("field_assertions")
     if not isinstance(value, dict):
+        if value is not None:
+            # A present but wrong-typed value is corrupt, not merely absent.
+            # Normalization stays (callers read dicts), but the wipe is an
+            # integrity failure: name the record and the type, never the
+            # content - it can carry source text.
+            logger.warning(
+                "Replacing corrupt non-object field_assertions (%s) for record %r",
+                type(value).__name__, record.get("record_id"),
+            )
         value = {}
         record["field_assertions"] = value
     return value
 
 
 def get_assertions(record: dict[str, Any], field_id: str) -> list[FieldAssertion]:
+    """Valid assertions for one field; malformed entries are dropped, never silent.
+
+    A dropped entry is a data-integrity failure and stays visible per
+    AGENTS.md: the warning names the record, the field, and how many entries
+    were malformed - and nothing about their content, because assertion values
+    can carry source text and pydantic error messages embed input excerpts.
+    """
+    entries = _assertions(record).get(field_id, [])
+    if not isinstance(entries, list):
+        if entries:
+            # A per-field value that is not a list cannot hold assertions;
+            # iterating it (a string yields characters, a dict yields keys)
+            # would only manufacture drops. Treat it as empty, visibly.
+            logger.warning(
+                "Ignoring non-list field_assertions value for record %r field %r",
+                record.get("record_id"), field_id,
+            )
+        return []
     result: list[FieldAssertion] = []
-    for item in _assertions(record).get(field_id, []):
+    dropped = 0
+    for item in entries:
         try:
             result.append(assertion_from_dict(item))
         except ValueError:
-            continue
+            dropped += 1
+    if dropped:
+        logger.warning(
+            "Dropped %d malformed field assertion(s) for record %r field %r",
+            dropped, record.get("record_id"), field_id,
+        )
     return result
 
 

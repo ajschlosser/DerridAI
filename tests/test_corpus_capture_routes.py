@@ -29,9 +29,11 @@ from types import SimpleNamespace
 
 import pytest
 from _capture_support import FakeProvider, FakeRegistrar, author, candidate
+from app import job_state
 from app.capture_models import CaptureCreate, CaptureSelectionPatch, SourceBulkDelete
 from app.capture_store import CaptureStore
 from app.job_capture import CaptureJobManager
+from app.persistence import SQLiteJobRepository
 from app.routers import sources as routes
 from app.source_capture import CorpusCaptureService
 from app.source_identity import CaptureOptions
@@ -159,8 +161,12 @@ def test_request_schemas_reject_invalid_identity_and_languages():
         CaptureSelectionPatch(candidate_ids=["x"])
 
 
-def _jobs(tmp_path, items):
+def _jobs(tmp_path, monkeypatch, items):
     store = CaptureStore(tmp_path / "jobs.sqlite")
+    # Isolate the durable job ledger before manager construction: managers
+    # hydrate and persist through the process-shared job_state.job_repository,
+    # and rows leaked there resurface in other suites' durable job counts.
+    monkeypatch.setattr(job_state, "job_repository", SQLiteJobRepository(tmp_path / "jobs-ledger.sqlite3"))
     service = CorpusCaptureService(
         store,
         provider_factory=lambda name, cancelled: FakeProvider(name, items if name == "gutenberg" else []),
@@ -171,8 +177,8 @@ def _jobs(tmp_path, items):
     return store, service, CaptureJobManager(service)
 
 
-def test_capture_jobs_discover_then_acquire_in_the_background(tmp_path):
-    store, service, jobs = _jobs(tmp_path, [candidate("1", "A"), candidate("2", "B")])
+def test_capture_jobs_discover_then_acquire_in_the_background(tmp_path, monkeypatch):
+    store, service, jobs = _jobs(tmp_path, monkeypatch, [candidate("1", "A"), candidate("2", "B")])
     capture_id = service.create(author(), CaptureOptions())["capture_id"]
     with pytest.raises(ValueError, match="Discover sources"):
         jobs.start(capture_id, "acquire")
@@ -191,7 +197,7 @@ def test_capture_jobs_discover_then_acquire_in_the_background(tmp_path):
 
 
 def test_capture_routes_refuse_conflicting_work(tmp_path, monkeypatch):
-    store, service, jobs = _jobs(tmp_path, [candidate("1", "A")])
+    store, service, jobs = _jobs(tmp_path, monkeypatch, [candidate("1", "A")])
     monkeypatch.setattr(routes, "capture_store", store)
     monkeypatch.setattr(routes, "capture_service", service)
     monkeypatch.setattr(routes, "capture_jobs", jobs)

@@ -37,7 +37,7 @@ from starlette.responses import Response
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import auth
+from app import auth, job_state
 from app import chroma_store as cs
 from app import system_store as system_store_mod
 from app.auth import DEFAULT_RESEARCHER_CAPABILITIES, AuthStore
@@ -195,6 +195,42 @@ def test_chroma_nuke_removes_catalog_files(tmp_path: Path):
     assert not (root / "uuid-collection").exists()
 
 
+def test_nuke_releases_the_shared_system_so_the_wiped_path_stays_writable(tmp_path: Path):
+    """NUKE must close chromadb's per-path System before wiping its files.
+
+    chromadb caches a process-wide System (with open SQLite handles) per
+    path and releases it only on an explicit close(); garbage collection
+    never does. Reopening a wiped path under that stale System made every
+    later write fail with "attempt to write a readonly database" until the
+    process restarted, which broke NUKE and full restore on a live embedded
+    server. This test proves the same path is writable again in-process.
+    """
+    import chromadb
+
+    root = tmp_path / "chroma-reuse"
+    store = cs.ChromaStore.__new__(cs.ChromaStore)
+    store._client = None
+    store._mode = "embedded"
+    store._path = str(root)
+    store._data_root = tmp_path
+    store._http = {}
+
+    client = chromadb.PersistentClient(path=str(root))
+    collection = client.get_or_create_collection(name="nuke-reuse-probe")
+    collection.add(ids=["a"], documents=["doc"], embeddings=[[1.0, 0.0, 0.0]])
+    store._client = client
+
+    result = store.nuke()
+
+    assert result["deleted_collections"] == 1
+    assert not (root / "chroma.sqlite3").exists()
+    reopened = store.client
+    after = reopened.get_or_create_collection(name="after-nuke-probe")
+    after.add(ids=["x"], documents=["x"], embeddings=[[0.5, 0.5, 0.5]])
+    assert after.count() == 1
+    reopened.close()
+
+
 def test_nuke_route_blocked_when_jobs_are_active(monkeypatch):
     """Active background work still returns HTTP 409 and does not reset state."""
     from app.routers import admin as admin_routes
@@ -245,6 +281,11 @@ def test_nuke_route_clears_session_and_reports_bootstrap(monkeypatch, tmp_path: 
     monkeypatch.setattr(admin_routes, "llm_tool_jobs", IdleJobs())
     monkeypatch.setattr(admin_routes, "rag_jobs", IdleJobs())
     monkeypatch.setattr(admin_routes, "upsert_jobs", IdleJobs())
+    # capture_jobs and document_nlp_pack_jobs stay real so their durable
+    # clear_all() path still runs, but against an isolated empty ledger: rows
+    # another suite persisted into the process-shared job repository must not
+    # change the reported cleared_jobs count.
+    monkeypatch.setattr(job_state, "job_repository", SQLiteJobRepository(tmp_path / "jobs-ledger.sqlite3"))
     monkeypatch.setattr(admin_routes, "store", FakeChroma())
     monkeypatch.setattr(admin_routes, "pdf_corpus_repository", FakeCorpusRepo())
     builds = FakeCorpusBuilds()

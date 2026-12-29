@@ -30,6 +30,7 @@ from app.rag import (
     extract_evidence_ids,
     partition_sufficient_records,
     strip_evidence_markers,
+    unbound_evidence_tokens,
 )
 
 
@@ -69,6 +70,20 @@ def test_evidence_marker_parser_matches_all_rendered_citation_forms():
     assert extract_evidence_ids(text) == ["E0", "E1", "E2", "E3", "E4", "E5", "E6", "E7"]
     stripped = strip_evidence_markers("A claim [[E0, E2]].")
     assert stripped == "A claim."
+
+
+def test_unbound_evidence_tokens_find_citation_shaped_text_outside_markers():
+    # Wrapped tokens (all six accepted forms) are hidden from the report;
+    # bare ones are named.
+    assert unbound_evidence_tokens("A [[E0]] and E1 follows.") == ["E1"]
+    assert unbound_evidence_tokens("A [[E0]] and B ((E1, E2)).") == []
+    assert unbound_evidence_tokens("A (E1) and B {E2}.") == []
+    # Internal memory tags are stripped before reporting: never citations.
+    assert unbound_evidence_tokens("[prior-claim:E5] and E6.") == ["E6"]
+    # Deduplicated, first-use order.
+    assert unbound_evidence_tokens("E7 again E7, then E10.") == ["E7", "E10"]
+    # Word boundaries: E7x and E-7 are not evidence-token shapes.
+    assert unbound_evidence_tokens("Model E7x and section E-7.") == []
 
 
 def test_partition_excludes_only_provenance_incomplete_records():

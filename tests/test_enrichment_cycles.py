@@ -25,9 +25,12 @@ stub `_enrich_record` (no provider) and run the worker inline.
 
 from __future__ import annotations
 
+import json
 import sys
+import threading
 import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -206,6 +209,282 @@ def test_learn_from_pass_uses_unreviewed_inferences_and_defers_to_reviewers():
         "metadata_field_status": {"discourse_role": {"status": "human_confirmed"}},
     }]
     assert "discourse_role" not in ec.learn_from_pass(blocked)["prior_pass"]["inferred_conventions"]
+
+
+def _pass_learning_rows():
+    """Rows exercising every input learn_from_pass reads, in legacy shape."""
+    return [
+        {"record_id": "r1", "text": "First passage.", "language": "en",
+         "discourse_role": "analysis", "stance": "critical",
+         "metadata_field_status": {
+             "discourse_role": {"status": "model_inferred", "method": "llm", "confidence": 0.9},
+             "stance": {"status": "model_inferred", "method": "llm", "confidence": 0.8},
+         }},
+        {"record_id": "r2", "text": "Second passage.",
+         "discourse_role": "analysis", "speaker": "Derrida",
+         "metadata_field_status": {
+             "discourse_role": {"status": "model_inferred", "method": "llm", "confidence": 0.7},
+             "speaker": {"status": "model_inferred", "method": "llm", "confidence": 0.95},
+         }},
+        {"record_id": "r3", "text": "Third passage.",
+         "stance": "neutral", "position_holder": "Derrida",
+         "metadata_field_status": {
+             "stance": {"status": "human_confirmed", "method": "human_review"},
+             "position_holder": {"status": "human_confirmed", "method": "human_review"},
+         },
+         "llm_rejections": [{"field": "region_type", "rejected_value": "note", "chosen_value": "main_text"}],
+         "metadata_disputes": [{"field": "position_holder", "existing": "n/a", "proposed": "Derrida"}],
+         "metadata_enrichment_history": [{"added_fields": ["region_type"]}],
+         },
+        {"record_id": "r4", "text": "Fourth passage.", "discourse_role": "commentary",
+         "metadata_field_status": {"discourse_role": {"status": "model_inferred", "method": "llm", "confidence": 0.5}}},
+    ]
+
+
+def test_cached_pass_learning_matches_direct_for_every_exclusion():
+    """The cached fold is output-identical to a direct pass for any excluded Record.
+
+    Exclusion is how a task keeps its own decisions out of its own prompt context,
+    so every subset must agree, not just the full corpus.
+    """
+    rows = _pass_learning_rows()
+    full = ec.learn_from_pass([dict(row) for row in rows])
+    # The fixture must exercise the paths being compared, or this test is vacuous.
+    assert full["field_stats"]["position_holder"] == {"accepted": 1, "rejected": 0}
+    assert full["rejected_examples"]["region_type"][0]["record_id"] == "r3"
+    discourse = full["prior_pass"]["inferred_conventions"]["discourse_role"]
+    assert (discourse["value"], discourse["records"]) == ("analysis", 2)
+    assert abs(discourse["mean_confidence"] - 0.8) < 1e-9
+    assert full["prior_pass"]["disputed_fields"] == {"position_holder": 1}
+
+    cache = ec.PassLearningContributionCache()
+    for excluded in [""] + [row["record_id"] for row in rows]:
+        subset = [dict(row) for row in rows if not excluded or row["record_id"] != excluded]
+        assert ec.cached_pass_learning(subset, cache=cache, context_key="ctx") == ec.learn_from_pass(
+            [dict(row) for row in subset]
+        )
+
+
+def test_a_record_never_teaches_its_own_prompt_via_pass_learning():
+    rows = _pass_learning_rows()
+    cache = ec.PassLearningContributionCache()
+    for row in rows:
+        subset = [dict(other) for other in rows if other["record_id"] != row["record_id"]]
+        learned = ec.cached_pass_learning(subset, cache=cache, context_key="ctx")
+        for examples in (learned.get("rejected_examples") or {}).values():
+            assert all(example["record_id"] != row["record_id"] for example in examples)
+
+
+def test_pass_learning_record_fingerprint_tracks_consumed_state_only():
+    base = {
+        "record_id": "r1", "text": "A passage.", "language": "en", "record_revision": 1,
+        "stance": "critical", "metadata_field_status": {}, "field_assertions": {},
+        "current_field_assertions": {},
+    }
+    fingerprint = ec.pass_learning_record_fingerprint(base)
+    mutations = [
+        lambda row: row.update(text="A different passage."),
+        lambda row: row.update(stance="neutral"),
+        lambda row: row.update(record_revision=2),
+        lambda row: row.update(language="fr"),
+        lambda row: row.update(document_intelligence={"record_text_sha256": "abc", "entities": []}),
+        lambda row: row["metadata_field_status"].update(stance={"status": "human_confirmed"}),
+        lambda row: row.update(field_assertions={"derridai.stance": [{"assertion_id": "a1"}]}),
+        lambda row: row.update(llm_rejections=[{"field": "x"}]),
+        lambda row: row.update(metadata_disputes=[{"field": "x"}]),
+        lambda row: row.update(metadata_decisions=[{"field": "x"}]),
+        lambda row: row.update(metadata_enrichment_history=[{"added_fields": ["x"]}]),
+    ]
+    for mutate in mutations:
+        row = json.loads(json.dumps(base))
+        mutate(row)
+        assert ec.pass_learning_record_fingerprint(row) != fingerprint
+    # Heavy keys pass learning never reads must not invalidate a contribution.
+    for key, value in [
+        ("nlp_candidates", {"terms": [{"text": "y"}]}),
+        ("source_extracted_text", "raw extraction"),
+        ("source_spans", [{"start": 0}]),
+        ("editorial_memory_used", {"convention_fields": ["stance"]}),
+        ("metadata_execution_ledger", {"events": [1]}),
+        ("text_touchup_proposal", {"proposals": []}),
+    ]:
+        row = json.loads(json.dumps(base))
+        row[key] = value
+        assert ec.pass_learning_record_fingerprint(row) == fingerprint
+
+
+def test_cached_pass_learning_invalidates_changed_records_only():
+    rows = _pass_learning_rows()
+    cache = ec.PassLearningContributionCache()
+    warm = ec.cached_pass_learning([dict(row) for row in rows], cache=cache, context_key="ctx")
+    assert len(cache) == len(rows)
+    assert warm["prior_pass"]["inferred_conventions"]["discourse_role"]["value"] == "analysis"
+
+    changed = [dict(row) for row in rows]
+    changed[1]["discourse_role"] = "reported_position"
+    changed[1]["metadata_field_status"] = {
+        "discourse_role": {"status": "model_inferred", "method": "llm", "confidence": 0.99}
+    }
+    noisy = [dict(row) for row in changed]
+    noisy[2]["nlp_candidates"] = {"terms": [{"text": "unrelated"}]}
+    noisy[2]["editorial_memory_used"] = {"convention_fields": ["stance"]}
+    noisy[3]["text"] = "A completely rewritten fourth passage."
+    out = ec.cached_pass_learning(noisy, cache=cache, context_key="ctx")
+    # The changed values propagate; unread heavy-key noise does not invalidate.
+    assert "discourse_role" not in out["prior_pass"]["inferred_conventions"]
+    assert out == ec.learn_from_pass([dict(row) for row in noisy])
+    assert len(cache) == len(rows) + 2  # r2 and r4 re-fingerprinted; r1 and r3 reused
+
+
+def test_gold_records_skip_tallies_but_still_judge_and_infer():
+    gold_ids = [rid for rid in (f"gold-{i}" for i in range(1024)) if ec.is_gold(rid)][:2]
+    assert len(gold_ids) == 2
+    base = _pass_learning_rows()
+    gold_a = {**base[0], "record_id": gold_ids[0]}
+    gold_a["metadata_field_status"] = {
+        "discourse_role": {"status": "model_inferred", "method": "llm", "confidence": 0.9},
+        "stance": {"status": "human_confirmed", "method": "human_review"},
+    }
+    gold_b = {**base[1], "record_id": gold_ids[1]}
+    gold_b["metadata_field_status"] = {
+        "discourse_role": {"status": "model_inferred", "method": "llm", "confidence": 0.7},
+        "stance": {"status": "model_inferred", "method": "llm", "confidence": 0.9},
+    }
+    rows = [gold_a, gold_b, base[3]]
+    learned = ec.learn_from_pass([dict(row) for row in rows])
+    # Gold Records never enter reviewer tallies...
+    assert learned["field_stats"] == {}
+    # ...but their inferences still count, and their human decisions still judge.
+    conventions = learned["prior_pass"]["inferred_conventions"]
+    assert conventions["discourse_role"]["records"] == 2
+    assert "stance" not in conventions  # judged by gold_a's human_confirmed stance
+
+
+def test_contribution_cache_evicts_beyond_its_bound():
+    rows = _pass_learning_rows()
+    cache = ec.PassLearningContributionCache(max_entries=2)
+    ec.cached_pass_learning([dict(row) for row in rows[:2]], cache=cache, context_key="ctx")
+    assert len(cache) == 2
+    first = ec.pass_learning_record_fingerprint(rows[0])
+    ec.cached_pass_learning([dict(row) for row in rows[2:]], cache=cache, context_key="ctx")
+    assert len(cache) == 2
+    assert cache.get("ctx", first) is None
+
+
+def test_concurrent_cached_pass_learning_is_consistent():
+    rows = _pass_learning_rows()
+    cache = ec.PassLearningContributionCache()
+    expected = ec.learn_from_pass([dict(row) for row in rows])
+    results: list[dict[str, Any]] = []
+    results_lock = threading.Lock()
+
+    def work():
+        local: list[dict[str, Any]] = []
+        for _ in range(8):
+            local.append(ec.cached_pass_learning([dict(row) for row in rows], cache=cache, context_key="ctx"))
+        with results_lock:
+            results.extend(local)
+
+    threads = [threading.Thread(target=work) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(results) == 48
+    assert all(result == expected for result in results)
+
+
+def test_rejected_example_cap_keeps_global_scan_order():
+    """The four-example cap must pick the first four in global scan order.
+
+    Per-record capping inside the contribution plus the fold's cap only agrees
+    with the aggregate's single global cap when each record's list is a prefix of
+    its global subsequence. A future fold "cleanup" that reorders contributions
+    or caps in one place only must not silently change prompt content.
+    """
+    def rejection(value: str) -> dict:
+        return {"field": "stance", "rejected_value": value}
+
+    count_patterns = [
+        [6, 3], [3, 6], [1, 1, 1, 1, 1, 1], [4, 4], [5], [0, 7],
+        [7, 0], [2, 2, 2], [10], [4, 1, 4], [1, 4, 1], [6, 6],
+    ]
+    for counts in count_patterns:
+        records: list[dict[str, Any]] = []
+        cursor = 0
+        for index, count in enumerate(counts):
+            records.append({
+                "record_id": f"r{index}",
+                "text": f"t{index}",
+                "llm_rejections": [rejection(f"v{cursor + offset}") for offset in range(count)],
+            })
+            cursor += count
+        direct = ec.learn_from_pass([dict(row) for row in records])
+        cached = ec.cached_pass_learning(
+            [dict(row) for row in records],
+            cache=ec.PassLearningContributionCache(),
+            context_key=f"cap-{counts}",
+        )
+        assert cached == direct
+        examples = direct["rejected_examples"]["stance"]
+        # Values are numbered in global scan order, so the kept four are v0..v3
+        # for every pattern (all totals are >= 4).
+        assert [example["rejected_value"] for example in examples] == ["v0", "v1", "v2", "v3"]
+
+
+def test_best_value_tie_breaks_and_field_sort_order():
+    """Tied buckets pick the first-inserted value; tied fields keep insertion order.
+
+    ``max`` returns the first maximum and the field sort is stable, so dict
+    insertion order (row order x per-record contribution order) decides prompt
+    content. These are the most refactor-sensitive equivalences in the fold.
+    """
+    rows = [
+        {"record_id": f"a{index}", "text": "t", "stance": value,
+         "metadata_field_status": {"stance": {"status": "model_inferred", "confidence": 0.9}}}
+        for index, value in enumerate(["alpha", "beta", "alpha", "beta"])
+    ]
+    direct = ec.learn_from_pass([dict(row) for row in rows])
+    cached = ec.cached_pass_learning(
+        [dict(row) for row in rows],
+        cache=ec.PassLearningContributionCache(),
+        context_key="tie-values",
+    )
+    assert cached == direct
+    stance = direct["prior_pass"]["inferred_conventions"]["stance"]
+    assert stance["value"] == "alpha"  # first-inserted wins the (2, 2) tie
+    assert stance["records"] == 2
+
+    tied_rows = [
+        {"record_id": f"b{index}", "text": "t", "stance": "same", "speaker": "same",
+         "metadata_field_status": {
+             "stance": {"status": "model_inferred", "confidence": 0.8},
+             "speaker": {"status": "model_inferred", "confidence": 0.8}}}
+        for index in range(2)
+    ]
+    direct_tied = ec.learn_from_pass([dict(row) for row in tied_rows])
+    cached_tied = ec.cached_pass_learning(
+        [dict(row) for row in tied_rows],
+        cache=ec.PassLearningContributionCache(),
+        context_key="tie-fields",
+    )
+    assert cached_tied == direct_tied
+    # PASS_LEARNING_FIELDS order (speaker before stance) drives insertion order;
+    # the stable field sort must preserve it on equal record counts.
+    assert list(direct_tied["prior_pass"]["inferred_conventions"]) == ["speaker", "stance"]
+
+
+def test_mutating_cached_output_cannot_corrupt_later_hits():
+    """The fold copies examples; a consumer's in-place edits stay local."""
+    rows = _pass_learning_rows()
+    cache = ec.PassLearningContributionCache()
+    first = ec.cached_pass_learning([dict(row) for row in rows], cache=cache, context_key="mutate")
+    assert first["rejected_examples"], "fixture must carry a rejected example"
+    for examples in first["rejected_examples"].values():
+        for example in examples:
+            example["rejected_value"] = "MUTATED"
+    second = ec.cached_pass_learning([dict(row) for row in rows], cache=cache, context_key="mutate")
+    assert second == ec.learn_from_pass([dict(row) for row in rows])
 
 
 def test_global_store_promotes_only_generalizable_conventions_seen_in_several_builds(tmp_path: Path):

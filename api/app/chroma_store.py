@@ -3086,6 +3086,24 @@ class ChromaStore:
                 raise RuntimeError(
                     f"Could not reset the Chroma server: {exc}"
                 ) from exc
+        # Release chromadb's process-wide, path-keyed System before wiping
+        # files. chromadb keeps SQLite handles alive in a shared system cache
+        # until the client is explicitly closed; garbage collection never
+        # releases it. Reopening a wiped path under that stale System makes
+        # every later write fail with "attempt to write a readonly database"
+        # until the process restarts — NUKE and full-restore runs must not
+        # leave a live embedded server that way. Clients without close()
+        # (test doubles) are skipped; a failed close is logged and the wipe
+        # still proceeds, since the filesystem wipe is authoritative.
+        try:
+            close = getattr(self._client, "close", None)
+            if callable(close):
+                close()
+        except Exception:
+            logger.warning(
+                "Could not close the Chroma client before the NUKE wipe",
+                exc_info=True,
+            )
         self._client = None
         gc.collect()
 

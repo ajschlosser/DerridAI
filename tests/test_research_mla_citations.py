@@ -1,4 +1,19 @@
-# Copyright 2026 Aaron John Schlosser, PhD.
+# This file is part of DerridAI, a cELF-compliant research workspace
+# Copyright © 2026  Aaron John Schlosser, PhD
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
 """MLA 9 citations in Research: Works Cited entries and in-text forms come from
 recorded Record metadata by deterministic code, never from the model."""
 from __future__ import annotations
@@ -116,3 +131,43 @@ def test_thread_export_uses_mla_in_text_and_one_alphabetical_works_cited() -> No
         "---. *Dissemination*. Translated by Barbara Johnson, U of Chicago P, 1981.",
         "Heidegger, Martin. *Nietzsche*. Translated by Joan Stambaugh, Harper & Row, 1982.",
     ]
+
+
+def test_extra_entries_are_deduplicated_sorted_and_never_hyphenated() -> None:
+    """Extras (recorded citations whose Record is unavailable) keep their text.
+
+    Pinned contract: empty entries drop, exact duplicates merge, sorting
+    ignores a leading article but the entry text stays as written, and the
+    three-hyphen repeated-author rule applies only to record-derived
+    entries - an extra never becomes "---.".
+    """
+    gram = mla_works_cited_entry(GRAMMATOLOGIE)
+    entries = mla_works_cited([], extra=[
+        "", gram, gram,
+        "Derrida, Jacques. A Work.", "Derrida, Jacques. Another Work.",
+        "The Zed Theory.",
+    ])
+    assert entries == [
+        "Derrida, Jacques. A Work.",
+        "Derrida, Jacques. Another Work.",
+        gram,
+        "The Zed Theory.",
+    ]
+
+
+def test_an_extra_matching_a_record_entry_is_not_duplicated() -> None:
+    gram = mla_works_cited_entry(GRAMMATOLOGIE)
+    assert mla_works_cited([GRAMMATOLOGIE], extra=[gram]) == [gram]
+
+
+def test_bind_sources_strips_memory_tags_and_renders_unmapped_ids_as_written() -> None:
+    """Internal grounding tags never reach the reader; an unmapped id is never invented."""
+    evidence = _evidence(GRAMMATOLOGIE)
+    bound = _bind_sources(
+        "A [prior-claim:xyz] and [[prior-response:abc]] claim [[E0]] plus [[E1]].",
+        evidence, False, citation_map={"E0": "Cite 0"},
+    )
+    assert "prior-claim" not in bound and "prior-response" not in bound
+    assert "(Cite 0)" in bound
+    # Missing from the citation map: rendered as written, never fabricated.
+    assert "(E1)" in bound
