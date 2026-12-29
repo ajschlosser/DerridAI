@@ -3351,7 +3351,9 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     audience=audience,
                 )
             elif scope_type == "work":
-                payload = index.work_sources().get(scope_id)
+                # Scoped projection: compute only the requested Work's
+                # sources, never the corpus-wide bulk map.
+                payload = index.work_source(scope_id)
                 if payload is None:
                     raise KeyError(scope_id)
                 system_store.put_semantic_map_projection(

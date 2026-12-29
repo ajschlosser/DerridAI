@@ -40,6 +40,7 @@ from app.persistence import SQLiteSystemRepository
 from app.record_semantic_map import (
     build_semantic_map_projections,
     record_semantic_map,
+    semantic_index,
     semantic_node_neighborhood,
 )
 from app.reviewer_context import current_reviewer
@@ -558,6 +559,103 @@ def test_a_work_read_expands_only_that_works_row(tmp_path, monkeypatch):
 
     with pytest.raises(KeyError):
         manager.work_semantic_map(build_id, "No Such Work")
+
+
+def test_work_source_matches_the_bulk_projection_for_every_work():
+    """The scoped Work read serves exactly the row the bulk projection builds."""
+    records = _records()
+    for row in records[:3]:
+        row["work"] = "Margins of Philosophy"
+    for row in records[3:]:
+        row["work"] = "Speech and Phenomena"
+    records.append({
+        "record_id": "r6", "record_revision": 1,
+        "text": "An unattributed remark.", "concepts": ["writing"],
+    })
+    graph = build_semantic_content_graph(records, {"profile": "scholarly"})
+    index = semantic_index(graph, records)
+    bulk = index.work_sources()
+    assert set(bulk) == {"Margins of Philosophy", "Speech and Phenomena"}
+    assert hasattr(index, "work_source"), (
+        "a single Work read must project only that Work, not every Work"
+    )
+    for work in bulk:
+        assert index.work_source(work) == bulk[work]
+    # An unknown or unattributed-work request stays a miss, not an empty row.
+    assert index.work_source("No Such Work") is None
+
+
+def test_a_work_read_computes_only_that_works_projections(tmp_path, monkeypatch):
+    """One Work read must not project every Work of the corpus behind it.
+
+    A book-sized corpus carries thousands of Records across many Works;
+    expanding the bulk projection for a single click serialized all of it.
+    """
+    import app.system_store as system_store_module
+
+    system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(system_store_module, "system_repository", system_repository)
+    store = system_store_module.SystemStore()
+    monkeypatch.setattr(cb, "system_store", store)
+
+    manager, repo, build_id = _manager(tmp_path)
+    rows = _records()
+    for row in rows[:3]:
+        row["work"] = "Margins of Philosophy"
+    for row in rows[3:]:
+        row["work"] = "Speech and Phenomena"
+    repo.save_records(build_id, rows)
+
+    from app.record_semantic_map import _SemanticIndex
+
+    assert hasattr(_SemanticIndex, "_work_source_entry"), (
+        "a single Work read must project only that Work, not every Work"
+    )
+    projected: list[str] = []
+    original = _SemanticIndex._work_source_entry
+
+    def counting(self, record_id):
+        projected.append(record_id)
+        return original(self, record_id)
+
+    monkeypatch.setattr(_SemanticIndex, "_work_source_entry", counting)
+    payload = manager.work_semantic_map(build_id, "Margins of Philosophy")
+    assert {source["id"] for source in payload["sources"]} == {"r1", "r2", "r3"}
+    # Only the requested Work's Records were projected, in the same order
+    # the bulk path uses.
+    assert projected == ["r1", "r2", "r3"]
+
+
+def test_a_reassigned_record_moves_between_work_projections(tmp_path, monkeypatch):
+    """Moving a Record between Works moves its contribution with it."""
+    import app.system_store as system_store_module
+
+    system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
+    monkeypatch.setattr(system_store_module, "system_repository", system_repository)
+    store = system_store_module.SystemStore()
+    monkeypatch.setattr(cb, "system_store", store)
+
+    manager, repo, build_id = _manager(tmp_path)
+    rows = _records()
+    rows[0]["work"] = "Margins of Philosophy"
+    for row in rows[1:]:
+        row["work"] = "Speech and Phenomena"
+    repo.save_records(build_id, rows)
+
+    before = manager.work_semantic_map(build_id, "Margins of Philosophy")
+    assert [source["id"] for source in before["sources"]] == ["r1"]
+
+    # Every Record moves to the sibling Work. The save advances the
+    # generation, so the first Work's stored row can no longer be served.
+    rows = _records()
+    for row in rows:
+        row["work"] = "Speech and Phenomena"
+    repo.save_records(build_id, rows)
+
+    with pytest.raises(KeyError):
+        manager.work_semantic_map(build_id, "Margins of Philosophy")
+    after = manager.work_semantic_map(build_id, "Speech and Phenomena")
+    assert [source["id"] for source in after["sources"]] == ["r1", "r2", "r3", "r4", "r5"]
 
 
 def test_a_node_read_expands_only_that_nodes_row(tmp_path, monkeypatch):
