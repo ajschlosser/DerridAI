@@ -27,10 +27,12 @@ disk, so the rules are unit-testable in isolation.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import tempfile
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Literal
 
@@ -227,50 +229,147 @@ def learn_from_pass(records: list[dict[str, Any]], schema: Any = None, registry_
     above the 65% auto-fill floor, become ``prior_pass.inferred_conventions``. Those
     are working conventions for this build only; they are not treated as confirmed
     and are omitted for any field a reviewer has already judged on any record.
+
+    The summary is computed as one per-record contribution folded in row order (see
+    ``_pass_learning_contribution``); ``cached_pass_learning`` reuses those
+    contributions across calls without changing this output.
     """
-    learned = learn_from_review(records, schema, registry_for)
-    judged = set((learned.get("field_stats") or {}).keys())
-    for record in records:
-        migrate_record_assertions(record)
-        for assertion in current_assertions(record):
-            if (
-                assertion.authority_status in {"human_confirmed", "human_override"}
-                or assertion.value_status == "confirmed_absent"
-            ):
-                judged.add(str(assertion.field_name))
+    return _fold_pass_contributions([
+        _pass_learning_contribution(record, schema, registry_for) for record in records
+    ])
+
+
+# Bump when a contribution's shape or meaning changes; the cache context key
+# includes it, so entries produced by older code can never be served.
+PASS_LEARNING_CONTRIBUTION_VERSION = 1
+
+# Heavy record keys pass learning never reads. Every one is a member of
+# field_assertions._NON_ASSERTION_FIELDS, so record migration never treats it as a
+# field value, and no learn_from_pass path consults it. Excluding them keeps
+# per-task observation writes (editorial memory use, execution ledger) and large
+# structural payloads from invalidating a contribution that cannot depend on them.
+# The text itself is excluded from the dump but represented by its own digest:
+# registry_for_record's Document Intelligence binding check hashes the Record's
+# text, so a text change must invalidate the entry.
+_FINGERPRINT_EXCLUDED_RECORD_KEYS = frozenset({
+    "text",
+    "nlp_candidates",
+    "source_extracted_text",
+    "source_spans",
+    "editorial_memory_used",
+    "metadata_execution_ledger",
+    "text_touchup_proposal",
+})
+
+
+def pass_learning_record_fingerprint(record: dict[str, Any]) -> str:
+    """Content fingerprint of everything a Record contributes to pass learning.
+
+    Covers the state ``learn_from_pass`` consumes: assertions and their selectors,
+    decisions, rejections, disputes, enrichment history, pass-learning field values,
+    language, the DI projection, the record revision, and the text digest used by the
+    DI binding check. Heavy keys pass learning never reads are excluded so unrelated
+    writes do not invalidate a cached contribution.
+    """
+    slim = {key: value for key, value in record.items() if key not in _FINGERPRINT_EXCLUDED_RECORD_KEYS}
+    slim["text"] = hashlib.sha256(str(record.get("text") or "").encode("utf-8")).hexdigest()
+    return hashlib.sha256(json.dumps(slim, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def _pass_learning_contribution(
+    record: dict[str, Any], schema: Any = None, registry_for: Any = None,
+) -> dict[str, Any]:
+    """The exact share one Record contributes to the ``learn_from_pass`` aggregate.
+
+    The reviewer-decision part is computed by ``learn_from_review`` on this Record
+    alone, so the tallies cannot drift from it; its four-example cap applies here per
+    Record and again at fold time, and concatenating per-Record example lists in row
+    order reproduces the aggregate's cap exactly. Gold Records skip the tallies
+    (inside ``learn_from_review``) but still contribute judged fields, candidates,
+    and disputes, mirroring the gold-agnostic loops of ``learn_from_pass``; they are
+    migrated here exactly as those loops migrated them.
+    """
+    review = learn_from_review([record], schema, registry_for)
+    migrate_record_assertions(record)
+    judged_fields = [
+        str(assertion.field_name)
+        for assertion in current_assertions(record)
+        if assertion.authority_status in {"human_confirmed", "human_override"}
+        or assertion.value_status == "confirmed_absent"
+    ]
+    candidates: dict[str, dict[str, Any]] = {}
+    for field in PASS_LEARNING_FIELDS:
+        assertion = current_assertion_by_name(record, field)
+        if (
+            assertion is None
+            or assertion.derivation_method != "model"
+            or assertion.authority_status != "unreviewed"
+            or assertion.value_status != "present"
+        ):
+            continue
+        confidence = assertion.confidence
+        if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or float(confidence) < PRIOR_PASS_MIN_CONFIDENCE:
+            continue
+        value = record.get(field)
+        if value in (None, "", []):
+            continue
+        candidates[field] = {
+            "key": json.dumps(value, ensure_ascii=False, sort_keys=True),
+            "value": value,
+            "confidence": float(confidence),
+        }
+    disputed: dict[str, int] = {}
+    for dispute in record.get("metadata_disputes") or []:
+        if not isinstance(dispute, dict):
+            continue
+        field = str(dispute.get("field") or "")
+        if field:
+            disputed[field] = disputed.get(field, 0) + 1
+    return {
+        "version": PASS_LEARNING_CONTRIBUTION_VERSION,
+        "stats": review["field_stats"],
+        "rejected": review["rejected_examples"],
+        "judged_fields": judged_fields,
+        "candidates": candidates,
+        "disputed": disputed,
+    }
+
+
+def _fold_pass_contributions(contributions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Merge per-Record contributions into exactly the ``learn_from_pass`` aggregate.
+
+    Folding in row order reproduces the aggregate's dict insertion order (which
+    decides the best-value tie-break and the stable sort), the four-example cap on
+    rejected examples, and the judged-field suppression of pass-learning candidates.
+    """
+    stats: dict[str, dict[str, int]] = {}
+    rejected: dict[str, list[dict[str, Any]]] = {}
+    judged: set[str] = set()
+    for contribution in contributions:
+        for field, bucket in contribution["stats"].items():
+            target = stats.setdefault(field, {"accepted": 0, "rejected": 0})
+            target["accepted"] += int(bucket["accepted"])
+            target["rejected"] += int(bucket["rejected"])
+        for field, examples in contribution["rejected"].items():
+            target = rejected.setdefault(field, [])
+            for example in examples:
+                if len(target) < 4:
+                    target.append(example)
+        judged.update(contribution["stats"].keys())
+        judged.update(contribution["judged_fields"])
     counts: dict[str, dict[str, dict[str, Any]]] = {}
     disputed: dict[str, int] = {}
-    for record in records:
-        migrate_record_assertions(record)
-        for field in PASS_LEARNING_FIELDS:
+    for contribution in contributions:
+        for field, candidate in contribution["candidates"].items():
             if field in judged:
                 continue
-            assertion = current_assertion_by_name(record, field)
-            if (
-                assertion is None
-                or assertion.derivation_method != "model"
-                or assertion.authority_status != "unreviewed"
-                or assertion.value_status != "present"
-            ):
-                continue
-            confidence = assertion.confidence
-            if not isinstance(confidence, (int, float)) or isinstance(confidence, bool) or float(confidence) < PRIOR_PASS_MIN_CONFIDENCE:
-                continue
-            value = record.get(field)
-            if value in (None, "", []):
-                continue
-            key = json.dumps(value, ensure_ascii=False, sort_keys=True)
             bucket = counts.setdefault(field, {}).setdefault(
-                key, {"value": value, "records": 0, "confidence_sum": 0.0},
+                candidate["key"], {"value": candidate["value"], "records": 0, "confidence_sum": 0.0},
             )
             bucket["records"] += 1
-            bucket["confidence_sum"] += float(confidence)
-        for dispute in record.get("metadata_disputes") or []:
-            if not isinstance(dispute, dict):
-                continue
-            field = str(dispute.get("field") or "")
-            if field:
-                disputed[field] = disputed.get(field, 0) + 1
+            bucket["confidence_sum"] += float(candidate["confidence"])
+        for field, count in contribution["disputed"].items():
+            disputed[field] = disputed.get(field, 0) + count
     inferred: list[tuple[int, str, dict[str, Any]]] = []
     for field, values in counts.items():
         best = max(values.values(), key=lambda item: (int(item["records"]), float(item["confidence_sum"])))
@@ -281,11 +380,86 @@ def learn_from_pass(records: list[dict[str, Any]], schema: Any = None, registry_
                 "mean_confidence": round(float(best["confidence_sum"]) / int(best["records"]), 3),
             }))
     inferred.sort(key=lambda item: item[0], reverse=True)
-    learned["prior_pass"] = {
-        "inferred_conventions": {field: payload for _, field, payload in inferred[:MAX_INFERRED_FIELDS]},
-        "disputed_fields": dict(sorted(disputed.items(), key=lambda item: item[1], reverse=True)[:MAX_DISPUTED_FIELDS]),
+    return {
+        "field_stats": stats,
+        "rejected_examples": rejected,
+        "prior_pass": {
+            "inferred_conventions": {field: payload for _, field, payload in inferred[:MAX_INFERRED_FIELDS]},
+            "disputed_fields": dict(sorted(disputed.items(), key=lambda item: item[1], reverse=True)[:MAX_DISPUTED_FIELDS]),
+        },
     }
-    return learned
+
+
+class PassLearningContributionCache:
+    """Bounded, thread-safe cache of per-Record pass-learning contributions.
+
+    Entries are keyed by (context key, Record fingerprint). The context key
+    namespaces by the schema and alias-set identity that equivalence comparisons
+    consult; the fingerprint covers the Record's pass-learning-relevant content, so
+    a Record written since the last fold can never be served a stale entry. When a
+    build has more Records than ``max_entries``, the LRU degrades toward
+    recomputation — a performance fallback to the direct path, never a correctness
+    one.
+    """
+
+    def __init__(self, max_entries: int = 8192) -> None:
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
+        self._max_entries = max(1, int(max_entries))
+
+    def get(self, context_key: str, fingerprint: str) -> dict[str, Any] | None:
+        key = (context_key, fingerprint)
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is not None:
+                self._entries.move_to_end(key)
+            return entry
+
+    def put(self, context_key: str, fingerprint: str, contribution: dict[str, Any]) -> None:
+        key = (context_key, fingerprint)
+        with self._lock:
+            self._entries[key] = contribution
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
+def cached_pass_learning(
+    records: list[dict[str, Any]],
+    *,
+    schema: Any = None,
+    registry_for: Any = None,
+    cache: PassLearningContributionCache | None = None,
+    context_key: str = "",
+) -> dict[str, Any]:
+    """``learn_from_pass`` that reuses per-Record contributions across calls.
+
+    Output is identical to calling ``learn_from_pass`` on the same Records. With a
+    ``cache``, each Record's contribution is reused when its content fingerprint and
+    the context key match a stored entry, and computed and stored otherwise. This
+    turns a full rescan of every Record per enrichment task into per-task
+    fingerprinting plus a cheap fold, which keeps pass learning from becoming
+    quadratic across a book-length build.
+
+    Cached entries are shared: the fold reads them without copying, so a cached
+    result may alias cached contribution structures. Consumers must treat the
+    output as read-only — the production consumer (prompt assembly in
+    ``corpus_metadata_enrichment_execution``) deep-copies before any edit.
+    """
+    contributions: list[dict[str, Any]] = []
+    for record in records:
+        fingerprint = pass_learning_record_fingerprint(record)
+        contribution = cache.get(context_key, fingerprint) if cache is not None else None
+        if contribution is None or contribution.get("version") != PASS_LEARNING_CONTRIBUTION_VERSION:
+            contribution = _pass_learning_contribution(record, schema, registry_for)
+            if cache is not None:
+                cache.put(context_key, fingerprint, contribution)
+        contributions.append(contribution)
+    return _fold_pass_contributions(contributions)
 
 
 class GlobalLearningStore:
