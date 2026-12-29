@@ -35,7 +35,7 @@ except ModuleNotFoundError:
 
 from app import corpus_builder as cb
 from app.config import APP_VERSION
-from app.nlp_annotations import ANNOTATION_VERSION, text_digest
+from app.nlp_annotations import ANNOTATION_VERSION, _engine_version, text_digest
 from app.persistence import SQLiteSystemRepository
 from app.record_semantic_map import (
     build_semantic_map_projections,
@@ -48,6 +48,7 @@ from app.semantic_content_graph import (
     build_semantic_content_graph,
     document_entity_node_id,
 )
+from app.semantic_identity import SEMANTIC_IDENTITY_VERSION
 
 
 def _terms(text: str, *spans: tuple[str, str, str]) -> dict:
@@ -55,11 +56,15 @@ def _terms(text: str, *spans: tuple[str, str, str]) -> dict:
     for surface, source, tag in spans:
         start = text.index(surface)
         terms.append({"start": start, "end": start + len(surface), "text": surface, "source": source, "tag": tag})
-    # A stored annotation is only served when its version and text binding
-    # (digest and full length) are current, exactly as annotate_record stores it.
+    # A stored annotation is only served when its version, text binding
+    # (digest and full length), and computation identity are current,
+    # exactly as annotate_record stores it.
     return {
         "status": "ok",
         "version": ANNOTATION_VERSION,
+        "engine": "spacy",
+        "engine_version": _engine_version(),
+        "semantic_identity_version": SEMANTIC_IDENTITY_VERSION,
         "text_sha256": text_digest(text),
         "text_length": len(text),
         "fields": {},
