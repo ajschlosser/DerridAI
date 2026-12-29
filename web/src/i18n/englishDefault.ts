@@ -16,9 +16,55 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import enUsDefaults from "./enUsDefaults.json";
+import { ref } from "vue";
 
-const EN_US_DEFAULTS = enUsDefaults as Record<string, string>;
+// The bundled English fallback table (~765 KB, exported from api/app/locales/en_us.py)
+// used to be a static import, which made it roughly half of the app's entry chunk. It
+// is a last-resort fallback — the backend dictionary served by the i18n store is the
+// source of truth — so it now loads as its own chunk, fetched in the background and
+// applied as soon as it arrives.
+const loadedDefaults = ref<Record<string, string>>({});
+let loaded = false;
+let loadPromise: Promise<void> | null = null;
+const readyCallbacks: Array<() => void> = [];
+
+/**
+ * Load the bundled English defaults exactly once; later calls share the same promise.
+ * The first fallback lookup or ready subscriber starts the load, so the table is
+ * fetched in the background instead of blocking app startup.
+ */
+export function ensureEnglishDefaults(): Promise<void> {
+  if (!loadPromise) {
+    loadPromise = import("./enUsDefaults.json")
+      .then((module) => {
+        loadedDefaults.value = (module.default || module) as Record<string, string>;
+        loaded = true;
+        const callbacks = readyCallbacks.splice(0);
+        for (const callback of callbacks) callback();
+      })
+      .catch((exc: unknown) => {
+        // The backend dictionary is authoritative and usually covers every key, so a
+        // failed fallback load degrades to callers' own fallbacks (and finally the raw
+        // key) instead of breaking the app.
+        console.warn("Could not load the bundled English defaults", exc);
+      });
+  }
+  return loadPromise;
+}
+
+/**
+ * Run `callback` when the bundled defaults become available — immediately if they
+ * already have. Subscribing also starts the load, so a subscription alone is enough
+ * to kick the fetch off.
+ */
+export function onEnglishDefaultsReady(callback: () => void): void {
+  if (loaded) {
+    callback();
+    return;
+  }
+  readyCallbacks.push(callback);
+  ensureEnglishDefaults();
+}
 
 export const COMMON_KEY_ALIASES: Record<string, string> = {
   "runtime.apply": "common.apply",
@@ -45,7 +91,11 @@ export const COMMON_KEY_ALIASES: Record<string, string> = {
 
 /** Canonical English for a UI key. Source of truth is api/app/locales/en_us.py. */
 export function englishDefault(key: string): string {
-  return EN_US_DEFAULTS[key] || EN_US_DEFAULTS[COMMON_KEY_ALIASES[key]] || "";
+  // Reading the ref subscribes any reactive effect (computed, component render) that
+  // reaches this fallback: when the bundled defaults arrive, those effects re-run and
+  // pick up the real copy. Keys the backend dictionary covers never reach here, so
+  // they never subscribe.
+  const defaults = loadedDefaults.value;
+  if (!loaded) ensureEnglishDefaults();
+  return defaults[key] || defaults[COMMON_KEY_ALIASES[key]] || "";
 }
-
-export { EN_US_DEFAULTS };

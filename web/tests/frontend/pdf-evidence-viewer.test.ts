@@ -9,8 +9,11 @@
  *
  * This program is distributed in the hope that it will be useful,
  * but WITHOUT ANY WARRANTY; without even the implied warranty of
- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
  * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
 import { flushPromises, mount } from "@vue/test-utils";
@@ -23,7 +26,12 @@ const pdf = vi.hoisted(() => ({
 }));
 
 vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => pdf);
-vi.mock("pdfjs-dist/legacy/build/pdf.worker.mjs?url", () => ({ default: "pdf.worker.mjs" }));
+// The viewer ensures the worker lazily through domain/pdfWorkerSetup, which
+// pulls in the worker bundle via a Vite `?worker` import. A stub class keeps
+// the test off the real worker script.
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.mjs?worker", () => ({
+  default: class TestPdfWorker {},
+}));
 
 import PdfEvidenceViewer from "../../src/components/PdfEvidenceViewer.vue";
 

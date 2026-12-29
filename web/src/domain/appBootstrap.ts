@@ -108,7 +108,6 @@ import "./sharedSession";
 import "./databaseCreationRequest";
 import "./sharedAppearance";
 import "./relativeTimeLabel";
-import "./pdfWorkerSetup";
 import { refreshResearcherContentPolicy } from "./researcherInputFilter";
 import { invalidateCorpusCache } from "./corpusCache";
 import { wireTabScrollPreservation } from "./tabScrollPreservation";

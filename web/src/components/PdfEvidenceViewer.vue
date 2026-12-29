@@ -19,12 +19,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
-import PdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
+import { ensurePdfWorker } from "../domain/pdfWorkerSetup";
 import { useI18nStore } from "../stores/i18n";
 import type { SourceBlock } from "../api/pdfCorpus";
 import UiLoadingState from "./ui/UiLoadingState.vue";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = PdfWorkerUrl;
 const props = withDefaults(
   defineProps<{
     pdfUrl: string;
@@ -138,6 +137,7 @@ async function loadDocument() {
   error.value = "";
   loading.value = true;
   try {
+    await ensurePdfWorker();
     const task = pdfjsLib.getDocument({ url: props.pdfUrl, withCredentials: true });
     loadingTask = task;
     const doc = await task.promise;

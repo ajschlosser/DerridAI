@@ -22,7 +22,13 @@ const stored: { asset?: Record<string, unknown> } = {};
 const getDocument = vi.fn();
 
 vi.mock("pdfjs-dist/legacy/build/pdf.mjs", () => ({
+  GlobalWorkerOptions: {},
   getDocument: (...a: unknown[]) => getDocument(...a),
+}));
+// restoreCurrentPdfAsset ensures the worker through domain/pdfWorkerSetup,
+// which pulls in the worker bundle via a Vite `?worker` import.
+vi.mock("pdfjs-dist/legacy/build/pdf.worker.mjs?worker", () => ({
+  default: class TestPdfWorker {},
 }));
 vi.mock("../../src/domain/sharedWorkspaceStorage", () => ({
   workspaceDb: { get: vi.fn(async () => stored.asset), put: vi.fn() },

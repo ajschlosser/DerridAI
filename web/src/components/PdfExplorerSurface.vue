@@ -56,6 +56,7 @@ import { reviewKey } from "../domain/evidenceSelection";
 import { enhanceCollapsibles } from "../domain/collapsiblePanels";
 import { persistCurrentPdfAsset } from "../domain/pdfAssetPersistence";
 import { loadPdfMetadata } from "../domain/pdfMetadata";
+import { ensurePdfWorker } from "../domain/pdfWorkerSetup";
 import { navigateTo, syncUrl } from "../domain/sharedNavigation";
 import { fullCitation } from "../domain/citations";
 import { highlight } from "../domain/recordFormatting";
@@ -274,6 +275,7 @@ async function onFileChange(event: Event) {
     pdf.extractError = "";
     pdf.extractionSource = "";
     try {
+      await ensurePdfWorker();
       const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
       pdf.doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise;
       const metadata = await loadPdfMetadata(pdf.doc, file.name);

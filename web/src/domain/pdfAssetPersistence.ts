@@ -16,8 +16,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { loadPdfMetadata } from "./pdfMetadata";
+import { ensurePdfWorker } from "./pdfWorkerSetup";
 import { state } from "./sharedUrlState";
 import { workspaceDb } from "./sharedWorkspaceStorage";
 
@@ -87,6 +87,11 @@ export async function restoreCurrentPdfAsset() {
     state.pdf.extractionSource = String(asset.extractionSource || "");
     state.pdf.extractError = String(asset.extractError || "");
     try {
+      // The pdf.js stack is deliberately absent from the startup graph; the
+      // restore path pulls it in (and spawns the worker) only when a stored
+      // asset actually exists.
+      await ensurePdfWorker();
+      const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
       state.pdf.doc = await getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise;
       const metadata = await loadPdfMetadata(state.pdf.doc, file.name);
       state.pdf.title = asset.title || metadata.title || state.pdf.title;
