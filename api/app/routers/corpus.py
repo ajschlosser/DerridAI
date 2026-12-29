@@ -97,6 +97,7 @@ from ..models import (
     PdfSourceUrlImport,
 )
 from ..pdf_tools import extract_pdf_text
+from ..provider_engines import default_concurrency
 from ..provider_profile_options import profile_generation_options
 from ..semantic_identity_store import AliasConflict
 from ..source_media import (
@@ -574,6 +575,20 @@ def _supplied_secret(value: Any) -> str | None:
     return text or None
 
 
+def _profile_concurrency_cap(profile: dict[str, Any]) -> int:
+    """The request concurrency a stored provider profile allows.
+
+    Saved profiles carry their cap; a row that predates the field falls back to
+    its engine family's default (Ollama 1, OpenAI-compatible 32), mirroring how
+    the profile store normalizes profiles on write.
+    """
+    return provider_limit(
+        profile.get("max_concurrent_requests"),
+        default=default_concurrency(profile.get("type")),
+        maximum=64,
+    )
+
+
 def _resolve_pdf_corpus_provider(payload: dict[str, Any]) -> dict[str, Any]:
     """Resolve server-owned researcher profiles without rejecting admin profiles.
 
@@ -614,6 +629,18 @@ def _resolve_pdf_corpus_provider(payload: dict[str, Any]) -> dict[str, Any]:
                 "generation": profile_generation or None,
                 "provider_profile_id": profile_id,
             })
+            # The profile is the authority on how many requests a background job
+            # may run in parallel ("background jobs respect this cap"). An
+            # omitted concurrency adopts the profile's value instead of silently
+            # starting at one slot; an explicit value above the profile's cap is
+            # clamped down to it. Only a server-resolved profile caps anything:
+            # browser-inline provider configurations keep the supplied value.
+            profile_concurrency = _profile_concurrency_cap(profile)
+            resolved["max_concurrent_requests"] = provider_limit(
+                resolved.get("max_concurrent_requests"),
+                default=profile_concurrency,
+                maximum=profile_concurrency,
+            )
         elif not (resolved.get("provider") and (resolved.get("model") or resolved.get("base_url"))):
             raise ValueError("The selected LLM provider profile is not available.")
 
@@ -643,7 +670,13 @@ def _resolve_pdf_corpus_provider(payload: dict[str, Any]) -> dict[str, Any]:
 @router.post("/api/pdf/corpus-builds")
 def create_pdf_corpus_build(body: PdfCorpusBuildCreate) -> dict[str, Any]:
     try:
-        return pdf_corpus_builds.create(_resolve_pdf_corpus_provider(body.model_dump(exclude_none=True)))
+        payload = _resolve_pdf_corpus_provider(body.model_dump(exclude_none=True))
+        # With no server profile to adopt from, an omitted concurrency keeps the
+        # historical single-slot default. Persisting the effective value means
+        # every consumer and the UI read the build's real concurrency instead of
+        # guessing.
+        payload.setdefault("max_concurrent_requests", 1)
+        return pdf_corpus_builds.create(payload)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="PDF asset not found") from exc
     except ValueError as exc:

@@ -20,24 +20,8 @@ import { ref } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const runtime = vi.hoisted(() => ({
-  getProviderProfilesForUi: vi.fn(() => [
-    {
-      id: "local",
-      name: "Local",
-      type: "ollama",
-      model: "qwen",
-      base_url: "http://localhost:11434",
-      max_concurrent_requests: 3,
-    },
-  ]),
-  getProviderRequestConfigForUi: vi.fn(() => ({
-    provider: "ollama",
-    model: "qwen",
-    base_url: "http://localhost:11434",
-    api_key: "",
-    max_concurrent_requests: 3,
-    ollama: { num_ctx: 8192, temperature: 0.1 },
-  })),
+  getProviderProfilesForUi: vi.fn<() => unknown[]>(() => []),
+  getProviderRequestConfigForUi: vi.fn<(profileId: string) => unknown>(() => null),
   getDefaultProviderProfileId: vi.fn(() => "local"),
 }));
 
@@ -62,13 +46,51 @@ vi.mock("../../src/api/system", async () => {
 
 import { useCorpusProviderConfiguration } from "../../src/features/corpus-builder/composables/useCorpusProviderConfiguration";
 
+const LOCAL_PROFILE = {
+  id: "local",
+  name: "Local",
+  type: "ollama",
+  model: "qwen",
+  base_url: "http://localhost:11434",
+  max_concurrent_requests: 3,
+};
+const LOCAL_CONFIG = {
+  provider: "ollama",
+  model: "qwen",
+  base_url: "http://localhost:11434",
+  api_key: "",
+  max_concurrent_requests: 3,
+  ollama: { num_ctx: 8192, temperature: 0.1 },
+};
+const REMOTE_PROFILE = {
+  ...LOCAL_PROFILE,
+  id: "remote",
+  name: "Remote",
+  type: "openai",
+  model: "qwen4",
+  base_url: "http://remote:8000",
+  max_concurrent_requests: 8,
+};
+const REMOTE_CONFIG = {
+  ...LOCAL_CONFIG,
+  provider: "openai",
+  model: "qwen4",
+  base_url: "http://remote:8000",
+  max_concurrent_requests: 8,
+  ollama: undefined,
+};
+
 describe("Corpus Builder provider configuration", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    runtime.getProviderProfilesForUi.mockImplementation(() => [LOCAL_PROFILE]);
+    runtime.getProviderRequestConfigForUi.mockImplementation((profileId: string) =>
+      profileId === "remote" ? REMOTE_CONFIG : LOCAL_CONFIG,
+    );
     systemApi.researcherProviders.mockResolvedValue({ profiles: [] });
     systemApi.llmStatus.mockResolvedValue({
       available: true,
-      models: [{ name: "qwen" }],
+      models: [{ name: "qwen" }, { name: "qwen4" }],
     });
   });
 
@@ -85,7 +107,9 @@ describe("Corpus Builder provider configuration", () => {
       provider: "ollama",
       model: "qwen",
       base_url: "http://localhost:11434",
-      max_concurrent_requests: 1,
+      // A new build defaults to the selected profile's concurrency instead of
+      // a stale ref that happened to be synced last.
+      max_concurrent_requests: 3,
       use_profile_defaults: true,
       generation: { num_ctx: 8192, temperature: 0.1 },
       enrichment_mode: "fast",
@@ -117,5 +141,83 @@ describe("Corpus Builder provider configuration", () => {
     expect(config.recordSizing.value.preferred_record_chars).toBe(2200);
     expect(config.recordSizing.value.absolute_record_chars).toBe(6000);
     expect(config.generationOverrides.value).toEqual({ num_ctx: 4096 });
+  });
+
+  it("restores a build's stored concurrency as its contract without poisoning the next setup", async () => {
+    const currentBuild = ref(null);
+    const config = useCorpusProviderConfiguration(currentBuild);
+    await config.refreshProviders();
+
+    // A build whose stored request still says 1 (for example one created on a
+    // limit-1 profile and later switched): resume and retry must re-send what
+    // the build actually runs with.
+    config.applyBuildRequest({
+      provider_profile_id: "local",
+      max_concurrent_requests: 1,
+    });
+    expect(config.providerPayload.value.max_concurrent_requests).toBe(1);
+
+    // Returning to Setup for a new build clears the build-era restore, so the
+    // next build re-derives from the selected profile instead of inheriting 1.
+    config.clearConcurrencyOverride();
+    expect(config.providerPayload.value.max_concurrent_requests).toBe(3);
+  });
+
+  it("lets an explicit concurrency edit win until the provider selection changes", async () => {
+    runtime.getProviderProfilesForUi.mockImplementation(() => [LOCAL_PROFILE, REMOTE_PROFILE]);
+    const currentBuild = ref(null);
+    const config = useCorpusProviderConfiguration(currentBuild);
+    await config.refreshProviders();
+
+    config.selectedProviderId.value = "remote";
+    expect(config.providerPayload.value.max_concurrent_requests).toBe(8);
+
+    // An explicit field edit outranks the profile while its scope matches.
+    config.maxConcurrentRequests.value = 5;
+    expect(config.providerPayload.value.max_concurrent_requests).toBe(5);
+
+    // Choosing another profile re-derives; the old choice stays scoped to its
+    // profile instead of following the user.
+    config.selectedProviderId.value = "local";
+    expect(config.providerPayload.value.max_concurrent_requests).toBe(3);
+    expect(config.concurrencyOverride.value).toEqual({ profileId: "remote", value: 5 });
+
+    config.selectedProviderId.value = "remote";
+    expect(config.providerPayload.value.max_concurrent_requests).toBe(5);
+    config.clearConcurrencyOverride();
+    expect(config.providerPayload.value.max_concurrent_requests).toBe(8);
+  });
+
+  it("re-derives concurrency when the profile list refreshes without a selection change", async () => {
+    const currentBuild = ref(null);
+    const config = useCorpusProviderConfiguration(currentBuild);
+    await config.refreshProviders();
+    expect(config.providerPayload.value.max_concurrent_requests).toBe(3);
+
+    runtime.getProviderProfilesForUi.mockImplementation(() => [
+      { ...LOCAL_PROFILE, max_concurrent_requests: 12 },
+    ]);
+    await config.refreshProviders();
+
+    expect(config.selectedProviderId.value).toBe("local");
+    expect(config.providerPayload.value.max_concurrent_requests).toBe(12);
+  });
+
+  it("clamps concurrency to the backend range on every write path", async () => {
+    runtime.getProviderProfilesForUi.mockImplementation(() => [
+      { ...LOCAL_PROFILE, max_concurrent_requests: 999 },
+    ]);
+    const currentBuild = ref(null);
+    const config = useCorpusProviderConfiguration(currentBuild);
+    await config.refreshProviders();
+    expect(config.maxConcurrentRequests.value).toBe(64);
+
+    config.maxConcurrentRequests.value = 99;
+    expect(config.concurrencyOverride.value?.value).toBe(64);
+    config.maxConcurrentRequests.value = 0;
+    expect(config.concurrencyOverride.value?.value).toBe(1);
+
+    config.applyBuildRequest({ max_concurrent_requests: 99 });
+    expect(config.maxConcurrentRequests.value).toBe(64);
   });
 });

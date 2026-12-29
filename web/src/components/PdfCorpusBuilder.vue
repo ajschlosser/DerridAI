@@ -182,6 +182,10 @@ const {
   useProfileDefaults,
   generationOverrides,
   maxConcurrentRequests,
+  concurrencyOverride,
+  profileConcurrencyFor,
+  setConcurrencyOverride,
+  clearConcurrencyOverride,
   stageLimits,
   stageTimeouts,
   recordSizing,
@@ -1233,8 +1237,17 @@ function restoreBuilderDraft() {
       stageTimeouts.value = { ...stageTimeouts.value, ...draft.stageTimeouts };
     if (draft.recordSizing && typeof draft.recordSizing === "object")
       recordSizing.value = { ...recordSizing.value, ...draft.recordSizing };
-    if (Number.isFinite(Number(draft.maxConcurrentRequests)))
-      maxConcurrentRequests.value = Math.max(1, Math.min(64, Number(draft.maxConcurrentRequests)));
+    // Only an explicit, profile-scoped override is restored. Older drafts saved
+    // the effective value, which is indistinguishable from a profile-derived
+    // default; restoring that as an override would pin a stale number against
+    // a freshly selected profile. Deriving from the profile is the correct
+    // default, and the next field edit recaptures explicit intent.
+    const draftOverride = draft.concurrencyOverride;
+    if (draftOverride && typeof draftOverride === "object") {
+      const override = draftOverride as Record<string, unknown>;
+      if (typeof override.profileId === "string" && Number.isFinite(Number(override.value)))
+        setConcurrencyOverride(override.profileId, Number(override.value));
+    }
     if (draft.enrichmentMode === "fast" || draft.enrichmentMode === "deep")
       enrichmentMode.value = draft.enrichmentMode;
     if (typeof draft.semanticIndexing === "boolean")
@@ -1285,7 +1298,10 @@ function persistBuilderDraft() {
         stageLimits: stageLimits.value,
         stageTimeouts: stageTimeouts.value,
         recordSizing: recordSizing.value,
-        maxConcurrentRequests: maxConcurrentRequests.value,
+        // Persist the explicit override, not the effective value: the effective
+        // value is derived from the selected profile and would pin a stale
+        // number across sessions and profile changes.
+        concurrencyOverride: concurrencyOverride.value,
         enrichmentMode: enrichmentMode.value,
         semanticIndexing: semanticIndexing.value,
         documentIntelligenceProfile: documentIntelligenceProfile.value,
@@ -2032,6 +2048,12 @@ async function switchBuildProvider(profileId: string, modelOverride = "") {
   try {
     const direct = directProfilePayload(profileId);
     const payload: Record<string, unknown> = { provider_profile_id: profileId };
+    // Carry the target profile's concurrency so the switched build runs with it
+    // instead of inheriting the previous profile's limit. When nothing known
+    // declares a limit, omit the field and let the server apply its resolved
+    // profile value rather than guessing one.
+    const targetConcurrency = profileConcurrencyFor(profileId);
+    if (targetConcurrency !== null) payload.max_concurrent_requests = targetConcurrency;
     // Always send the browser endpoint and key. The API uses a stored key only
     // when this request leaves them out.
     if (direct) {
@@ -2064,6 +2086,12 @@ async function switchBuildProvider(profileId: string, modelOverride = "") {
       payload,
     );
     selectedProviderId.value = profileId;
+    // Reflect the concurrency the build now runs with. The server echo is
+    // authoritative (it may clamp the request or adopt its own profile value),
+    // so resume payloads and the concurrency field start from the build's real
+    // contract. Returning to Setup still clears this override.
+    const echoed = Number(currentBuild.value?.request?.max_concurrent_requests);
+    if (Number.isFinite(echoed) && echoed > 0) setConcurrencyOverride(profileId, echoed);
     syncBuildInRail(currentBuild.value);
     const profile = providerProfiles.value.find((item) => item.id === profileId);
     setMessage(
@@ -2516,6 +2544,11 @@ async function resetBuildSetup(clearSource = false) {
   stopPolling();
   selectedBuildId.value = "";
   currentBuild.value = null;
+  // Leaving the build workspace for Setup: drop the build-era restore (and any
+  // earlier session's override) so concurrency re-derives from the selected
+  // profile. The draft may then re-apply an explicit override from the last
+  // pure setup session; it is scoped to its profile, so a mismatch re-derives.
+  clearConcurrencyOverride();
   restoreBuilderDraft();
   reviewRecords.clear();
   selectedRecordId.value = "";
@@ -2544,6 +2577,25 @@ async function startNewBuildSetup() {
 async function chooseAnotherSourceSetup() {
   await resetBuildSetup(true);
 }
+
+/** Explicit provider choice in Setup: concurrency re-derives from the new profile. */
+function selectSetupProvider(profileId: string) {
+  clearConcurrencyOverride();
+  selectedProviderId.value = profileId;
+}
+
+/**
+ * Deleting the last build lands in Setup without a build-era restore to
+ * overwrite the concurrency override, so clear it there: the next build should
+ * re-derive from the selected profile, not inherit the deleted build's stored
+ * value. When builds remain, refreshBuild restores the newly selected build's
+ * request and the override is rebuilt from it.
+ */
+async function deleteBuildFromWorkspace() {
+  await deleteBuild();
+  if (!currentBuild.value) clearConcurrencyOverride();
+}
+
 function reviewShortcut(event: KeyboardEvent) {
   if (
     historyOpen.value ||
@@ -2598,11 +2650,11 @@ watch(selectedProviderId, (profileId) => {
   const payload = directProfilePayload(profileId);
   if (payload?.generation && typeof payload.generation === "object")
     generationOverrides.value = { ...(payload.generation as Record<string, unknown>) };
-  const profile = providerProfiles.value.find((item) => item.id === profileId);
-  maxConcurrentRequests.value = Math.max(
-    1,
-    Math.min(16, Number(profile?.max_concurrent_requests || payload?.max_concurrent_requests || 1)),
-  );
+  // Concurrency is not synced here: the effective value derives reactively
+  // from the selected profile (see useCorpusProviderConfiguration), so a
+  // profile refresh updates it even when the selection does not change. A
+  // one-shot snapshot in this watcher would freeze whatever the profile said
+  // at selection time and miss later profile-list merges.
 });
 let settingReviewFilters = false;
 const advancedMetadataDirty = ref(false);
@@ -3410,7 +3462,7 @@ defineExpose({
               :manual-base-url="manualBaseUrl"
               :manual-api-key="manualApiKey"
               :disabled="busy !== ''"
-              @update:selected-provider-id="selectedProviderId = $event"
+              @update:selected-provider-id="selectSetupProvider($event)"
               @update:selected-review-provider-id="selectedReviewProviderId = $event"
               @update:enrichment-mode="enrichmentMode = $event"
               @update:semantic-indexing="semanticIndexing = $event"
@@ -3490,7 +3542,7 @@ defineExpose({
           @pause="pauseBuild"
           @cancel="cancelBuild"
           @resume="resumeBuild"
-          @delete="deleteBuild"
+          @delete="deleteBuildFromWorkspace"
           @open-review="switchWorkspace('review')"
           @open-publish="reconcileAndOpenPublish"
           @confirm-manifest="confirmManifest"

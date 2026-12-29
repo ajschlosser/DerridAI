@@ -204,6 +204,12 @@ class BuildLifecycleMixin:
         In-flight requests are intentionally not interrupted. The execution ledger
         records the actual provider/model for every family, so mixed-model builds
         remain auditable. Resolved credentials are kept only in memory.
+
+        Concurrency travels with the switch: the router resolves an omitted value
+        to the switched-to profile's cap (clamping an explicit value to it), and
+        the effective value is merged into the runtime request and recorded in the
+        public build request like the other provider keys. When no server profile
+        is resolved and the client omits it, the build keeps its current value.
         """
         build = self.repo.get_build(build_id)
         if build.get("status") == "published":
@@ -216,7 +222,7 @@ class BuildLifecycleMixin:
             # Preserve corpus-build policy/budgets while replacing only provider
             # configuration and optional escalation provider.
             merged = dict(prior) if prior else dict(build.get("request") or {})
-            for key in ("provider", "model", "base_url", "api_key", "generation", "provider_profile_id", "review_provider_profile_id", "_review_provider"):
+            for key in ("provider", "model", "base_url", "api_key", "generation", "max_concurrent_requests", "provider_profile_id", "review_provider_profile_id", "_review_provider"):
                 if key in request:
                     merged[key] = request[key]
                 elif key in {"review_provider_profile_id", "_review_provider"} and key in merged and key not in request:
@@ -224,7 +230,7 @@ class BuildLifecycleMixin:
             self._runtime_requests[build_id] = merged
             self._provider_epoch[build_id] = self._provider_epoch.get(build_id, 0) + 1
             public = dict(build.get("request") or {})
-            for key in ("provider", "model", "base_url", "generation", "provider_profile_id", "review_provider_profile_id"):
+            for key in ("provider", "model", "base_url", "generation", "max_concurrent_requests", "provider_profile_id", "review_provider_profile_id"):
                 if key in merged:
                     public[key] = merged[key]
                 elif key in {"review_provider_profile_id"} and key in public:

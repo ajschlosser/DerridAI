@@ -836,7 +836,11 @@ class PdfCorpusBuildCreate(BaseModel):
     review_provider: PdfCorpusProviderConfig | None = None
     generation: OllamaTouchupOptions | None = None
     use_profile_defaults: bool = True
-    max_concurrent_requests: ClampedConcurrency = Field(default=1)
+    # Omitted means "the provider profile's concurrency": the router adopts a
+    # server-stored profile's cap instead of silently starting at one slot, and
+    # clamps an explicit value down to that cap. With no server profile to
+    # resolve, the build keeps the historical single-slot default.
+    max_concurrent_requests: ClampedConcurrency | None = None
     stage_limits: PdfCorpusStageLimits = Field(default_factory=PdfCorpusStageLimits)
     stage_timeouts: PdfCorpusStageTimeouts = Field(default_factory=PdfCorpusStageTimeouts)
     record_sizing: PdfCorpusRecordSizing = Field(default_factory=PdfCorpusRecordSizing)
@@ -1051,6 +1055,10 @@ class PdfCorpusProviderSwitch(BaseModel):
     base_url: str | None = None
     api_key: str | None = None
     generation: OllamaTouchupOptions | None = None
+    # Omitted means "adopt the switched-to profile's concurrency"; an explicit
+    # value is honored up to that profile's cap. The effective value is recorded
+    # in the public build request like the other switched settings.
+    max_concurrent_requests: ClampedConcurrency | None = None
     review_provider_profile_id: str | None = None
     review_provider: PdfCorpusProviderConfig | None = None
 
