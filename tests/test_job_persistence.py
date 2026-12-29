@@ -100,6 +100,21 @@ class FakeJobRepository:
             del self.jobs[job_id]
         return len(ids)
 
+    def replace_finished(self, job_type, jobs):
+        # Mirrors the durable repository: drop every finished record of the
+        # type, then persist the payload's finished jobs verbatim.
+        self.clear_finished(job_type)
+        restored = 0
+        for job in jobs or []:
+            job_id = str(job.get("id") or "").strip()
+            if not job_id or job.get("status") in {"queued", "running", "cancelling"}:
+                continue
+            entry = copy.deepcopy(job)
+            entry["type"] = job_type
+            self.jobs[job_id] = entry
+            restored += 1
+        return restored
+
     def clear_type(self, job_type):
         ids = [job_id for job_id, job in self.jobs.items() if job.get("type") == job_type]
         for job_id in ids:
@@ -252,6 +267,63 @@ def test_llm_history_list_uses_compact_sqlite_summaries(monkeypatch):
     assert listed[0]["pending_change_count"] == 2
     assert listed[0]["failure_result_count"] == 1
     assert "results" not in listed[0]
+
+
+def test_llm_snapshot_preserves_dismissed_jobs_for_backup_and_rollback(monkeypatch):
+    """Dismissed jobs must survive into backup and rollback payloads.
+
+    A restore replaces the whole finished-job history with the payload, and
+    rollback can only put back what the pre-restore snapshot captured. A
+    snapshot that drops dismissed jobs silently destroys the reviewer's
+    dismissal record across any restore, successful or failed. The UI list
+    keeps hiding dismissed jobs; only the backup/rollback view must be
+    complete.
+    """
+    from app.job_llm import LLMJobManager
+
+    repository = FakeJobRepository([])
+    monkeypatch.setattr(job_state, "job_repository", repository)
+
+    manager = object.__new__(LLMJobManager)
+    manager._lock = threading.RLock()
+    manager._persistence_io_lock = threading.Lock()
+    manager._recent_terminal_summaries = {}
+    manager._jobs = {
+        "llm-dismissed": {
+            "id": "llm-dismissed",
+            "type": "llm",
+            "status": "completed",
+            "created_at": "2026-10-06T00:00:00+00:00",
+            "events": [],
+            "dismissed": True,
+            "results": [],
+        },
+        "llm-kept": {
+            "id": "llm-kept",
+            "type": "llm",
+            "status": "completed",
+            "created_at": "2026-10-06T00:00:01+00:00",
+            "events": [],
+            "dismissed": False,
+            "results": [],
+        },
+    }
+    # One durable write for both jobs: a single _persist_job would prune the
+    # other finished job out of residency before it was ever persisted.
+    manager._persist_all_jobs()
+
+    snapshot = manager.snapshot()
+    assert {job["id"] for job in snapshot} == {"llm-dismissed", "llm-kept"}
+    dismissed_entry = next(job for job in snapshot if job["id"] == "llm-dismissed")
+    assert dismissed_entry["dismissed"] is True
+
+    # The UI list keeps hiding dismissed jobs.
+    listed_ids = {job["id"] for job in manager.list()}
+    assert "llm-dismissed" not in listed_ids
+
+    # A restore built from this snapshot keeps the dismissal record.
+    manager.restore_snapshot(snapshot)
+    assert repository.jobs["llm-dismissed"]["dismissed"] is True
 
 
 def test_repository_recovery_preserves_restart_resumable_upserts(tmp_path):

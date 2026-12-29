@@ -514,10 +514,13 @@ class LLMJobManager(PersistentJobStateMixin):
         return result
 
     def snapshot(self) -> JobPayloadList:
+        # The full finished history, dismissed jobs included: a restore
+        # replaces this set and a rollback can only put back what was
+        # captured, so dropping dismissals here would destroy the reviewer's
+        # dismissal record across any restore. The UI list hides them.
         return [
             copy.deepcopy(self._copy(job, include_results=True))
             for job in self._snapshot_finished_records()
-            if not job.get("dismissed")
         ]
 
     def restore_snapshot(self, jobs: JobPayloadList) -> int:
