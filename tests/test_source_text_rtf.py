@@ -93,6 +93,21 @@ def test_documented_hex_letter_ambiguity():
 
 
 @pytest.mark.unit
+def test_hex_unicode_runs_are_capped_at_four_digits():
+    # A hex argument denotes at most one UTF-16 code unit, so a run longer
+    # than four digits is not swallowed whole: the first four digits form
+    # the code unit and the remainder returns to the stream as text. This
+    # keeps the escape from stealing the leading digits of a following
+    # word that happens to be entirely hex letters.
+    assert _rtf(r"\u00e8crire") == "ècrire"
+    assert _rtf(r"x\u1234abcdy") == f"x{chr(0x1234)}abcdy"
+    assert _rtf(r"\u1234a") == f"{chr(0x1234)}a"
+    # A negative argument is capped the same way: four digits after the
+    # sign, remainder returned as text, signed UTF-16 reading unchanged.
+    assert _rtf(r"x\u-abcd1234y") == f"x{chr(0x10000 - 0xABCD)}1234y"
+
+
+@pytest.mark.unit
 def test_cp1252_hex_bytes_replace_the_latin1_control_reading():
     assert _rtf(r"l\'92\'9cuvre") == "l\u2019\u0153uvre"  # ' and œ
     assert _rtf(r"\'80 et \'85") == "€ et …"  # euro sign, ellipsis
