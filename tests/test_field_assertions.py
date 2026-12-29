@@ -24,6 +24,7 @@ import pytest
 from app.corpus_record_quality import _metadata_source_quality_gate
 from app.field_assertions import (
     FieldAssertion,
+    _assertions,
     confirm_absence,
     confirm_assertion,
     create_model_assertion,
@@ -620,3 +621,24 @@ def test_current_assertion_picks_the_valid_sibling(caplog):
         selected = current_assertion(record, "stance")
     assert selected is not None and selected.assertion_id == "a-good"
     assert "Dropped 1" in caplog.text
+
+
+def test_corrupt_field_assertions_container_is_replaced_visibly(caplog):
+    """A present-but-wrong-typed container is corrupt, not merely absent.
+
+    Normalization stays (readers expect a dict), but the wipe must not be
+    silent, and the log must not carry the corrupt content.
+    """
+    marker = "unique-corrupt-container-marker"
+    record = {"record_id": "rec-5", "field_assertions": [marker]}
+    with caplog.at_level(logging.WARNING):
+        assert _assertions(record) == {}
+    assert record["field_assertions"] == {}
+    assert "rec-5" in caplog.text
+    assert "list" in caplog.text
+    assert marker not in caplog.text
+    # Absent (None) is the normal state and stays quiet.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        assert _assertions({"record_id": "rec-6"}) == {}
+    assert caplog.text == ""

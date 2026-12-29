@@ -212,6 +212,15 @@ def assertion_from_dict(value: Any) -> FieldAssertion:
 def _assertions(record: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     value = record.get("field_assertions")
     if not isinstance(value, dict):
+        if value is not None:
+            # A present but wrong-typed value is corrupt, not merely absent.
+            # Normalization stays (callers read dicts), but the wipe is an
+            # integrity failure: name the record and the type, never the
+            # content - it can carry source text.
+            logger.warning(
+                "Replacing corrupt non-object field_assertions (%s) for record %r",
+                type(value).__name__, record.get("record_id"),
+            )
         value = {}
         record["field_assertions"] = value
     return value
