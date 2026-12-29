@@ -3456,19 +3456,6 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             raise SemanticProjectionUnavailable(build_id, scope_type, scope_id)
         raise KeyError(scope_id)
 
-    def _current_semantic_graph(
-        self, build_id: str
-    ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
-        """Compatibility helper for callers that still need graph + source inputs.
-
-        New map reads do not use this method: they read persisted projections.
-        """
-        graph = self._semantic_projection(build_id, "graph", build_id)
-        records = [json.loads(json.dumps(row)) for row in self.repo.load_records(build_id)]
-        for row in records:
-            _present_for_reviewer(row)
-        return graph, records, self.document_intelligence(build_id)
-
     def record_semantic_map(self, build_id: str, record_id: str) -> dict[str, Any]:
         """Persisted bounded semantic map centred on one Record."""
         self.repo.get_build(build_id)
