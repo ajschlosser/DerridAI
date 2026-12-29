@@ -28,18 +28,6 @@ DerridAI 也是 **cELF 1.0 — Capta-Enriched Locatable Factum** 的原始参考
 
 当前版本：**0.82.0 — Gloucester**（[发布说明](docs/notes/0.82.0.md)）。本 README 描述 Gloucester 发布版。
 
-## 当前 `master`
-
-下面的摘要描述 Gloucester 发布版。
-
-- **Corpus Builder 现在采用渐进式“设置 → 构建 → 审阅 → 发布”工作流。** 支持有界并发富化、明确的语料库拓扑和 Record 大小选择、可恢复且修订感知的审阅、持久的 Record 本地审阅队列、针对发布阻塞项的聚焦修复会话、可重复元数据组、音频说话人分配，以及在已验证准备过程中进行安全文本审阅。
-- **元数据与证据处理减少了模型工作，同时保留更严格的语义。** 确定性/候选优先路由、语义身份与值等价、经过支持验证的 evidence cascade v2、结构化输出修复/重试分类，以及增量 Metadata Memory/示例协调，降低了延迟，同时不允许检索相关性或畸形输出自行成为证据。
-- **Pipeline Studio 显式建模可执行计算。** 服务器拥有的用途、策略家族、学术效果、类型化端口、解析后的 wiring、阶段 trace、范围/复杂度指标、可调检索参数和非持久化比较，现已覆盖更多 Search、Research、审阅者证据、recovery、分段和富化路径。
-- **Works 可以发布可移植研究网站。** 静态导出结合 DerridAI SDK 与专用 Vue runtime，提供浏览、注释、浏览器语义索引、读者配置的 provider，以及将引用绑定回证据的 Research，同时不会把导出物变成规范语料库状态。
-- **实时失效与渐进加载正在替代更多轮询和整页空白刷新。** Works、Record、Search、Research、Response Library、Languages、Relationships、Accounts/Roles、Metadata Memory 等界面会保留可用内容、隔离失败、提供局部重试，并丢弃过期响应。
-- **前端继续退出 legacy runtime。** 由 router 管理的导航、Vue 承载的对话框与通知、共享 domain/state 模块、Pinia slice，以及拆出的 provider/search/compare/workspace helper 都在降低耦合；剩余兼容代码保持隔离。
-- **cELF 与开发基础设施进一步收紧。** 规范保持产品中立，并以 profile/provenance 为中心，采用更通用的 `EvidenceRef` 定位语义；关键代码边界新增架构图；CI/pre-push 选择、仓库卫生与版权头检查也得到加强。
-
 ## DerridAI 能做什么
 
 - **获取和摄取异构来源。** 可上传 PDF、纯文本、RTF、DOCX、图像和音频；导入 URL 与 Project Gutenberg 内容；也可通过 Corpus Capture 使用 Wikidata、Project Gutenberg、Wikisource 等 provider adapter 发现和获取作品。摄取流程使用针对不同媒体的安全/资源限制，并保留 extractor、tool 与 version 的来源信息。
@@ -57,6 +45,18 @@ DerridAI 也是 **cELF 1.0 — Capta-Enriched Locatable Factum** 的原始参考
 - **让长任务可观察，并让页面在数据变化时仍可使用。** Corpus build、LLM review、RAG、grading、import、model/language-pack 与 vector upsert 以可取消 operation 形式呈现，并保留持久快照/历史和实时进度。资源变化通知会触发规范读取刷新，而不会让 WebSocket 状态成为事实来源。
 - **提供可访问、多语言界面。** English 与 Canadian French 是具有 key parity 检查的一等 UI locale；README 覆盖更多语言。WCAG 2.2 AA、键盘操作、可见焦点、reflow、reduced motion、forced colors/high contrast 和长字符串/本地化检查均是质量标准。Help Center 以搜索为入口，支持角色感知任务快捷入口、可书签状态、route 指引、FAQ 和技术/通俗术语表。
 - **备份研究环境。** Backup/restore 覆盖 workspace、审计历史、provider profile、来源资产、system/provenance state，以及 Chroma collection/embedding。
+
+## 当前 `master`
+
+下面的摘要描述 Gloucester 发布版。
+
+- **Corpus Builder 现在采用渐进式“设置 → 构建 → 审阅 → 发布”工作流。** 支持有界并发富化、明确的语料库拓扑和 Record 大小选择、可恢复且修订感知的审阅、持久的 Record 本地审阅队列、针对发布阻塞项的聚焦修复会话、可重复元数据组、音频说话人分配，以及在已验证准备过程中进行安全文本审阅。
+- **元数据与证据处理减少了模型工作，同时保留更严格的语义。** 确定性/候选优先路由、语义身份与值等价、经过支持验证的 evidence cascade v2、结构化输出修复/重试分类，以及增量 Metadata Memory/示例协调，降低了延迟，同时不允许检索相关性或畸形输出自行成为证据。
+- **Pipeline Studio 显式建模可执行计算。** 服务器拥有的用途、策略家族、学术效果、类型化端口、解析后的 wiring、阶段 trace、范围/复杂度指标、可调检索参数和非持久化比较，现已覆盖更多 Search、Research、审阅者证据、recovery、分段和富化路径。
+- **Works 可以发布可移植研究网站。** 静态导出结合 DerridAI SDK 与专用 Vue runtime，提供浏览、注释、浏览器语义索引、读者配置的 provider，以及将引用绑定回证据的 Research，同时不会把导出物变成规范语料库状态。
+- **实时失效与渐进加载正在替代更多轮询和整页空白刷新。** Works、Record、Search、Research、Response Library、Languages、Relationships、Accounts/Roles、Metadata Memory 等界面会保留可用内容、隔离失败、提供局部重试，并丢弃过期响应。
+- **前端继续退出 legacy runtime。** 由 router 管理的导航、Vue 承载的对话框与通知、共享 domain/state 模块、Pinia slice，以及拆出的 provider/search/compare/workspace helper 都在降低耦合；剩余兼容代码保持隔离。
+- **cELF 与开发基础设施进一步收紧。** 规范保持产品中立，并以 profile/provenance 为中心，采用更通用的 `EvidenceRef` 定位语义；关键代码边界新增架构图；CI/pre-push 选择、仓库卫生与版权头检查也得到加强。
 
 完整功能参考见 [用户指南](docs/USER_GUIDE.md)。
 
@@ -94,6 +94,7 @@ flowchart LR
         REST["REST 命令 + mutation"]
         GQL["GraphQL 只读 façade"]
         WS["WebSocket 通知"]
+        Reads["cELF 读取服务"]
         Domains["Corpus · Research · Pipelines · Jobs"]
     end
 
@@ -107,11 +108,15 @@ flowchart LR
     Browser --> GQL
     Browser <-->|bounded events| WS
     REST --> Domains
-    GQL --> Domains
+    REST --> Reads
+    GQL --> Reads
+    Reads --> Canonical
+    Reads -. query derived projections .-> Chroma
     Domains --> Canonical
     Domains --> System
     Domains -. index / retrieve .-> Chroma
     Domains --> Providers
+    Domains -. change notifications .-> WS
     Domains -. bounded reviewed text .-> NLP
     NLP -. derived annotations .-> Domains
 ```
@@ -119,6 +124,7 @@ flowchart LR
 面向子系统开发时，可参考更具体的本地架构图：
 
 - [Backend application map](api/app/README.md)
+- [Backend test architecture](tests/README.md)
 - [Computational pipelines](api/app/pipelines/README.md)
 - [Frontend workspace](web/README.md)
 - [Frontend application map](web/src/README.md)
@@ -129,6 +135,19 @@ flowchart LR
 - [Corpus Builder components](web/src/components/corpus-builder/README.md)
 - [Pipeline Studio components](web/src/components/pipelines/README.md)
 - [Frontend test architecture](web/tests/README.md)
+
+### 按领域贡献
+
+| 如果您想修改…               | 从这里开始                                                                                                                                                                               |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 后端/领域行为               | [`api/README.md`](api/README.md) → [`api/app/README.md`](api/app/README.md)                                                                                                              |
+| 前端路由/工作区行为         | [`web/README.md`](web/README.md) → [`web/src/README.md`](web/src/README.md)                                                                                                              |
+| 可复用 UI 或 Storybook 组件 | [`web/src/components/README.md`](web/src/components/README.md)                                                                                                                           |
+| Corpus Builder              | [`web/src/features/corpus-builder/README.md`](web/src/features/corpus-builder/README.md) 与 [`web/src/components/corpus-builder/README.md`](web/src/components/corpus-builder/README.md) |
+| Pipeline Studio             | [`api/app/pipelines/README.md`](api/app/pipelines/README.md) 与 [`web/src/components/pipelines/README.md`](web/src/components/pipelines/README.md)                                       |
+| 测试 / CI 归属              | [`tests/README.md`](tests/README.md) 与 [`web/tests/README.md`](web/tests/README.md)                                                                                                     |
+
+重构前请阅读 [`docs/CODE_READABILITY.md`](docs/CODE_READABILITY.md)。其中记录了命名、文档、嵌套与 provenance 保留约定，以及 legacy/derived-state 代码中的主要陷阱。
 
 ### 运行时服务
 
@@ -217,6 +236,8 @@ docker compose exec ollama ollama pull qwen3-embedding:0.6b
 ```
 
 然后在 `.env` 中设置 `OLLAMA_BASE_URL=http://ollama:11434`。
+
+生成（chat）与 embedding 相互独立。Ollama 仍是默认生成引擎（`OLLAMA_MODEL`）和默认 embedding provider（`OLLAMA_EMBED_MODEL`）。如果改用任何 OpenAI-compatible server 生成——例如本地 [Basalt](https://github.com/jesdga95/basalt) endpoint——请设置 `OPENAI_COMPAT_BASE_URL` 与 `OPENAI_COMPAT_MODEL`（随附的 `.env.example` 记录了 host-run gateway 默认值），并选择 OpenAI-compatible provider profile，同时 embedding 仍留在 Ollama。`LLM_REASONING_EFFORT=none`（默认）会抑制默认开启推理的引擎中的 default-on reasoning，使结构化学术输出保持确定性且低成本。
 
 ### 4. 启动 DerridAI
 
@@ -328,7 +349,25 @@ npm run build:ci
 
 从 `web/` 运行 `npm run format:repo` 可格式化仓库中所有由 Prettier 支持的源码、配置与文档。生成的 legacy DOM snapshot HTML 会被有意排除。
 
+安装好两套环境后，可在仓库根目录运行 `scripts/preflight.sh`，执行面向变更的本地 gate。它会根据 diff 选择检查项，并验证分支没有落后于 `origin/master`；浏览器测试套件仍归 CI 负责。
+
 浏览器覆盖、Storybook、CI parity 与贡献规则见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+
+## 选择贡献领域
+
+从你打算修改的部分对应的最具体的架构图开始。这样就不必在学习整个仓库之后才能做出有针对性的贡献。
+
+| 变更领域                  | 从这里开始                                                                                                                                                             | 重要边界 / 常见陷阱                                                                                                |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| 来源获取与提取            | [Backend map](api/app/README.md)、[ingestion safety](docs/INGESTION_VALIDATION.md)                                                                                     | 将每个来源视为 inert 的不可信数据；保留 media 专属 locator 与 extractor provenance。                               |
+| Corpus Builder 与审阅     | [Backend application map](api/app/README.md)、[frontend feature](web/src/features/corpus-builder/README.md)、[components](web/src/components/corpus-builder/README.md) | `corpus_builder.py` 与 `PdfCorpusBuilder.vue` 是编排/兼容层 owner，不是新领域逻辑的默认归宿。                      |
+| 元数据、断言与证据        | [Metadata schemas](docs/METADATA_SCHEMAS.md)、[Metadata Memory](docs/METADATA_MEMORY.md)、[project context](docs/PROJECT_CONTEXT.md)                                   | 保持 derivation、evaluation、authority、value state、revision 与 evidence 彼此独立；不要把它们压扁成一个值或标志。 |
+| Research、检索与 pipeline | [Pipeline backend](api/app/pipelines/README.md)、[Pipeline UI](web/src/components/pipelines/README.md)、[architecture](docs/ARCHITECTURE.md)                           | 检索分数与索引是派生状态。精确的 evidence/support 绑定是确定性的学术状态。                                         |
+| REST、GraphQL 或实时      | [Backend map](api/README.md)、[frontend API clients](web/src/api/README.md)、[GraphQL](docs/GRAPHQL.md)、[realtime](docs/REALTIME.md)                                  | REST 负责 mutation；GraphQL 只读；WebSocket 消息表示变更，之后必须跟随规范读取。                                   |
+| 前端 UI 或状态            | [Frontend workspace](web/README.md)、[application map](web/src/README.md)、[domain layer](web/src/domain/README.md)                                                    | 用户可见字符串保留在 i18n 中，保持 WCAG 行为，避免对剩余兼容 runtime 增加新依赖。                                  |
+| 静态研究网站 / SDK        | [Frontend workspace](web/README.md)、`web/site/`、`web/sdk/`、`api/app/site_publication.py`                                                                            | 生成的 `api/app/site_assets/derridai-*.js` 是构建产物；请修改其 TypeScript/Vue 源码并重新生成。                    |
+| 测试与 CI                 | [Backend tests](tests/README.md)、[frontend tests](web/tests/README.md)、[contributing](CONTRIBUTING.md)                                                               | 契约测试有意与后端全量运行分开；characterization snapshot 只在理解的行为变更时改变。                               |
+| cELF/规范或需求           | [SPECIFICATION.md](SPECIFICATION.md)、[requirements](docs/requirements/README.md)                                                                                      | 保留规范性需求标识符与可追溯性；实现细节不得悄悄重新定义 cELF 语义。                                               |
 
 ## 仓库结构
 
@@ -358,6 +397,7 @@ npm run build:ci
 - [Metadata schemas](docs/METADATA_SCHEMAS.md) — 可配置字段 contract 与模型指引
 - [Metadata memory](docs/METADATA_MEMORY.md) — 已审阅先例与 authority boundary
 - [FieldAssertion migration](docs/FIELD_ASSERTION_MIGRATION.md) — 规范 assertion 模型与兼容工作
+- [Code readability](docs/CODE_READABILITY.md) — 命名、文档、复杂逻辑与重构约定
 - [Contributing](CONTRIBUTING.md) 与 [AGENTS.md](AGENTS.md) — 开发规则与质量 gate
 
 发布历史见 [CHANGELOG.md](CHANGELOG.md) 与 `docs/notes/<version>.md`。特定版本发布说明是历史记录，而不是当前架构或 backlog 文档。

@@ -28,34 +28,35 @@ DerridAI هو أيضاً التطبيق المرجعي الأصلي لمعيار
 
 الإصدار الحالي: **0.82.0 — Gloucester** ([ملاحظات الإصدار](docs/notes/0.82.0.md)). يصف هذا README إصدار Gloucester.
 
+## ما الذي يفعله DerridAI؟
+
+- **اكتساب مصادر غير متجانسة واستيعابها.** يدعم رفع PDF والنص العادي وRTF وDOCX والصور والصوت، واستيراد URL ومحتوى Project Gutenberg، أو استخدام Corpus Capture لاكتشاف الأعمال واكتسابها عبر موائمات مزوّدين مثل Wikidata وProject Gutenberg وWikisource. يطبق الاستيعاب حدود أمان وموارد مناسبة لنوع الوسيط ويحفظ provenance الخاصة بأداة الاستخراج وإصدارها.
+- **بناء corpus وفقاً لنوع الوسيط.** يفصل Corpus Builder بين تسجيل المصدر، والاستخراج/النسخ، وربط source units، والبنية/التقسيم، والإثراء، وبناء السجلات، والمراجعة، والنشر. تتكيف عناصر التحكم وإحداثيات الدليل مع الوسيط بدلاً من فرض مفاهيم PDF/الصفحات على كل المصادر.
+- **حفظ provenance الخاصة بـ cELF وسلطة الحقول.** تميز سجلات `FieldAssertion` القياسية بين طريقة الاشتقاق، ونتيجة التقييم، والسلطة، وحالة القيمة، والثقة، والدليل، والفاعل/النموذج، وهوية الحقل الثابتة، ومراجعة السجل. لا يمحو التأكيد البشري provenance النموذج أو الإجراء الحتمي.
+- **مراجعة السجلات مع إبقاء الأدلة في سياقها.** يستطيع المراجع تعديل النص وmetadata، وفحص `SourceSpan` والأدلة من سجلات أخرى، ومقارنة المراجعات، والتنقل في الخرائط الدلالية والعلاقات، وقبول الاقتراحات أو رفضها، ثم النشر بقرارات قابلة للتدقيق. تستخدم الواجهة حفظاً متفائلاً سريعاً مع تسلسل الكتابات المتعارضة على السجل نفسه.
+- **استخدام metadata schemas قابلة للتهيئة وسوابق مراجعة.** تحدد schemas الحقول الثابتة، والأنواع، والقيم المضبوطة، وقواعد الأدلة/المراجعة، وتلميحات POS/NER، ونطاق الحقل، وتعليمات النموذج وسياسة retrieval. تتحول الأمثلة التي راجعها الإنسان إلى سوابق محدودة ومرتبطة بالأدلة للإثراء اللاحق دون أن تستبدل قرارات المراجع القياسية.
+- **إضافة Document Intelligence اختيارية.** يمكن لطبقة تحليل مشتقة ومحايدة تجاه المزوّد أن تضيف الكيانات، وcoreference، ومعلومات quotation-speaker، وعلاقات المحتوى الدلالي. تُتَّح مع حزم spaCy صغيرة للإنجليزية والفرنسية بالإضافة إلى LatinCy للأكاديمية/اللاتينية الكلاسيكية؛ أما حزم اللغات الأخرى الموثقة بـ digest فيديرها المسؤول، ويبقى worker معزول من BookNLP تحسيناً اختيارياً للإنجليزية. تبقى هذه التعليقات تحليلاً قابلاً لإعادة البناء، وليست دليلاً مصدرياً أو سلطة على corpus.
+- **البحث في projections مشتقة من دون الخلط بينها وبين corpus.** يخزن ChromaDB إسقاطات بحث/دلالة وذاكرات مؤقتة قابلة لإعادة البناء في وضع embedded أو HTTP server. تتوفر آليات dense وlexical وMMR retrieval وreciprocal-rank fusion والفلاتر وتوجيه اللغة وbounded cross-encoder reranking عند الحاجة.
+- **تشغيل Research/RAG قائم على الأدلة.** يدعم Research الاسترجاع الهجين، وreranking، ووضع الأدلة المختارة، وميزانيات الأدلة، وحجماً استرجاعية اختيارية واعية بحجم Record، والتوليد المتدفق القابل للإلغاء، وعرض الاستشهادات بصورة حتمية، وحفظ claim/support، والتحقق من claims، وذاكرة الاستجابات/الادعاءات، وLLM grading. تُستبعد السجلات ناقصة provenance من الأدلة بدلاً من معاملتها بصمت كدعم صالح.
+- **نشر مواقع بحثية قابلة للنقل.** يمكن لـ Works تصدير لقطات ثابتة غير قابلة للتغيير مع تصفح Works/Record، وفلاتر metadata، وتعليقات محلية، وبحث keyword/semantic/hybrid، ومتجهات جاهزة للمتصفح أو فهرسة Transformers.js محلية، ومزوّدي توليد يضبطهم القارئ، وResearch قائم على الأدلة. تربط الإجابات المولدة استشهادات inline حتمية بالدليل المقابل، ولكل واجهة منشورة نقطة دخول Vue خاصة بها فوق DerridAI SDK المحايد تجاه الأطر.
+- **فحص AI pipelines وتهيئتها.** يفصل Pipeline Studio بين غرض سير العمل الذي يملكه الخادم، وعائلة الاستراتيجية، والأثر البحثي؛ ويعرض مدخلات/مخرجات typed على مستوى المراحل، وwiring محلولاً، وتعريفات وassignments ذات إصدارات، وtraces، ومقاييس للنطاق/latency/التعقيد، ومنافذ ضبط لـ retrieval، ومقارنات غير دائمة، وbenchmarks بحالات ثابتة. يمكن جعل مراحل retrieval والذاكرة وmetadata precedents وأدلة المراجع وrecovery وsegmentation وenrichment صريحة، مع بقاء حواجز provenance/authority قيوداً بنيوية.
+- **فصل وسائل نقل API بحسب المسؤولية.** تتولى REST الأوامر وmutations؛ وتوفر واجهة GraphQL متوافقة مع cELF وللقراءة فقط استعلامات typed؛ ويرسل WebSocket موثّق إشعارات العمليات في الوقت الحقيقي. رسائل realtime ليست أبداً حالة قياسية، ويمكن للعميل إعادة المزامنة عبر REST/GraphQL.
+- **دعم بحث متعدد المستخدمين بضوابط واضحة.** تُفرض أدوار Administrator وResearcher المدمجة والأدوار المخصصة الآمنة للباحثين في UI وAPI معاً. يُلخَّص نص المصدر الظاهر للباحث على حدود API، وتكون jobs مقيدة بمالكها، ولا تتاح تعديلات corpus/system الإدارية لغير المسؤولين.
+- **إبقاء العمليات الطويلة قابلة للمراقبة والصفحات قابلة للاستخدام أثناء تغير البيانات.** تظهر عمليات بناء corpus، ومراجعة LLM، وRAG، وgrading، والاستيراد، والعمل على النماذج/حزم اللغات، وvector upserts كعمليات قابلة للإلغاء مع snapshots/history دائمة وتقدم realtime. تستدعي إشعارات تغيير الموارد إعادة جلب قياسية (canonical refetch) من دون جعل حالة WebSocket مرجعية، وتحافظ مساحات العمل المحملة تدريجياً على محتوى مفيد، وتعزل الأخطاء، وترفض الردود القديمة.
+- **واجهة ميسّرة ومتعددة اللغات.** الإنجليزية والفرنسية الكندية هما واجهتا اللغة الأساسيتان مع فرض تطابق المفاتيح؛ وتتوفر README بلغات أكثر. تشمل معايير الإصدار WCAG 2.2 AA، ولوحة المفاتيح، والتركيز المرئي، وreflow، وتقليل الحركة، وforced colors/high contrast، واختبارات السلاسل الطويلة والترجمة. Help Center القائم على البحث أولاً وواعٍ بالأدوار وقابل للإشارة المرجعية يشمل اختصارات حسب المهمة وإرشادات المسارات وأسئلة شائعة لسير العمل ومسرداً بصياغة تقنية وأخرى مبسطة.
+- **نسخ بيئة البحث احتياطياً.** يشمل backup/restore مساحات العمل، وسجل التدقيق، وملفات تعريف المزوّدين، وأصول المصادر، وحالة النظام/provenance، ومجموعات Chroma مع embeddings.
+
 ## الحالة الحالية لفرع `master`
 
 يلخّص القسم التالي إصدار Gloucester.
 
-- **أصبح Corpus Builder مساراً تدريجياً: الإعداد → البناء → المراجعة → النشر.** يدعم إثراءً متزامناً محدوداً، واختيارات صريحة لبنية corpus وحجم Record، ومراجعة قابلة للاستئناف وواعية بالمراجعات، وطوابير مراجعة دائمة محلية لكل Record، وجلسات مركزة لمعالجة عوائق النشر، ومجموعات metadata قابلة للتكرار، وتعيين المتحدثين في الصوت، ومراجعة آمنة للنص أثناء الإعداد الموثق.
-- **تستخدم معالجة metadata والأدلة عملاً أقل من النماذج مع الحفاظ على دلالات أقوى.** يقلل التوجيه الحتمي/candidate-first، والهوية الدلالية وتكافؤ القيم، وevidence cascade v2 المتحقق من الدعم، وإصلاح/تصنيف المخرجات المنظمة، والمصالحة التدريجية لـ Metadata Memory من زمن الاستجابة من دون تحويل صلة الاسترجاع أو المخرجات التالفة إلى دليل.
+- **أصبح Corpus Builder مساراً تدريجياً: الإعداد → البناء → المراجعة → النشر.** يدعم إثراءً متزامناً محدوداً، واختيارات صريحة لبنية corpus وحجم Record، ومراجعة قابلة للاستئناف وواعية بالمراجعات، وطوابير مراجعة دائمة محلية لكل Record، وجلسات مركزة لمعالجة مشكلات النشر، ومجموعات metadata قابلة للتكرار، وتعيين المتحدثين في الصوت، ومراجعة آمنة للنص أثناء الإعداد الموثق.
+- **تستخدم معالجة metadata والأدلة عملاً أقل من النماذج مع الحفاظ على دلالات أقوى.** يقلل التوجيه الحتمي/candidate-first، والهوية الدلالية وتكافؤ القيم، وevidence cascade v2 المتحقق من الدعم، وإصلاح/تصنيف structured-completion، والمصالحة التدريجية لـ Metadata Memory من زمن الاستجابة من دون تحويل صلة الاسترجاع أو المخرجات التالفة إلى دليل.
 - **يمثل Pipeline Studio الحساب القابل للتنفيذ بصورة صريحة.** أغراض يملكها الخادم، وعائلات استراتيجيات، وتأثيرات بحثية، ومنافذ typed، وwiring محلول، وstage traces، ومقاييس للنطاق/التعقيد، ومعلمات retrieval قابلة للضبط، ومقارنات غير دائمة تغطي مسارات أكثر في Search وResearch وأدلة المراجعين وrecovery وsegmentation وenrichment.
 - **يمكن لـ Works نشر مواقع بحثية قابلة للنقل.** تجمع الصادرات الثابتة بين DerridAI SDK وruntime مستقل مبني بـ Vue للتصفح والتعليقات والفهرسة الدلالية داخل المتصفح وproviders يضبطها القارئ وResearch بعبارات استشهاد مرتبطة بالأدلة، من دون تحويل التصدير إلى حالة corpus مرجعية.
 - **تحل realtime invalidation والتحميل التدريجي محل المزيد من polling والتحديثات التي تفرغ الصفحة.** تحتفظ Works وRecord وSearch وResearch وResponse Library وLanguages وRelationships وAccounts/Roles وMetadata Memory وغيرها بالمحتوى المفيد، وتعزل الأخطاء، وتتيح إعادة المحاولة محلياً، وترفض الردود القديمة.
 - **تواصل الواجهة الأمامية التخلص من legacy runtime.** تقلل الملاحة التي يديرها router، وحوارات/إشعارات Vue، ووحدات domain/state المشتركة، وPinia slices، والمساعدات المستخرجة من الترابط، بينما يبقى كود التوافق المتبقي معزولاً.
 - **تم تشديد cELF وبنية التطوير.** أصبحت المواصفة محايدة تجاه المنتج ومتمحورة حول profiles/provenance مع دلالات عامة لمحددات `EvidenceRef`؛ وأضيفت خرائط بنية للحدود الحرجة؛ وتعزز اختيار CI/pre-push ونظافة المستودع وفرض حقوق النشر.
-
-## ما الذي يفعله DerridAI؟
-
-- **اكتساب مصادر غير متجانسة واستيعابها.** يدعم رفع PDF والنص العادي وRTF وDOCX والصور والصوت، واستيراد URL ومحتوى Project Gutenberg، أو استخدام Corpus Capture لاكتشاف الأعمال واكتسابها عبر موائمات مثل Wikidata وProject Gutenberg وWikisource. يطبق الاستيعاب حدود أمان وموارد مناسبة لنوع الوسيط ويحفظ provenance الخاصة بأداة الاستخراج وإصدارها.
-- **بناء corpus وفقاً لنوع الوسيط.** يفصل Corpus Builder بين تسجيل المصدر، والاستخراج/النسخ، وربط source units، والبنية/التقسيم، والإثراء، وبناء السجلات، والمراجعة، والنشر. تتكيف عناصر التحكم وإحداثيات الدليل مع الوسيط بدلاً من فرض مفاهيم PDF/الصفحات على كل المصادر.
-- **حفظ provenance الخاصة بـ cELF وسلطة الحقول.** تميز سجلات `FieldAssertion` القياسية بين طريقة الاشتقاق، ونتيجة التقييم، والسلطة، وحالة القيمة، والثقة، والدليل، والفاعل/النموذج، وهوية الحقل الثابتة، ومراجعة السجل. لا يمحو التأكيد البشري provenance الأصلية للنموذج أو الإجراء الحتمي.
-- **مراجعة السجلات مع إبقاء الأدلة في سياقها.** يستطيع المراجع تعديل النص وmetadata، وفحص `SourceSpan` والأدلة من سجلات أخرى، ومقارنة المراجعات، والتنقل في الخرائط الدلالية والعلاقات، وقبول الاقتراحات أو رفضها، ثم النشر بقرارات قابلة للتدقيق. تستخدم الواجهة حفظاً متفائلاً سريعاً مع تسلسل الكتابات المتعارضة على السجل نفسه.
-- **استخدام metadata schemas قابلة للتهيئة وسوابق مراجعة.** تحدد schemas الحقول الثابتة، والأنواع، والقيم المضبوطة، وقواعد الأدلة/المراجعة، وتلميحات POS/NER، ونطاق الحقل، وتعليمات النموذج وسياسة retrieval. تتحول الأمثلة التي راجعها الإنسان إلى سوابق محدودة ومرتبطة بالأدلة للإثراء اللاحق دون أن تستبدل قرارات المراجع القياسية.
-- **إضافة Document Intelligence اختيارية.** يمكن لطبقة تحليل مشتقة ومحايدة تجاه المزوّد أن تضيف الكيانات، وcoreference، ومتحدثي الاقتباسات، وعلاقات المحتوى الدلالي. توفر حزم spaCy خط الأساس متعدد اللغات، بينما يتوفر worker معزول من BookNLP كتحسين اختياري للإنجليزية. تبقى هذه التعليقات تحليلاً قابلاً لإعادة البناء، وليست دليلاً مصدرياً أو سلطة على corpus.
-- **البحث في projections مشتقة من دون الخلط بينها وبين corpus.** يخزن ChromaDB إسقاطات بحث/دلالة وذاكرات مؤقتة قابلة لإعادة البناء في وضع embedded أو HTTP server. تتوفر آليات dense وlexical وMMR retrieval وRRF والفلاتر وتوجيه اللغة وbounded cross-encoder reranking عند الحاجة.
-- **تشغيل Research/RAG قائم على الأدلة.** يدعم Research الاسترجاع الهجين، وreranking، ووضع الأدلة المختارة، وميزانيات الأدلة، والتوليد المتدفق القابل للإلغاء، وعرض الاستشهادات بصورة حتمية، وحفظ claim/support، والتحقق من claims، وذاكرة الاستجابات/الادعاءات، وLLM grading. تُستبعد السجلات ناقصة provenance من الأدلة بدلاً من معاملتها بصمت كدعم صالح.
-- **فحص AI pipelines وتهيئتها.** يعرض Pipeline Studio تعريفات pipelines ذات إصدارات، وassignments، وrun traces، ومقاييس latency/error/fallback على مستوى المراحل، وpoint-of-use traces، ومقارنة A/B غير دائمة لـ Research، وتشغيل benchmarks ثابتة الحالات. يمكن جعل مراحل retrieval والذاكرة وmetadata precedents وأدلة المراجع صريحة، مع بقاء حواجز provenance/authority قيوداً بنيوية.
-- **فصل وسائل نقل API بحسب المسؤولية.** تتولى REST الأوامر وmutations؛ وتوفر واجهة GraphQL متوافقة مع cELF وللقراءة فقط استعلامات typed؛ ويرسل WebSocket موثّق إشعارات العمليات في الوقت الحقيقي. رسائل realtime ليست أبداً حالة قياسية، ويمكن للعميل إعادة المزامنة عبر REST/GraphQL.
-- **دعم بحث متعدد المستخدمين بضوابط واضحة.** تُفرض أدوار Administrator وResearcher المدمجة والأدوار المخصصة الآمنة للباحثين في UI وAPI معاً. يُلخَّص نص المصدر الظاهر للباحث على حدود API، وتكون jobs مقيدة بمالكها، ولا تتاح تعديلات corpus/system الإدارية لغير المسؤولين.
-- **جعل العمليات الطويلة قابلة للمراقبة.** تظهر عمليات بناء corpus، ومراجعة LLM، وRAG، وgrading، والاستيراد، والعمل على النماذج/حزم اللغات، وvector upserts كعمليات قابلة للإلغاء مع snapshots/history دائمة وتقدم realtime. إذا انقطع عمل process-local عند إعادة التشغيل يُعلَّم failed بدلاً من إعادة تشغيله سراً.
-- **واجهة ميسّرة ومتعددة اللغات.** الإنجليزية والفرنسية الكندية هما واجهتا اللغة الأساسيتان مع فرض تطابق المفاتيح؛ وتتوفر README بلغات أكثر. تشمل معايير الإصدار WCAG 2.2 AA، ولوحة المفاتيح، والتركيز المرئي، وreflow، وتقليل الحركة، وforced colors/high contrast، واختبارات السلاسل الطويلة والترجمة. يقدم Help Center أدلة لكل صفحة، وأسئلة شائعة لسير العمل، ومسرداً بلغة واضحة.
-- **نسخ بيئة البحث احتياطياً.** يشمل backup/restore مساحات العمل، وسجل التدقيق، وملفات تعريف المزوّدين، وأصول المصادر، وحالة النظام/provenance، ومجموعات Chroma مع embeddings.
 
 للمرجع الكامل للميزات راجع [دليل المستخدم](docs/USER_GUIDE.md).
 
@@ -83,6 +84,71 @@ SourceDocument
 
 ## البنية
 
+حدود التبعية والسلطة على المستوى الأعلى في DerridAI هي:
+
+```mermaid
+flowchart LR
+    Browser["web · تطبيق Vue 3 في المتصفح"]
+
+    subgraph API["api · FastAPI"]
+        REST["أوامر REST وmutations"]
+        GQL["واجهة قراءة GraphQL"]
+        WS["إشعارات WebSocket"]
+        Reads["خدمات قراءة cELF"]
+        Domains["Corpus · Research · Pipelines · Jobs"]
+    end
+
+    Canonical["الحالة البحثية القياسية<br/>المصادر · السجلات · المراجعات · الادعاءات · الأدلة"]
+    System["حالة الخادم الدائمة<br/>SQLite"]
+    Chroma["إسقاطات مشتقة/قابلة لإعادة البناء<br/>Chroma + embeddings + caches"]
+    Providers["مزوّدو LLM / embeddings"]
+    NLP["worker document-nlp اختياري"]
+
+    Browser --> REST
+    Browser --> GQL
+    Browser <-->|bounded events| WS
+    REST --> Domains
+    REST --> Reads
+    GQL --> Reads
+    Reads --> Canonical
+    Reads -. query derived projections .-> Chroma
+    Domains --> Canonical
+    Domains --> System
+    Domains -. index / retrieve .-> Chroma
+    Domains --> Providers
+    Domains -. change notifications .-> WS
+    Domains -. bounded reviewed text .-> NLP
+    NLP -. derived annotations .-> Domains
+```
+
+أما الخرائط المحلية للمطورين العاملين داخل نظام فرعي فهي أكثر تحديداً من هذه النظرة العامة:
+
+- [خريطة تطبيق backend](api/app/README.md)
+- [بنية اختبارات backend](tests/README.md)
+- [الـ pipelines الحسابية](api/app/pipelines/README.md)
+- [مساحة عمل frontend](web/README.md)
+- [خريطة تطبيق frontend](web/src/README.md)
+- [طبقة domain في frontend](web/src/domain/README.md)
+- [مكونات frontend](web/src/components/README.md)
+- [عملاء API في frontend](web/src/api/README.md)
+- [ميزة Corpus Builder في frontend](web/src/features/corpus-builder/README.md)
+- [مكونات Corpus Builder](web/src/components/corpus-builder/README.md)
+- [مكونات Pipeline Studio](web/src/components/pipelines/README.md)
+- [بنية اختبارات frontend](web/tests/README.md)
+
+### المساهمة حسب المجال
+
+| إذا كنت تريد تغيير…                           | ابدأ من هنا                                                                                                                                                                            |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| سلوك backend/domain                           | [`api/README.md`](api/README.md) → [`api/app/README.md`](api/app/README.md)                                                                                                            |
+| سلوك المسارات/workspace في frontend           | [`web/README.md`](web/README.md) → [`web/src/README.md`](web/src/README.md)                                                                                                            |
+| مكونات UI أو Storybook قابلة لإعادة الاستخدام | [`web/src/components/README.md`](web/src/components/README.md)                                                                                                                         |
+| Corpus Builder                                | [`web/src/features/corpus-builder/README.md`](web/src/features/corpus-builder/README.md) و[`web/src/components/corpus-builder/README.md`](web/src/components/corpus-builder/README.md) |
+| Pipeline Studio                               | [`api/app/pipelines/README.md`](api/app/pipelines/README.md) و[`web/src/components/pipelines/README.md`](web/src/components/pipelines/README.md)                                       |
+| الاختبارات / ملكية CI                         | [`tests/README.md`](tests/README.md) و[`web/tests/README.md`](web/tests/README.md)                                                                                                     |
+
+اقرأ [`docs/CODE_READABILITY.md`](docs/CODE_READABILITY.md) قبل أي refactor. يسجل اصطلاحات التسمية والتوثيق والتداخل والحفاظ على provenance، فضلاً عن الفخاخ الرئيسية في كود legacy/derived-state.
+
 ### خدمات التشغيل
 
 - `web` — Vue 3 وTypeScript وPinia وVue Router وVite وPDF.js وnginx. تطبيق المتصفح؛ يعمل proxy لـ `/api/` ويستهلك REST وGraphQL وإشعارات realtime. Storybook ملف تطوير اختياري.
@@ -108,9 +174,11 @@ SourceDocument
 - **GraphQL**: واجهة typed للقراءة فقط ومتوافقة مع cELF على `POST /api/graphql`؛ لا توجد Mutation أو Subscription root.
 - **WebSocket**: قناة إشعارات realtime موثّقة على `WS /api/ws/events`؛ ليست أبداً source of truth.
 
-للتفاصيل راجع [Architecture](docs/ARCHITECTURE.md) و[GraphQL](docs/GRAPHQL.md) و[Realtime](docs/REALTIME.md).
+لملكية الوحدات التفصيلية وحدود الاستمرارية وتدفق البيانات راجع [Architecture](docs/ARCHITECTURE.md) و[GraphQL](docs/GRAPHQL.md) و[Realtime](docs/REALTIME.md).
 
 ## البدء
+
+هذه هي الخطوات المدعومة من نسخة checkout نظيفة.
 
 ### 1. المتطلبات
 
@@ -137,9 +205,9 @@ PowerShell:
 Copy-Item .env.example .env
 ```
 
-عند استخدام Docker Desktop مع WSL، اضبط `HOST_UID` و`HOST_GID` في `.env` إلى ناتج `id -u` و`id -g`.
+عند استخدام Docker Desktop مع WSL، اضبط `HOST_UID` و`HOST_GID` في `.env` إلى ناتج `id -u` و`id -g`، لكي تبقى ملفات SQLite/Chroma المرتبطة عبر bind mount مملوكة لمستخدم المضيف.
 
-لا تصدّر متغيرات تخزين الاختبارات مثل `CHROMA_DATA_ROOT` و`AUTH_DB_PATH` و`SYSTEM_DB_PATH` و`CHROMA_PATH` على مستوى shell؛ لأن Compose يفسر المتغيرات المصدّرة أولاً.
+لا تصدّر متغيرات تخزين الاختبارات مثل `CHROMA_DATA_ROOT` و`AUTH_DB_PATH` و`SYSTEM_DB_PATH` و`CHROMA_PATH` على مستوى shell؛ لأن Compose يفسر المتغيرات المصدّرة قبل تمرير القيم من الملف إلى الحاوية.
 
 ### 3. تجهيز النماذج
 
@@ -150,7 +218,7 @@ ollama pull gemma4:e2b
 ollama pull qwen3-embedding:0.6b
 ```
 
-القيم الافتراضية:
+القيم الافتراضية في `.env.example`:
 
 ```env
 OLLAMA_BASE_URL=http://host.docker.internal:11434
@@ -167,7 +235,9 @@ docker compose exec ollama ollama pull gemma4:e2b
 docker compose exec ollama ollama pull qwen3-embedding:0.6b
 ```
 
-ثم اضبط `OLLAMA_BASE_URL=http://ollama:11434`.
+ثم اضبط `OLLAMA_BASE_URL=http://ollama:11434` في `.env`.
+
+التوليد (chat) وembeddings مستقلان. يبقى Ollama محرك التوليد الافتراضي (`OLLAMA_MODEL`) ومزوّد embeddings الافتراضي (`OLLAMA_EMBED_MODEL`). للتوليد عبر أي خادم متوافق مع OpenAI — مثلاً endpoint محلي لـ [Basalt](https://github.com/jesdga95/basalt) — اضبط `OPENAI_COMPAT_BASE_URL` و`OPENAI_COMPAT_MODEL` (توثق `.env.example` المرفقة القيمة الافتراضية لبوابة تعمل على المضيف) واختر profile لمزوّد متوافق مع OpenAI، بينما تبقى embeddings على Ollama. يضبط `LLM_REASONING_EFFORT=none` (الافتراضي) التفكير المفعّل افتراضياً في المحركات التي تفكر افتراضياً، مما يُبقي المخرجات البحثية المنظمة حتمية ومنخفضة التكلفة.
 
 ### 4. تشغيل DerridAI
 
@@ -279,35 +349,58 @@ npm run build:ci
 
 استخدم `npm run format:repo` من `web/` لتنسيق كل ملفات المصدر والإعدادات والوثائق التي يدعمها Prettier. تُستثنى لقطات legacy DOM HTML المولدة عمداً.
 
+ولاحقة محلية مدركة للتغييرات، شغّل `scripts/preflight.sh` من جذر المستودع بعد تثبيت البيئتين. يختار الفحوصات من الـ diff ويتحقق من أن الفرع ليس متأخراً عن `origin/master`؛ تبقى مجموعات المتصفح مسؤولية CI.
+
 للتغطية عبر المتصفح وStorybook والتوافق مع CI وقواعد المساهمة راجع [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## اختر مجال المساهمة
+
+ابدأ بأضيق خريطة بنيوية للجزء الذي تعتزم تغييره. هذا يجنبك تعلم المستودع بأكمله قبل تقديم مساهمة مركزة.
+
+| مجال التغيير                       | ابدأ من هنا                                                                                                                                                   | حد مهم / فخ شائع                                                                                                    |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| استيعاب المصادر واستخراجها         | [خريطة backend](api/app/README.md)، [أمان الاستيعاب](docs/INGESTION_VALIDATION.md)                                                                            | عامل كل مصدر كبيانات خاملة غير موثوقة؛ حافظ على المحددات الخاصة بكل وسيط وprovenance أداة الاستخراج.                |
+| Corpus Builder والمراجعة           | [خريطة تطبيق backend](api/app/README.md)، [ميزة frontend](web/src/features/corpus-builder/README.md)، [المكونات](web/src/components/corpus-builder/README.md) | `corpus_builder.py` و`PdfCorpusBuilder.vue` مالكَا orchestration/توافق، وليسا موقعاً افتراضياً لمنطق domain جديد.   |
+| metadata والادعاءات والأدلة        | [metadata schemas](docs/METADATA_SCHEMAS.md)، [Metadata Memory](docs/METADATA_MEMORY.md)، [سياق المشروع](docs/PROJECT_CONTEXT.md)                             | أبقِ الاشتقاق والتقييم والسلطة وحالة القيمة والمراجعة والدليل مميزة؛ لا تسطحها في قيمة أو علم واحد.                 |
+| Research والاسترجاع والـ pipelines | [backend الخاص بـ Pipeline](api/app/pipelines/README.md)، [واجهة Pipeline](web/src/components/pipelines/README.md)، [البنية](docs/ARCHITECTURE.md)            | درجات retrieval والفهارس حالة مشتقة. الربط الدقيق بين evidence/support حالة بحثية حتمية.                            |
+| REST أو GraphQL أو realtime        | [خريطة backend](api/README.md)، [عملاء API في frontend](web/src/api/README.md)، [GraphQL](docs/GRAPHQL.md)، [realtime](docs/REALTIME.md)                      | REST تملك mutations؛ GraphQL للقراءة فقط؛ رسائل WebSocket تشير إلى التغيير ويجب أن يتبعها قراءة قياسية.             |
+| واجهة frontend أو الحالة           | [مساحة عمل frontend](web/README.md)، [خريطة التطبيق](web/src/README.md)، [طبقة domain](web/src/domain/README.md)                                              | أبقِ النصوص الموجهة للمستخدم في i18n، وحافظ على سلوك WCAG، وتجنب اعتماديات جديدة على legacy runtime المتبقي.        |
+| مواقع البحث الثابتة / SDK          | [مساحة عمل frontend](web/README.md)، `web/site/`، `web/sdk/`، `api/app/site_publication.py`                                                                   | الملفات المولدة `api/app/site_assets/derridai-*.js` مخرجات بناء؛ عدّل مصادر TypeScript/Vue الخاصة بها وأعد التوليد. |
+| الاختبارات وCI                     | [اختبارات backend](tests/README.md)، [اختبارات frontend](web/tests/README.md)، [المساهمة](CONTRIBUTING.md)                                                    | اختبارات contract منفصلة عمداً عن تشغيل backend الواسع؛ لقطات characterization تتغير فقط لتغييرات سلوك مفهومة.      |
+| cELF/المواصفة أو المتطلبات         | [SPECIFICATION.md](SPECIFICATION.md)، [المتطلبات](docs/requirements/README.md)                                                                                | حافظ على معرفات المتطلبات المعيارية والتتبّع؛ يجب ألا تعيد تفاصيل التنفيذ تعريف دلالات cELF بصمت.                   |
 
 ## خريطة المستودع
 
 - `api/app/` — FastAPI backend: المصادر/corpus، وخدمات قراءة cELF، وGraphQL، وrealtime، وprovenance، وpipelines، وRAG، والمزوّدون، والاستمرارية، وjobs.
-- `web/src/` — تطبيق Vue 3: views وcomponents وPinia stores وrouting وAPI clients وrealtime client ووحدات المجال وطبقة التوافق legacy المتبقية.
-- `booknlp-worker/` — BookNLP worker اختياري ومعزول.
+- `web/src/` — تطبيق Vue 3: views وcomponents وPinia stores وrouting وAPI clients وrealtime client ووحدات المجال وطبقة التوافق legacy المعزولة المتقلصة.
+- `web/sdk/` — SDK من TypeScript محايد تجاه الأطر لتحميل المنشورات، والاسترجاع المحلي، والاستشهادات، والتعليقات، وprovider injection، وResearch.
+- `web/site/` — نقطة دخول Vue للموقع المولد وcompatibility adapter لـ runtime مواقع البحث القابلة للنقل.
+- `booknlp-worker/` — BookNLP worker اختياري ومعزول لـ Document Intelligence.
 - `tests/` — اختبارات backend وregression وcontract وrelease-consistency وarchitecture.
-- `web/tests/frontend/` — اختبارات Vitest.
-- `web/tests/e2e/` — Playwright وStorybook وaccessibility وcharacterization coverage.
+- `web/tests/frontend/` — اختبارات Vitest للمكونات/domain.
+- `web/tests/e2e/` — تغطية Playwright للتطبيق وStorybook وaccessibility وcharacterization.
 - `docs/` — عقود architecture/domain الحالية وملاحظات الإصدارات التاريخية.
 - `data/` — حالة التشغيل المحلية؛ يتجاهلها Git باستثناء placeholders. لا ترفع محتوياتها.
 
 ## الوثائق
 
-- [User Guide](docs/USER_GUIDE.md) — الميزات وسير العمل
+ابدأ بالوثائق التي تصف السلوك الحالي:
+
+- [User Guide](docs/USER_GUIDE.md) — مرجع الميزات وسير العمل
 - [Architecture](docs/ARCHITECTURE.md) — حدود التشغيل والسلطة والاستمرارية وتدفق البيانات
 - [cELF 1.0 specification](SPECIFICATION.md) — نموذج المعلومات المعياري ومتطلبات المطابقة
 - [Project context](docs/PROJECT_CONTEXT.md) — الأساس البحثي والقدرات المنفذة/المقصودة
 - [GraphQL](docs/GRAPHQL.md) — واجهة قراءة cELF فقط
 - [Realtime](docs/REALTIME.md) — بروتوكول WebSocket وإعادة المزامنة
 - [Document Intelligence](docs/DOCUMENT_INTELLIGENCE.md) — التحليل اللغوي المشتق وحزم اللغات
-- [Source ingestion](docs/INGESTION_VALIDATION.md) — الأمان والحدود ودقة الاستخراج
-- [Metadata schemas](docs/METADATA_SCHEMAS.md) — عقود حقول قابلة للتهيئة
+- [Source ingestion](docs/INGESTION_VALIDATION.md) — الأمان وحدود الموارد ودقة الاستخراج
+- [Metadata schemas](docs/METADATA_SCHEMAS.md) — عقود حقول قابلة للتهيئة وتعليمات النماذج
 - [Metadata memory](docs/METADATA_MEMORY.md) — السوابق المراجعة وحدود السلطة
-- [FieldAssertion migration](docs/FIELD_ASSERTION_MIGRATION.md) — نموذج assertions القياسي
-- [CONTRIBUTING.md](CONTRIBUTING.md) و[AGENTS.md](AGENTS.md) — قواعد التطوير
+- [FieldAssertion migration](docs/FIELD_ASSERTION_MIGRATION.md) — نموذج assertions القياسي وعمل التوافق
+- [Code readability](docs/CODE_READABILITY.md) — اصطلاحات التسمية والتوثيق والمنطق المعقد وإعادة الهيكلة
+- [CONTRIBUTING.md](CONTRIBUTING.md) و[AGENTS.md](AGENTS.md) — قواعد التطوير وبوابات الجودة
 
-يوجد سجل الإصدارات في [CHANGELOG.md](CHANGELOG.md) و`docs/notes/<version>.md`. ملاحظات الإصدارات سجلات تاريخية وليست وصفاً للبنية الحالية.
+يوجد سجل الإصدارات في [CHANGELOG.md](CHANGELOG.md) و`docs/notes/<version>.md`. ملاحظات الإصدارات المحددة بإصدار سجلات تاريخية وليست وثائق بنية حالية أو backlog.
 
 ## الترخيص
 

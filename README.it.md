@@ -28,18 +28,6 @@ DerridAI è inoltre l'implementazione di riferimento originaria di **cELF 1.0 �
 
 Versione corrente: **0.82.0 — Gloucester** ([note di rilascio](docs/notes/0.82.0.md)). Questo README descrive la release Gloucester.
 
-## Stato corrente di `master`
-
-Il riepilogo seguente descrive la release Gloucester.
-
-- **Corpus Builder è ora un flusso progressivo Configurazione → Build → Revisione → Pubblicazione.** Supporta enrichment concorrente e limitato, scelte esplicite di topologia del corpus e dimensione dei Record, revisione riprendibile e consapevole delle revisioni, code persistenti locali al Record, sessioni mirate per risolvere i blocchi di pubblicazione, gruppi di metadati ripetibili, assegnazioni dei parlanti audio e revisione sicura del testo durante una preparazione verificata.
-- **L’elaborazione di metadati ed evidenze richiede meno lavoro del modello e conserva semantiche più forti.** Routing deterministico e candidate-first, identità semantica ed equivalenza dei valori, evidence cascade v2 validata dal supporto, riparazione/classificazione dell’output strutturato e riconciliazione incrementale della Metadata Memory riducono la latenza senza trasformare la rilevanza del retrieval o un output malformato in evidenza.
-- **Pipeline Studio modella esplicitamente il calcolo eseguibile.** Scopi gestiti dal server, famiglie di strategie, effetti accademici, porte tipizzate, wiring risolto, trace degli stage, metriche di scala/complessità, parametri di retrieval regolabili e confronti non persistenti coprono più percorsi di Search, Research, evidenza di revisione, recovery, segmentazione ed enrichment.
-- **Works può pubblicare siti di ricerca portabili.** Gli export statici combinano il DerridAI SDK con un runtime Vue dedicato per navigazione, annotazioni, indicizzazione semantica nel browser, provider configurati dal lettore e Research con citazioni collegate alle evidenze, senza trasformare l’export nello stato canonico del corpus.
-- **Invalidazione realtime e caricamento progressivo sostituiscono più polling e refresh a pagina vuota.** Works, Record, Search, Research, Response Library, Languages, Relationships, Accounts/Roles, Metadata Memory e altre superfici mantengono contenuti utili, isolano gli errori, offrono retry locali e scartano risposte obsolete.
-- **Il frontend continua a ritirare il runtime legacy.** Navigazione controllata dal router, dialoghi e notifiche Vue, moduli condivisi di dominio/stato, slice Pinia e helper estratti riducono l’accoppiamento mentre il codice di compatibilità restante rimane isolato.
-- **cELF e l’infrastruttura di sviluppo sono stati rafforzati.** La specifica è neutrale rispetto al prodotto e orientata a profili/provenienza, con semantica generalizzata dei locator `EvidenceRef`; mappe di architettura documentano i confini critici; selezione CI/pre-push, igiene del repository e applicazione del copyright sono state consolidate.
-
 ## Cosa fa DerridAI
 
 - **Acquisisce e importa fonti eterogenee.** Carica PDF, testo semplice, RTF, DOCX, immagini e audio; importa URL e materiale Project Gutenberg; oppure usa Corpus Capture per scoprire e acquisire opere tramite adattatori come Wikidata, Project Gutenberg e Wikisource. L'ingestione applica limiti di sicurezza/risorse specifici per il mezzo e conserva la provenienza di estrattore, strumento e versione.
@@ -47,15 +35,28 @@ Il riepilogo seguente descrive la release Gloucester.
 - **Preserva provenienza cELF e autorità dei campi.** I `FieldAssertion` canonici distinguono derivazione, esito della valutazione, autorità, stato del valore, confidenza, evidenza, attore/modello, identità stabile del campo e revisione del record. La conferma umana non cancella la provenienza del modello o di una procedura deterministica.
 - **Revisiona i record con l'evidenza nel contesto.** I revisori possono modificare testo e metadati, ispezionare `SourceSpan` ed evidenze provenienti da altri record, confrontare revisioni, esplorare mappe semantiche e relazioni, accettare/rifiutare suggerimenti e pubblicare decisioni auditabili. I salvataggi ottimistici mantengono l'interfaccia reattiva mentre le scritture conflittuali sullo stesso record vengono serializzate.
 - **Usa schemi di metadati configurabili e precedenti revisionati.** Gli schemi definiscono campi stabili, tipi, valori controllati, regole di evidenza/revisione, suggerimenti POS/NER, ambito del campo, istruzioni al modello e policy di retrieval. Gli esempi revisionati diventano precedenti limitati e legati all'evidenza per arricchimenti successivi senza sostituire le decisioni canoniche del revisore.
-- **Aggiunge Document Intelligence opzionale.** Un livello di analisi derivato e indipendente dal provider può aggiungere entità, coreferenza, parlanti delle citazioni e relazioni di contenuto semantico. I language pack spaCy forniscono la base multilingue; un worker BookNLP isolato è disponibile come potenziamento opzionale per l'inglese. Queste annotazioni restano analisi ricostruibili, non evidenza di fonte né autorità del corpus.
+- **Aggiunge Document Intelligence opzionale.** Un livello di analisi derivato e indipendente dal provider può aggiungere entità, coreferenza, informazioni sui parlanti delle citazioni e relazioni di contenuto semantico. Sono inclusi modelli spaCy piccoli per inglese e francese più LatinCy per il latino accademico/classico; altri language pack verificati tramite digest sono gestiti dall'amministratore, e un worker BookNLP isolato resta un potenziamento opzionale per l'inglese. Queste annotazioni restano analisi ricostruibili, non evidenza di fonte né autorità del corpus.
 - **Cerca in proiezioni derivate senza confonderle con il corpus.** ChromaDB memorizza proiezioni semantiche/di ricerca e cache ricostruibili, in modalità embedded o server HTTP. Sono disponibili retrieval denso, lessicale e MMR, RRF, filtri, routing linguistico e reranking cross-encoder limitato dove appropriato.
-- **Esegue Research/RAG fondato sulle evidenze.** Research supporta retrieval ibrido, reranking, modalità a evidenze selezionate, budget di evidenza, generazione in streaming e annullabile, rendering deterministico delle citazioni, persistenza claim/support, validazione dei claim, memoria di risposte/claim e valutazione LLM. I record con provenienza incompleta vengono esclusi dall'evidenza invece di essere trattati silenziosamente come supporto valido.
-- **Ispeziona e configura pipeline IA.** Pipeline Studio espone definizioni versionate, assegnazioni, trace di esecuzione, metriche per fase di latenza/errore/fallback, trace nel punto d'uso, confronto A/B Research non persistente e benchmark Research a casi fissi. Le fasi di retrieval, memoria, precedenti di metadati ed evidenza del revisore possono diventare esplicite, mentre i gate di provenienza/autorità restano vincoli strutturali.
+- **Esegue Research/RAG fondato sulle evidenze.** Research supporta retrieval ibrido, reranking, modalità a evidenze selezionate, budget di evidenza, dimensionamento opzionale del retrieval consapevole della dimensione dei Record, generazione in streaming e annullabile, rendering deterministico delle citazioni, persistenza claim/support, validazione dei claim, memoria di risposte/claim e valutazione LLM. I record con provenienza incompleta vengono esclusi dall'evidenza invece di essere trattati silenziosamente come supporto valido.
+- **Pubblica siti di ricerca portabili.** Works può esportare snapshot statici immutabili con navigazione Works/Record, filtri sui metadati, annotazioni locali, ricerca per parole chiave/semantica/ibrida, vettori pronti per il browser o indicizzazione locale con Transformers.js, provider di generazione configurati dal lettore e Research fondato sulle evidenze. Le risposte generate legano citazioni inline deterministiche alle evidenze corrispondenti, e l'interfaccia pubblicata ha il proprio entrypoint Vue sopra l'SDK DerridAI indipendente dal framework.
+- **Ispeziona e configura pipeline IA.** Pipeline Studio separa scopo del workflow, famiglia di strategie ed effetto accademico posseduti dal server; espone ingressi/uscite tipizzati degli stage, wiring risolto, definizioni e assegnazioni versionate, trace, metriche di ambito/latenza/complessità, porte di tuning del retrieval, confronti non persistenti e benchmark a casi fissi. Le fasi di retrieval, memoria, precedenti di metadati, evidenza del revisore, recovery, segmentazione ed enrichment possono diventare esplicite, mentre i gate di provenienza/autorità restano vincoli strutturali.
 - **Separa i trasporti API per responsabilità.** REST gestisce comandi e mutazioni; una facciata GraphQL cELF di sola lettura compone query tipizzate; un piano WebSocket autenticato invia notifiche realtime sulle operazioni. I messaggi realtime non sono mai stato canonico e i client possono risincronizzarsi da REST/GraphQL.
 - **Supporta ricerca multiutente controllata.** I ruoli integrati Administrator e Researcher, insieme a ruoli personalizzati sicuri per i ricercatori, sono applicati sia dall'UI sia dall'API. Il testo di fonte visibile al ricercatore viene sintetizzato al confine API, i job sono associati al proprietario e le mutazioni corpus/sistema riservate agli amministratori restano inaccessibili.
-- **Rende osservabili le operazioni lunghe.** Build del corpus, revisione LLM, RAG, grading, import, lavoro su modelli/language pack e upsert vettoriali appaiono come operazioni annullabili con snapshot/storico durevoli e progresso realtime. Il lavoro in-process interrotto da un riavvio viene marcato come fallito invece di essere rieseguito silenziosamente.
-- **Fornisce un'interfaccia accessibile e multilingue.** Inglese e francese canadese sono locale di prima classe con parità delle chiavi verificata; la copertura README è più ampia. WCAG 2.2 AA, tastiera, focus visibile, reflow, movimento ridotto, forced colors/high contrast e test di localizzazione/stringhe lunghe sono criteri di rilascio. L'Help Center offre guide per pagina, FAQ di workflow e un glossario in linguaggio chiaro.
+- **Mantiene osservabili le operazioni lunghe e le pagine utilizzabili mentre i dati cambiano.** Build del corpus, revisione LLM, RAG, grading, import, lavoro su modelli/language pack e upsert vettoriali appaiono come operazioni annullabili con snapshot/storico durevoli e progresso realtime. Le notifiche di variazione delle risorse innescano refetch canonici senza rendere autoritativo lo stato WebSocket, e i workspace caricati progressivamente mantengono contenuti utili, isolano gli errori e scartano risposte obsolete.
+- **Fornisce un'interfaccia accessibile e multilingue.** Inglese e francese canadese sono locale di prima classe con parità delle chiavi verificata; la copertura README è più ampia. WCAG 2.2 AA, tastiera, focus visibile, reflow, movimento ridotto, forced colors/high contrast e test di localizzazione/stringhe lunghe sono criteri di rilascio. L'Help Center è orientato alla ricerca, sensibile ai ruoli, bookmarkabile e include scorciatoie operative, indicazioni di percorso, FAQ di workflow e un glossario tecnico/in linguaggio semplice.
 - **Esegue backup dell'ambiente di ricerca.** Backup/restore copre workspace, cronologia di audit, profili provider, asset sorgente, stato sistema/provenienza e collezioni Chroma con gli embedding.
+
+## Stato corrente di `master`
+
+Il riepilogo seguente descrive la release Gloucester.
+
+- **Corpus Builder è ora un flusso progressivo Configurazione → Build → Revisione → Pubblicazione.** Supporta enrichment concorrente e limitato, scelte esplicite di topologia del corpus e dimensione dei Record, revisione riprendibile e consapevole delle revisioni, code persistenti locali al Record, sessioni mirate per risolvere i blocchi di pubblicazione, gruppi di metadati ripetibili, assegnazioni dei parlanti audio e revisione sicura del testo durante una preparazione verificata.
+- **L'elaborazione di metadati ed evidenze richiede meno lavoro del modello e conserva semantiche più forti.** Routing deterministico e candidate-first, identità semantica ed equivalenza dei valori, evidence cascade v2 validata dal supporto, riparazione/classificazione dell'output strutturato e riconciliazione incrementale della Metadata Memory riducono la latenza senza trasformare la rilevanza del retrieval o un output malformato in evidenza.
+- **Pipeline Studio modella esplicitamente il calcolo eseguibile.** Scopi gestiti dal server, famiglie di strategie, effetti accademici, porte tipizzate, wiring risolto, trace degli stage, metriche di scala/complessità, parametri di retrieval regolabili e confronti non persistenti coprono più percorsi di Search, Research, evidenza di revisione, recovery, segmentazione ed enrichment.
+- **Works può pubblicare siti di ricerca portabili.** Gli export statici combinano il DerridAI SDK con un runtime Vue dedicato per navigazione, annotazioni, indicizzazione semantica nel browser, provider configurati dal lettore e Research con citazioni collegate alle evidenze, senza trasformare l'export nello stato canonico del corpus.
+- **Invalidazione realtime e caricamento progressivo sostituiscono più polling e refresh a pagina vuota.** Works, Record, Search, Research, Response Library, Languages, Relationships, Accounts/Roles, Metadata Memory e altre superfici mantengono contenuti utili durante i refresh, espongono stati di retry locali e scartano risposte obsolete.
+- **Il frontend continua a ritirare il runtime legacy.** Navigazione controllata dal router, dialoghi e notifiche Vue, moduli condivisi di dominio/stato, slice Pinia e helper estratti riducono l'accoppiamento mentre il codice di compatibilità restante rimane isolato.
+- **cELF e l'infrastruttura di sviluppo sono stati rafforzati.** La specifica è neutrale rispetto al prodotto e orientata a profili/provenienza, con semantica generalizzata dei locator `EvidenceRef`; mappe di architettura documentano i confini critici; selezione CI/pre-push, igiene del repository e applicazione del copyright sono state consolidate.
 
 Consultare la [Guida utente](docs/USER_GUIDE.md) per il riferimento completo delle funzionalità.
 
@@ -77,19 +78,84 @@ SourceDocument
   -> SupportBinding
 ```
 
-In questo modo un claim generato può essere auditato all'indietro fino a supporto, evidenza, revisione del record, segmento di fonte e documento sorgente. Embedding, rank di retrieval, score di reranking, cache, stato UI e altri valori specifici dell'operazione restano stato derivato; non diventano proprietà intrinseche del record sorgente.
+In questo modo una risposta può essere auditata all'indietro da un claim generato fino al suo supporto, evidenza, revisione del record, segmento di fonte e documento sorgente. Embedding, rank di retrieval, score di reranking, cache, stato UI e altri valori specifici dell'operazione restano stato derivato; non diventano proprietà intrinseche del record sorgente.
 
 Vedere [SPECIFICATION.md](SPECIFICATION.md) per la specifica normativa cELF 1.0.
 
 ## Architettura
 
+I confini di dipendenza e autorità di primo livello di DerridAI sono:
+
+```mermaid
+flowchart LR
+    Browser["web · app Vue 3 nel browser"]
+
+    subgraph API["api · FastAPI"]
+        REST["comandi REST + mutazioni"]
+        GQL["facciata GraphQL di lettura"]
+        WS["notifiche WebSocket"]
+        Reads["servizi di lettura cELF"]
+        Domains["Corpus · Research · Pipelines · Jobs"]
+    end
+
+    Canonical["Stato accademico canonico<br/>fonti · record · revisioni · asserzioni · evidenze"]
+    System["Stato durevole del server<br/>SQLite"]
+    Chroma["Proiezioni derivabili/ricostruibili<br/>Chroma + embedding + cache"]
+    Providers["Provider LLM / embedding"]
+    NLP["Worker document-nlp opzionale"]
+
+    Browser --> REST
+    Browser --> GQL
+    Browser <-->|bounded events| WS
+    REST --> Domains
+    REST --> Reads
+    GQL --> Reads
+    Reads --> Canonical
+    Reads -. query derived projections .-> Chroma
+    Domains --> Canonical
+    Domains --> System
+    Domains -. index / retrieve .-> Chroma
+    Domains --> Providers
+    Domains -. change notifications .-> WS
+    Domains -. bounded reviewed text .-> NLP
+    NLP -. derived annotations .-> Domains
+```
+
+Per chi sviluppa all'interno di un sottosistema, le mappe locali sono più specifiche di questa panoramica:
+
+- [Mappa dell'applicazione backend](api/app/README.md)
+- [Architettura dei test backend](tests/README.md)
+- [Pipeline computationali](api/app/pipelines/README.md)
+- [Workspace frontend](web/README.md)
+- [Mappa dell'applicazione frontend](web/src/README.md)
+- [Livello di dominio frontend](web/src/domain/README.md)
+- [Componenti frontend](web/src/components/README.md)
+- [Client API frontend](web/src/api/README.md)
+- [Feature frontend di Corpus Builder](web/src/features/corpus-builder/README.md)
+- [Componenti di Corpus Builder](web/src/components/corpus-builder/README.md)
+- [Componenti di Pipeline Studio](web/src/components/pipelines/README.md)
+- [Architettura dei test frontend](web/tests/README.md)
+
+### Contribuire per area
+
+| Se si vuole cambiare…                    | Inizia da qui                                                                                                                                                                           |
+| ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Comportamento backend/dominio            | [`api/README.md`](api/README.md) → [`api/app/README.md`](api/app/README.md)                                                                                                             |
+| Comportamento route/workspace frontend   | [`web/README.md`](web/README.md) → [`web/src/README.md`](web/src/README.md)                                                                                                             |
+| Componenti UI o Storybook riutilizzabili | [`web/src/components/README.md`](web/src/components/README.md)                                                                                                                          |
+| Corpus Builder                           | [`web/src/features/corpus-builder/README.md`](web/src/features/corpus-builder/README.md) e [`web/src/components/corpus-builder/README.md`](web/src/components/corpus-builder/README.md) |
+| Pipeline Studio                          | [`api/app/pipelines/README.md`](api/app/pipelines/README.md) e [`web/src/components/pipelines/README.md`](web/src/components/pipelines/README.md)                                       |
+| Proprietà di test / CI                   | [`tests/README.md`](tests/README.md) e [`web/tests/README.md`](web/tests/README.md)                                                                                                     |
+
+Prima di un refactoring leggere [`docs/CODE_READABILITY.md`](docs/CODE_READABILITY.md). Registra le convenzioni di denominazione, documentazione, nidificazione e conservazione della provenienza, oltre alle principali trappole nel codice legacy/di stato derivato.
+
 ### Servizi runtime
 
-- `web` — Vue 3, TypeScript, Pinia, Vue Router, Vite, PDF.js e nginx. È l’applicazione browser; fa da proxy a `/api/` e usa REST, GraphQL e notifiche realtime. Storybook è un profilo di sviluppo opzionale.
+- `web` — Vue 3, TypeScript, Pinia, Vue Router, Vite, PDF.js e nginx. È l'applicazione browser; fa da proxy a `/api/` e usa REST, GraphQL e notifiche realtime. Storybook è un profilo di sviluppo opzionale.
 - `api` — Python 3.12, FastAPI, Strawberry GraphQL, client ChromaDB, PyMuPDF, sentence-transformers e spaCy. È il confine applicativo autoritativo per autenticazione, fonti/corpus, letture cELF, provenienza, RAG, pipeline, job e stato di sistema.
 - `document-nlp` — worker BookNLP opzionale e isolato per Document Intelligence in inglese. Riceve testo revisionato e limitato e non ha autorità sul corpus.
 - `chroma` — server HTTP Chroma opzionale. `PersistentClient` embedded resta il default; entrambe le modalità memorizzano proiezioni di ricerca/vettoriali derivate.
-- `ollama` — servizio Ollama locale opzionale. DerridAI può usare in alternativa Ollama già in esecuzione sull’host o qualunque endpoint compatibile OpenAI configurato.
+- `ollama` — servizio Ollama locale opzionale. DerridAI può usare in alternativa Ollama già in esecuzione sull'host o qualunque endpoint compatibile OpenAI configurato.
 
 Lo stack Compose predefinito avvia `web` e `api`; gli altri servizi sono profili opzionali o provider esterni.
 
@@ -111,6 +177,8 @@ DerridAI non considera intenzionalmente tutti gli store come ugualmente autorita
 Per ownership dei moduli, confini di persistenza e flusso dati vedere [Architecture](docs/ARCHITECTURE.md), [GraphQL](docs/GRAPHQL.md) e [Realtime](docs/REALTIME.md).
 
 ## Per iniziare
+
+Questi sono i passi supportati per un checkout pulito.
 
 ### 1. Prerequisiti
 
@@ -137,11 +205,11 @@ PowerShell:
 Copy-Item .env.example .env
 ```
 
-Con Docker Desktop su WSL, impostare `HOST_UID` e `HOST_GID` in `.env` usando l'output di `id -u` e `id -g`.
+Con Docker Desktop su WSL, impostare `HOST_UID` e `HOST_GID` in `.env` usando l'output di `id -u` e `id -g`, affinché i file SQLite/Chroma montati tramite bind continuino ad appartenere all'utente host.
 
-Non esportare globalmente variabili di storage di test come `CHROMA_DATA_ROOT`, `AUTH_DB_PATH`, `SYSTEM_DB_PATH` o `CHROMA_PATH`; Compose interpola prima le variabili già esportate.
+Non esportare globalmente nella shell variabili di storage di test di DerridAI come `CHROMA_DATA_ROOT`, `AUTH_DB_PATH`, `SYSTEM_DB_PATH` o `CHROMA_PATH`. Compose interpola le variabili esportate prima che i valori del file vengano passati nel contenitore.
 
-### 3. Preparare i modelli
+### 3. Preparare i modelli configurati
 
 Con Ollama già in esecuzione sull'host:
 
@@ -150,7 +218,7 @@ ollama pull gemma4:e2b
 ollama pull qwen3-embedding:0.6b
 ```
 
-Valori predefiniti:
+Il `.env.example` predefinito usa:
 
 ```env
 OLLAMA_BASE_URL=http://host.docker.internal:11434
@@ -167,7 +235,9 @@ docker compose exec ollama ollama pull gemma4:e2b
 docker compose exec ollama ollama pull qwen3-embedding:0.6b
 ```
 
-Poi impostare `OLLAMA_BASE_URL=http://ollama:11434`.
+Poi impostare `OLLAMA_BASE_URL=http://ollama:11434` in `.env`.
+
+La generazione (chat) e gli embedding sono indipendenti. Ollama resta il motore di generazione predefinito (`OLLAMA_MODEL`) e il provider di embedding predefinito (`OLLAMA_EMBED_MODEL`). Per generare invece con qualunque server compatibile OpenAI — per esempio un endpoint [Basalt](https://github.com/jesdga95/basalt) locale — impostare `OPENAI_COMPAT_BASE_URL` e `OPENAI_COMPAT_MODEL` (il `.env.example` incluso documenta il valore predefinito del gateway eseguito sull'host) e selezionare un profilo provider compatibile OpenAI, mentre gli embedding restano su Ollama. `LLM_REASONING_EFFORT=none` (il predefinito) sopprime il reasoning attivo per impostazione predefinita nei motori che ragionano per impostazione predefinita, mantenendo deterministici e economici l'output accademico strutturato.
 
 ### 4. Avviare DerridAI
 
@@ -193,7 +263,7 @@ curl -fsS http://127.0.0.1:8000/api/live
 
 La risposta di liveness dovrebbe contenere `"ok": true`, la versione dell'applicazione e, se disponibile, il commit Git integrato.
 
-Diagnostica più ampia:
+Per una diagnostica più ampia:
 
 ```bash
 ./scripts/diagnose.sh
@@ -233,7 +303,7 @@ docker compose down
 docker compose up -d --build
 ```
 
-Se una release precedente ha lasciato file di proprietà root sotto `data/`, eseguire `./scripts/fix-data-permissions.sh` su sistemi Unix supportati.
+Se una release precedente ha lasciato file di proprietà root sotto `data/`, eseguire `./scripts/fix-data-permissions.sh` su sistemi Unix-like supportati.
 
 ## Sviluppo
 
@@ -279,35 +349,58 @@ npm run build:ci
 
 Usare `npm run format:repo` da `web/` per formattare tutti i file supportati da Prettier. Gli snapshot HTML DOM legacy generati sono volutamente esclusi.
 
+Per un gate locale consapevole delle modifiche, eseguire `scripts/preflight.sh` dalla radice del repository dopo aver installato entrambi gli ambienti. Seleziona i controlli in base al diff e verifica che il branch non sia indietro rispetto a `origin/master`; le suite browser restano di proprietà della CI.
+
 Per copertura browser, Storybook, parità CI e regole di contribuzione vedere [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Scegliere un'area di contribuzione
+
+Iniziare con la mappa architetturale più ristretta per la parte che si intende modificare. Si evita così di dover conoscere l'intero repository prima di un contribuzione mirata.
+
+| Area di modifica                     | Inizia da qui                                                                                                                                                                  | Confine importante / trappola comune                                                                                                                                |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ingestione ed estrazione delle fonti | [Mappa backend](api/app/README.md), [sicurezza dell'ingestione](docs/INGESTION_VALIDATION.md)                                                                                  | Trattare ogni fonte come dati inerti e non attendibili; conservare locator specifici del mezzo e la provenienza dell'estrattore.                                    |
+| Corpus Builder e revisione           | [Mappa dell'applicazione backend](api/app/README.md), [feature frontend](web/src/features/corpus-builder/README.md), [componenti](web/src/components/corpus-builder/README.md) | `corpus_builder.py` e `PdfCorpusBuilder.vue` sono responsabili dell'orchestrazione/della compatibilità, non le sedi predefinite per nuova logica di dominio.        |
+| Metadati, asserzioni ed evidenze     | [Schemi di metadati](docs/METADATA_SCHEMAS.md), [Metadata Memory](docs/METADATA_MEMORY.md), [contesto del progetto](docs/PROJECT_CONTEXT.md)                                   | Tenere distinti derivazione, valutazione, autorità, stato del valore, revisione ed evidenza; non appiattirli in un singolo valore o flag.                           |
+| Research, retrieval e pipeline       | [Pipeline backend](api/app/pipelines/README.md), [Pipeline UI](web/src/components/pipelines/README.md), [architettura](docs/ARCHITECTURE.md)                                   | Score e indici di retrieval sono stato derivato. Il legame esatto evidenza/supporto è stato accademico deterministico.                                              |
+| REST, GraphQL o realtime             | [Mappa backend](api/README.md), [client API frontend](web/src/api/README.md), [GraphQL](docs/GRAPHQL.md), [realtime](docs/REALTIME.md)                                         | REST possiede le mutazioni; GraphQL è di sola lettura; i messaggi WebSocket segnalano i cambiamenti e devono essere seguiti da letture canoniche.                   |
+| UI frontend o stato                  | [Workspace frontend](web/README.md), [mappa dell'applicazione](web/src/README.md), [livello di dominio](web/src/domain/README.md)                                              | Mantenere le stringhe visibili all'utente in i18n, preservare il comportamento WCAG ed evitare nuove dipendenze dal runtime di compatibilità restante.              |
+| Siti di ricerca statici / SDK        | [Workspace frontend](web/README.md), `web/site/`, `web/sdk/`, `api/app/site_publication.py`                                                                                    | I file generati `api/app/site_assets/derridai-*.js` sono output di build; modificare le relative sorgenti TypeScript/Vue e rigenerare.                              |
+| Test e CI                            | [Test backend](tests/README.md), [test frontend](web/tests/README.md), [contributing](CONTRIBUTING.md)                                                                         | I contract test sono volutamente separati dall'esecuzione backend ampia; gli snapshot di caratterizzazione cambiano solo per cambiamenti di comportamento compresi. |
+| cELF/specifica o requisiti           | [SPECIFICATION.md](SPECIFICATION.md), [requisiti](docs/requirements/README.md)                                                                                                 | Preservare identificatori di requisiti normativi e tracciabilità; i dettagli di implementazione non devono ridefinire silenziosamente la semantica cELF.            |
 
 ## Mappa del repository
 
 - `api/app/` — backend FastAPI: fonti/corpus, servizi di lettura cELF, GraphQL, realtime, provenienza, pipeline, RAG, provider, persistenza e job.
-- `web/src/` — applicazione Vue 3: view, componenti, store Pinia, routing, client API, client realtime, moduli di dominio e compatibilità legacy rimanente.
+- `web/src/` — applicazione Vue 3: view, componenti, store Pinia, routing, client API, client realtime, moduli di dominio e lo strato di compatibilità legacy isolato in riduzione.
+- `web/sdk/` — SDK TypeScript indipendente dal framework per il caricamento delle pubblicazioni, il retrieval locale, le citazioni, le annotazioni, l'iniezione dei provider e Research.
+- `web/site/` — entrypoint Vue del sito generato e adapter di compatibilità per il runtime del sito di ricerca portabile.
 - `booknlp-worker/` — worker BookNLP opzionale e isolato.
 - `tests/` — test backend, regressione, contract, consistenza release e architettura.
-- `web/tests/frontend/` — test Vitest.
+- `web/tests/frontend/` — test Vitest per componenti/dominio.
 - `web/tests/e2e/` — Playwright, Storybook, accessibilità e caratterizzazione.
 - `docs/` — contratti correnti di architettura/dominio e note di rilascio storiche.
 - `data/` — stato runtime locale; ignorato da Git salvo placeholder. Non commetterne mai il contenuto.
 
 ## Documentazione
 
-- [Guida utente](docs/USER_GUIDE.md) — funzioni e workflow
-- [Architettura](docs/ARCHITECTURE.md) — runtime, autorità, persistenza e flusso dati
+Iniziare con i documenti che descrivono il comportamento corrente:
+
+- [Guida utente](docs/USER_GUIDE.md) — riferimento a funzioni e workflow
+- [Architettura](docs/ARCHITECTURE.md) — confini runtime, autorità, persistenza e flusso dati
 - [Specifica cELF 1.0](SPECIFICATION.md) — modello normativo e requisiti di conformità
 - [Contesto del progetto](docs/PROJECT_CONTEXT.md) — motivazione accademica e capacità implementate/previste
-- [GraphQL](docs/GRAPHQL.md) — facciata di lettura cELF
-- [Realtime](docs/REALTIME.md) — protocollo WebSocket e risincronizzazione
+- [GraphQL](docs/GRAPHQL.md) — facciata di query cELF di sola lettura
+- [Realtime](docs/REALTIME.md) — protocollo di notifica WebSocket e risincronizzazione
 - [Document Intelligence](docs/DOCUMENT_INTELLIGENCE.md) — analisi linguistica derivata e language pack
 - [Ingestione delle fonti](docs/INGESTION_VALIDATION.md) — sicurezza, limiti e fedeltà di estrazione
-- [Schemi di metadati](docs/METADATA_SCHEMAS.md) — contratti di campo configurabili
+- [Schemi di metadati](docs/METADATA_SCHEMAS.md) — contratti di campo configurabili e istruzioni per il modello
 - [Memoria dei metadati](docs/METADATA_MEMORY.md) — precedenti revisionati e confini di autorità
-- [Migrazione FieldAssertion](docs/FIELD_ASSERTION_MIGRATION.md) — modello canonico delle asserzioni
-- [CONTRIBUTING.md](CONTRIBUTING.md) e [AGENTS.md](AGENTS.md) — regole di sviluppo
+- [Migrazione FieldAssertion](docs/FIELD_ASSERTION_MIGRATION.md) — modello canonico delle asserzioni e lavoro di compatibilità
+- [Leggibilità del codice](docs/CODE_READABILITY.md) — convenzioni di denominazione, documentazione, logica complessa e refactoring
+- [CONTRIBUTING.md](CONTRIBUTING.md) e [AGENTS.md](AGENTS.md) — regole di sviluppo e quality gate
 
-La cronologia dei rilasci è in [CHANGELOG.md](CHANGELOG.md) e `docs/notes/<version>.md`. Le note di versione sono documenti storici, non la descrizione dell'architettura corrente.
+La cronologia dei rilasci è in [CHANGELOG.md](CHANGELOG.md) e `docs/notes/<version>.md`. Le note di versione sono documenti storici, non descrizioni dell'architettura corrente o del backlog.
 
 ## Licenza
 

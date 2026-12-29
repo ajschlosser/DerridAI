@@ -28,18 +28,6 @@ DerridAI একই সঙ্গে **cELF 1.0 — Capta-Enriched Locatable Factu
 
 বর্তমান সংস্করণ: **0.82.0 — Gloucester** ([release notes](docs/notes/0.82.0.md))। এই README Gloucester release-এর বিবরণ দেয়।
 
-## বর্তমান `master`
-
-নিচের সারাংশ Gloucester release-এর বিবরণ দেয়।
-
-- **Corpus Builder এখন progressive Setup → Build → Review → Publish workflow।** এতে bounded concurrent enrichment, explicit corpus topology ও Record-size নির্বাচন, resumable/revision-aware review, persistent Record-local review queue, publication blocker-এর focused remediation session, repeatable metadata group, audio speaker assignment এবং verified preparation চলাকালে safe text review রয়েছে।
-- **Metadata ও evidence processing কম model work করে কিন্তু শক্তিশালী semantics বজায় রাখে।** Deterministic/candidate-first routing, semantic identity ও value equivalence, support-validated evidence cascade v2, structured-completion repair/retry classification এবং incremental Metadata Memory reconciliation latency কমায়—retrieval relevance বা malformed output-কে evidence হিসেবে প্রতিষ্ঠা না করেই।
-- **Pipeline Studio executable computation-কে স্পষ্টভাবে model করে।** Server-owned purpose, strategy family, scholarly effect, typed port, resolved wiring, stage trace, scope/complexity metric, tunable retrieval parameter এবং non-persistent comparison এখন Search, Research, reviewer evidence, recovery, segmentation ও enrichment-এর আরও বেশি path কভার করে।
-- **Works portable research site publish করতে পারে।** Static export DerridAI SDK-এর সঙ্গে dedicated Vue runtime যুক্ত করে browsing, annotation, browser semantic indexing, reader-configured provider এবং evidence-linked citationসহ Research সরবরাহ করে; export কখনও canonical corpus state হয়ে যায় না।
-- **Realtime invalidation ও progressive loading আরও বেশি polling এবং blank-page refresh-এর জায়গা নিচ্ছে।** Works, Record, Search, Research, Response Library, Languages, Relationships, Accounts/Roles, Metadata Memory এবং সংশ্লিষ্ট surface দরকারি content ধরে রাখে, failure আলাদা করে, local retry দেয় এবং stale response বাতিল করে।
-- **Frontend legacy runtime ধাপে ধাপে সরিয়ে দিচ্ছে।** Router-owned navigation, Vue-hosted dialog/notification, shared domain/state module, Pinia slice এবং extracted helper coupling কমায়; অবশিষ্ট compatibility code ইচ্ছাকৃতভাবে isolated রাখা হয়েছে।
-- **cELF ও developer infrastructure আরও কঠোর হয়েছে।** Specification product-neutral ও profile/provenance-oriented, generalized `EvidenceRef` locator semantics-সহ; critical code boundary-এর architecture map যোগ হয়েছে; CI/pre-push selection, repository hygiene এবং copyright enforcement শক্তিশালী হয়েছে।
-
 ## DerridAI কী করে
 
 - **বিভিন্ন ধরনের source acquire ও ingest করে।** PDF, plain text, RTF, DOCX, image ও audio upload করা যায়; URL ও Project Gutenberg material import করা যায়; অথবা Corpus Capture দিয়ে Wikidata, Project Gutenberg ও Wikisource provider adapter থেকে work আবিষ্কার ও acquire করা যায়। Ingestion media-specific safety/resource limit প্রয়োগ করে এবং extractor/tool/version provenance সংরক্ষণ করে।
@@ -57,6 +45,18 @@ DerridAI একই সঙ্গে **cELF 1.0 — Capta-Enriched Locatable Factu
 - **Long-running work observable রাখে এবং data বদলালেও page ব্যবহারযোগ্য রাখে।** Corpus build, LLM review, RAG, grading, import, model/language-pack work ও vector upsert cancellable operation হিসেবে দেখা যায়, durable snapshot/history ও realtime progress-সহ। Resource-change notification canonical refetch trigger করে; WebSocket state-কে source of truth বানায় না।
 - **Accessible, multilingual interface দেয়।** English ও Canadian French first-class UI locale এবং key parity enforced; README আরও বেশি ভাষায় রয়েছে। WCAG 2.2 AA, keyboard access, visible focus, reflow, reduced motion, forced colors/high contrast এবং long-string/localization check quality criteria। Help Center search-first, role-aware ও bookmarkable; এতে task shortcut, route guide, workflow FAQ এবং technical/plain-language glossary রয়েছে।
 - **Research environment backup করে।** Backup/restore workspace, audit history, provider profile, source asset, system/provenance state এবং Chroma collection/embedding কভার করে।
+
+## বর্তমান `master`
+
+নিচের সারাংশ Gloucester release-এর বিবরণ দেয়।
+
+- **Corpus Builder এখন progressive Setup → Build → Review → Publish workflow।** এতে bounded concurrent enrichment, explicit corpus topology ও Record-size নির্বাচন, resumable/revision-aware review, persistent Record-local review queue, publication blocker-এর focused remediation session, repeatable metadata group, audio speaker assignment এবং verified preparation চলাকালে safe text review রয়েছে।
+- **Metadata ও evidence processing কম model work করে কিন্তু শক্তিশালী semantics বজায় রাখে।** Deterministic/candidate-first routing, semantic identity ও value equivalence, support-validated evidence cascade v2, structured-completion repair/retry classification এবং incremental Metadata Memory reconciliation latency কমায়—retrieval relevance বা malformed output-কে evidence হিসেবে প্রতিষ্ঠা না করেই।
+- **Pipeline Studio executable computation-কে স্পষ্টভাবে model করে।** Server-owned purpose, strategy family, scholarly effect, typed port, resolved wiring, stage trace, scope/complexity metric, tunable retrieval parameter এবং non-persistent comparison এখন Search, Research, reviewer evidence, recovery, segmentation ও enrichment-এর আরও বেশি path কভার করে।
+- **Works portable research site publish করতে পারে।** Static export DerridAI SDK-এর সঙ্গে dedicated Vue runtime যুক্ত করে browsing, annotation, browser semantic indexing, reader-configured provider এবং evidence-linked citationসহ Research সরবরাহ করে; export কখনও canonical corpus state হয়ে যায় না।
+- **Realtime invalidation ও progressive loading আরও বেশি polling এবং blank-page refresh-এর জায়গা নিচ্ছে।** Works, Record, Search, Research, Response Library, Languages, Relationships, Accounts/Roles, Metadata Memory এবং সংশ্লিষ্ট surface দরকারি content ধরে রাখে, failure আলাদা করে, local retry দেয় এবং stale response বাতিল করে।
+- **Frontend legacy runtime ধাপে ধাপে সরিয়ে দিচ্ছে।** Router-owned navigation, Vue-hosted dialog/notification, shared domain/state module, Pinia slice এবং extracted helper coupling কমায়; অবশিষ্ট compatibility code ইচ্ছাকৃতভাবে isolated রাখা হয়েছে।
+- **cELF ও developer infrastructure আরও কঠোর হয়েছে।** Specification product-neutral ও profile/provenance-oriented, generalized `EvidenceRef` locator semantics-সহ; critical code boundary-এর architecture map যোগ হয়েছে; CI/pre-push selection, repository hygiene এবং copyright enforcement শক্তিশালী হয়েছে।
 
 সম্পূর্ণ feature reference-এর জন্য [User Guide](docs/USER_GUIDE.md) দেখুন।
 
@@ -94,6 +94,7 @@ flowchart LR
         REST["REST command + mutation"]
         GQL["GraphQL read façade"]
         WS["WebSocket notification"]
+        Reads["cELF read service"]
         Domains["Corpus · Research · Pipelines · Jobs"]
     end
 
@@ -107,11 +108,15 @@ flowchart LR
     Browser --> GQL
     Browser <-->|bounded events| WS
     REST --> Domains
-    GQL --> Domains
+    REST --> Reads
+    GQL --> Reads
+    Reads --> Canonical
+    Reads -. query derived projections .-> Chroma
     Domains --> Canonical
     Domains --> System
     Domains -. index / retrieve .-> Chroma
     Domains --> Providers
+    Domains -. change notifications .-> WS
     Domains -. bounded reviewed text .-> NLP
     NLP -. derived annotations .-> Domains
 ```
@@ -119,6 +124,7 @@ flowchart LR
 Subsystem-এর ভেতরে কাজ করলে আরও নির্দিষ্ট local map ব্যবহার করুন:
 
 - [Backend application map](api/app/README.md)
+- [Backend test architecture](tests/README.md)
 - [Computational pipelines](api/app/pipelines/README.md)
 - [Frontend workspace](web/README.md)
 - [Frontend application map](web/src/README.md)
@@ -129,6 +135,19 @@ Subsystem-এর ভেতরে কাজ করলে আরও নির্�
 - [Corpus Builder components](web/src/components/corpus-builder/README.md)
 - [Pipeline Studio components](web/src/components/pipelines/README.md)
 - [Frontend test architecture](web/tests/README.md)
+
+### Contributing by area
+
+| আপনি যদি… পরিবর্তন করতে চান        | এখান শুরু করুন                                                                                                                                                                            |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Backend/domain behavior            | [`api/README.md`](api/README.md) → [`api/app/README.md`](api/app/README.md)                                                                                                               |
+| Frontend route/workspace behavior  | [`web/README.md`](web/README.md) → [`web/src/README.md`](web/src/README.md)                                                                                                               |
+| Reusable UI বা Storybook component | [`web/src/components/README.md`](web/src/components/README.md)                                                                                                                            |
+| Corpus Builder                     | [`web/src/features/corpus-builder/README.md`](web/src/features/corpus-builder/README.md) এবং [`web/src/components/corpus-builder/README.md`](web/src/components/corpus-builder/README.md) |
+| Pipeline Studio                    | [`api/app/pipelines/README.md`](api/app/pipelines/README.md) এবং [`web/src/components/pipelines/README.md`](web/src/components/pipelines/README.md)                                       |
+| Test / CI ownership                | [`tests/README.md`](tests/README.md) এবং [`web/tests/README.md`](web/tests/README.md)                                                                                                     |
+
+Refactor-এর আগে [`docs/CODE_READABILITY.md`](docs/CODE_READABILITY.md) পড়ুন। এতে naming, documentation, nesting ও provenance-preservation convention, সঙ্গে legacy/derived-state code-এর প্রধান trapগুলো রেকর্ড করা আছে।
 
 ### Runtime service
 
@@ -217,6 +236,8 @@ docker compose exec ollama ollama pull qwen3-embedding:0.6b
 ```
 
 তারপর `.env`-এ `OLLAMA_BASE_URL=http://ollama:11434` সেট করুন।
+
+Generation (chat) ও embedding স্বাধীন। Ollama-ই default generation engine (`OLLAMA_MODEL`) এবং default embedding provider (`OLLAMA_EMBED_MODEL`) হিসেবে থাকে। পরিবর্তে যেকোনো OpenAI-compatible server দিয়ে generate করতে — যেমন local [Basalt](https://github.com/jesdga95/basalt) endpoint — `OPENAI_COMPAT_BASE_URL` ও `OPENAI_COMPAT_MODEL` সেট করুন (bundled `.env.example`-এ host-run gateway default নথিভুক্ত আছে) এবং একটি OpenAI-compatible provider profile বেছে নিন, তবুও embedding Ollama-তেই থাকে। `LLM_REASONING_EFFORT=none` (default) default-এ চিন্তা করা engine-গুলোতে default-on reasoning দমিয়ে রাখে, যাতে structured scholarly output deterministic ও কম-খরচের থাকে।
 
 ### 4. DerridAI চালু করুন
 
@@ -328,7 +349,25 @@ npm run build:ci
 
 `web/` থেকে `npm run format:repo` চালালে repository-র সব Prettier-supported source, configuration ও documentation file format হয়। Generated legacy DOM snapshot HTML ইচ্ছাকৃতভাবে বাদ থাকে।
 
+দুটি environment install করার পর repository root থেকে `scripts/preflight.sh` চালিয়ে change-aware local gate ব্যবহার করুন। এটি diff থেকে check বাছাই করে এবং branch-টি `origin/master`-এর পেছনে নয় কি না তা যাচাই করে; browser suite-গুলো CI-owned থাকে।
+
 Browser coverage, Storybook, CI parity এবং contribution rule-এর জন্য [CONTRIBUTING.md](CONTRIBUTING.md) দেখুন।
+
+## Contribution area বেছে নিন
+
+যে অংশটি পরিবর্তন করতে চান, তার জন্য সবচেয়ে নির্দিষ্ট architectural map দিয়ে শুরু করুন। এতে focused contribution-এর আগে পুরো repository শিখতে হয় না।
+
+| পরিবর্তনের এলাকা                  | এখান শুরু করুন                                                                                                                                                         | গুরুত্বপূর্ণ boundary / সাধারণ trap                                                                                                       |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| Source ingestion ও extraction     | [Backend map](api/app/README.md), [ingestion safety](docs/INGESTION_VALIDATION.md)                                                                                     | প্রতিটি source-কে inert, untrusted data হিসেবে গণ্য করুন; medium-specific locator ও extractor provenance preserve করুন।                   |
+| Corpus Builder ও review           | [Backend application map](api/app/README.md), [frontend feature](web/src/features/corpus-builder/README.md), [components](web/src/components/corpus-builder/README.md) | `corpus_builder.py` ও `PdfCorpusBuilder.vue` হলো orchestration/compatibility owner; নতুন domain logic-এর default home নয়।                |
+| Metadata, assertion ও evidence    | [Metadata schemas](docs/METADATA_SCHEMAS.md), [Metadata Memory](docs/METADATA_MEMORY.md), [project context](docs/PROJECT_CONTEXT.md)                                   | derivation, evaluation, authority, value state, revision ও evidence আলাদা রাখুন; এগুলোকে একটি value বা flag-এ flatten করবেন না।           |
+| Research, retrieval ও pipeline    | [Pipeline backend](api/app/pipelines/README.md), [Pipeline UI](web/src/components/pipelines/README.md), [architecture](docs/ARCHITECTURE.md)                           | retrieval score ও index হলো derived state। Exact evidence/support binding হলো deterministic scholarly state।                              |
+| REST, GraphQL বা realtime         | [Backend map](api/README.md), [frontend API clients](web/src/api/README.md), [GraphQL](docs/GRAPHQL.md), [realtime](docs/REALTIME.md)                                  | REST command ও mutation করে; GraphQL read-only; WebSocket message পরিবর্তনের signal দেয় এবং তারপর canonical read করতে হয়।               |
+| Frontend UI বা state              | [Frontend workspace](web/README.md), [application map](web/src/README.md), [domain layer](web/src/domain/README.md)                                                    | user-facing string i18n-এ রাখুন, WCAG behavior preserve করুন এবং বাকি compatibility runtime-এ নতুন dependency এড়িয়ে চলুন।               |
+| Static research site / SDK        | [Frontend workspace](web/README.md), `web/site/`, `web/sdk/`, `api/app/site_publication.py`                                                                            | generated `api/app/site_assets/derridai-*.js` file হলো build output; এদের TypeScript/Vue source বদলান এবং regenerate করুন।                |
+| Test ও CI                         | [Backend tests](tests/README.md), [frontend tests](web/tests/README.md), [contributing](CONTRIBUTING.md)                                                               | contract tests ইচ্ছাকৃতভাবে broad backend run থেকে আলাদা; characterization snapshot শুধু বোঝা behavior change-এর জন্যই বদলায়।            |
+| cELF/specification বা requirement | [SPECIFICATION.md](SPECIFICATION.md), [requirements](docs/requirements/README.md)                                                                                      | normative requirement identifier ও traceability preserve করুন; implementation detail চুপচাপ cELF semantics পুনর্যাক্যাখ্যা করতে পারবে না। |
 
 ## Repository map
 
@@ -358,6 +397,7 @@ Browser coverage, Storybook, CI parity এবং contribution rule-এর জন
 - [Metadata schemas](docs/METADATA_SCHEMAS.md) — configurable field contract ও model guidance
 - [Metadata memory](docs/METADATA_MEMORY.md) — reviewed precedent ও authority boundary
 - [FieldAssertion migration](docs/FIELD_ASSERTION_MIGRATION.md) — canonical assertion model ও compatibility work
+- [Code readability](docs/CODE_READABILITY.md) — naming, documentation, complex-logic ও refactoring convention
 - [Contributing](CONTRIBUTING.md) এবং [AGENTS.md](AGENTS.md) — development rule ও quality gate
 
 Release history [CHANGELOG.md](CHANGELOG.md) এবং `docs/notes/<version>.md`-এ রয়েছে। Version-specific release note historical record; current architecture বা backlog documentation নয়।

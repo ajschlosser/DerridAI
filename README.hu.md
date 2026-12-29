@@ -28,6 +28,24 @@ A DerridAI egyben a **cELF 1.0 — Capta-Enriched Locatable Factum** eredeti ref
 
 Aktuális verzió: **0.82.0 — Gloucester** ([kiadási jegyzetek](docs/notes/0.82.0.md)). Ez a README a Gloucester kiadást írja le.
 
+## Mit tud a DerridAI?
+
+- **Heterogén források beszerzése és betöltése.** PDF, egyszerű szöveg, RTF, DOCX, kép és hang feltöltése; URL-ek és Project Gutenberg-anyagok importálása; illetve Corpus Capture használata művek felfedezésére és beszerzésére Wikidata-, Project Gutenberg- és Wikisource-adaptereken keresztül. A betöltés médiumspecifikus biztonsági és erőforráskorlátokat alkalmaz, és megőrzi az extractor/eszköz/verzió provenienciáját.
+- **Médiumhoz igazodó korpuszépítés.** A Corpus Builder elkülöníti a forrás regisztrációját, kinyerést/átírást, source-unit leképezést, struktúrát/szegmentálást, gazdagítást, rekordépítést, felülvizsgálatot és publikálást. A vezérlők és bizonyítékkoordináták a forrás médiumához igazodnak, nem erőltetnek PDF-/oldalfogalmakat mindenre.
+- **cELF-proveniencia és mezőautorítás megőrzése.** A kanonikus `FieldAssertion` rekordok külön kezelik a származtatást, értékelést, autoritást, értékállapotot, konfidenciát, bizonyítékot, szereplőt/modellt, stabil mezőazonosságot és rekordrevíziót. Az emberi megerősítés nem törli a modell vagy determinisztikus eljárás eredeti provenienciáját.
+- **Rekordok felülvizsgálata kontextusba helyezett bizonyítékokkal.** A reviewer szerkesztheti a szöveget és metaadatokat, megvizsgálhatja a `SourceSpan`-okat és más rekordok bizonyítékait, összehasonlíthat revíziókat, bejárhat szemantikus térképeket és kapcsolatokat, elfogadhat/elutasíthat javaslatokat, és auditálható döntésekkel publikálhat. Az optimista mentés reszponzívvá teszi a felületet, miközben azonos rekord ütköző írásai sorosítva futnak.
+- **Konfigurálható metaadatsémák és ellenőrzött precedensek.** A sémák stabil mezőket, típusokat, kontrollált értékeket, bizonyíték-/review-szabályokat, POS/NER-tippeket, mezőhatókört, modellutasításokat és retrieval policy-t definiálnak. Az ellenőrzött példák korlátozott, bizonyítékhoz kötött precedensekké válhatnak a későbbi gazdagításhoz anélkül, hogy felülírnák a kanonikus reviewer-döntéseket.
+- **Opcionális Document Intelligence.** Egy szolgáltatófüggetlen, származtatott elemzési réteg entitásokat, koreferenciát, idézetbeszélő-információkat és szemantikus tartalmi kapcsolatokat adhat. A kis angol és francia spaCy-modellek, valamint a LatinCy az akadémiai/classicus latinhoz vannak csomagolva; a többi digest-verifikált nyelvi csomagot az adminisztrátor kezeli, az izolált BookNLP worker pedig opcionális angol kiegészítés marad. Ezek az annotációk újraépíthető elemzések maradnak, nem forrásbizonyítékok és nem korpuszautorítás.
+- **Keresés származtatott projekciókban a korpusz összekeverése nélkül.** A ChromaDB újraépíthető szemantikus/keresési projekciókat és cache-eket tárol embedded vagy HTTP-szerver módban. Elérhető dense, lexical és MMR retrieval, RRF, szűrés, nyelvi routing és korlátozott cross-encoder reranking.
+- **Bizonyítékalapú Research/RAG.** A Research támogatja a hibrid retrievalt, rerankinget, kiválasztott bizonyíték módot, evidence budgeteket, opcionális, a Record méretére reagáló retrieval-méretezést, streamelt/megszakítható generálást, determinisztikus hivatkozás-renderelést, claim/support perzisztenciát, claim-validálást, response/claim memóriát és LLM-gradinget. A hiányos provenienciájú rekordok kizáródnak a bizonyítékok közül ahelyett, hogy csendben érvényes supportként jelennének meg.
+- **Hordozható kutatási webhelyek publikálása.** A Works publikálhatatlan változó statikus snapshotokat Works/Record-böngészéshez, metaadat-szűréshez, helyi annotációkhoz, kulcsszavas/szemantikus/hibrid kereséshez, böngészőre kész vektorokhoz vagy helyi Transformers.js indexeléshez, olvasó által konfigurált generációs providerekhez és bizonyítékalapú Research-hez. A generált válaszok determinisztikus inline hivatkozásai visszamutatnak a megfelelő bizonyítékra, és a publikált felület saját Vue entrypointtal rendelkezik a framework-független DerridAI SDK felett.
+- **MI-pipeline-ok vizsgálata és konfigurálása.** A Pipeline Studio elkülöníti a szerver által kezelt workflow-célokat, stratégia-családokat és tudományos hatásokat; exponálja a típusos stage-bemeneteket/kimeneteket, a feloldott wiringet, a verziózott definíciókat és hozzárendeléseket, a trace-eket, a hatókör-/latency-/komplexitásmetrikákat, a retrieval hangoló portokat, a nem perzisztens összehasonlítást és a fix eset benchmarkokat. A retrieval-, memória-, metaadat-precedens-, reviewer-evidence-, recovery-, szegmentációs és enrichment szakaszok explicit módon konfigurálhatók, miközben a proveniencia-/autoritás-gate-ek strukturális korlátok maradnak.
+- **API-transzportok elkülönítése felelősség szerint.** A REST kezeli a parancsokat és mutációkat; egy csak olvasható, cELF-tudatos GraphQL façade tipizált olvasásokat állít össze; egy hitelesített WebSocket-sík valós idejű műveleti értesítéseket küld. A realtime üzenetek soha nem kanonikus állapotok, a kliens REST/GraphQL alapján újraszinkronizálhat.
+- **Kontrollált többfelhasználós kutatás.** A beépített Administrator és Researcher szerepköröket, valamint a kutatók számára biztonságos egyedi szerepköröket a UI és az API is kikényszeríti. A kutató számára látható forrásszöveg az API-határon összegzésre kerül, a jobok tulajdonoshoz kötöttek, az adminisztrátori korpusz-/rendszermódosítások pedig nem érhetők el.
+- **A hosszú futású műveletek megfigyelhetők maradnak, és az oldalak használhatók, miközben az adatok változnak.** Korpuszépítés, LLM-review, RAG, grading, importok, modell-/nyelvi csomag műveletek és vektor-upsertek megszakítható műveletként jelennek meg tartós snapshot/history és realtime progress mellett. Az erőforrás-változás-értesítések kanonikus újabetöltést indítanak anélkül, hogy a WebSocket-állapot autoritatívvá válna, és a fokozatosan betöltött workspace-ek megtartják a hasznos tartalmat, elkülönítik a hibákat és eldobják az elavult válaszokat.
+- **Akadálymentes, többnyelvű felület.** Az angol és kanadai francia elsődleges UI-lokálék, kikényszerített kulcsparitással; a README-k ennél több nyelvet fednek le. WCAG 2.2 AA, billentyűzetes kezelés, látható fókusz, reflow, reduced motion, forced colors/high contrast és hosszú szöveges/lokalizációs tesztek kiadási kritériumok. A Help Center keresés-első, szerepkör-tudatos, könyvjelzőzhető, és feladathoz kötött parancsikonokat, útvonal-vezérlési útmutatásokat, workflow-FAQ-kat, valamint technikai és közérthető fogalomtárat tartalmaz.
+- **A kutatási környezet biztonsági mentése.** A backup/restore lefedi a workspace-eket, audit history-t, providerprofilokat, forrásasseteket, rendszer-/provenienciaállapotot és a Chroma-gyűjteményeket az embeddingekkel együtt.
+
 ## Az aktuális `master` állapota
 
 Az alábbi összefoglaló a Gloucester kiadást írja le.
@@ -36,26 +54,9 @@ Az alábbi összefoglaló a Gloucester kiadást írja le.
 - **A metaadat- és bizonyítékfeldolgozás kevesebb modellmunkával erősebb szemantikát tart meg.** A determinisztikus/candidate-first routing, a szemantikai azonosság és értékegyenértékűség, a támogatással validált evidence cascade v2, a strukturált kimenetek javítása/osztályozása és a Metadata Memory inkrementális egyeztetése csökkenti a késleltetést anélkül, hogy a retrieval relevanciát vagy hibás kimenetet bizonyítékká emelné.
 - **A Pipeline Studio explicit módon modellezi a végrehajtható számítást.** Szerver által kezelt célok, stratégia-családok, tudományos hatások, típusos portok, feloldott wiring, stage-trace-ek, hatókör-/komplexitásmetrikák, hangolható retrieval-paraméterek és nem tartós összehasonlítások több Search, Research, reviewer-evidence, recovery, szegmentációs és enrichment útvonalat fednek le.
 - **A Works hordozható kutatási webhelyeket tud publikálni.** A statikus exportok a DerridAI SDK-t külön Vue runtime-mal kombinálják böngészéshez, annotációkhoz, böngészőbeli szemantikus indexeléshez, olvasó által konfigurált providerekhez és bizonyítékhoz kötött Research-höz, anélkül hogy az export kanonikus korpuszállapottá válna.
-- **A realtime invalidáció és a fokozatos betöltés egyre több pollingot és üres képernyős frissítést vált ki.** A Works, Record, Search, Research, Response Library, Languages, Relationships, Accounts/Roles, Metadata Memory és más felületek megtartják a hasznos tartalmat, elkülönítik a hibákat, helyi újrapróbálást adnak és eldobják az elavult válaszokat.
+- **A realtime invalidáció és a fokozatos betöltés egyre több pollingot és üres képernyős frissítést vált ki.** A Works, Record, Search, Research, Response Library, Languages, Relationships, Accounts/Roles, Metadata Memory és más felületek a frissítések közben megtartják a hasznos tartalmat, megjelenítik a helyi újrapróbálási állapotokat és eldobják az elavult válaszokat.
 - **A frontend folytatja a legacy runtime kivezetését.** Router-vezérelt navigáció, Vue dialógusok/értesítések, megosztott domain/state modulok, Pinia slice-ok és kiszervezett segédek csökkentik a csatolást; a megmaradó kompatibilitási kód izolált.
 - **A cELF és a fejlesztői infrastruktúra szigorodott.** A specifikáció terméksemleges, profil- és proveniencia-központú, általánosított `EvidenceRef` locator-szemantikával; architektúratérképek dokumentálják a kritikus határokat; erősebb lett a CI/pre-push kiválasztás, a repository-higiénia és a copyright-ellenőrzés.
-
-## Mit tud a DerridAI?
-
-- **Heterogén források beszerzése és betöltése.** PDF, egyszerű szöveg, RTF, DOCX, kép és hang feltöltése; URL-ek és Project Gutenberg-anyagok importálása; illetve Corpus Capture használata művek felfedezésére és beszerzésére Wikidata-, Project Gutenberg- és Wikisource-adaptereken keresztül. A betöltés médiumspecifikus biztonsági és erőforráskorlátokat alkalmaz, és megőrzi az extractor/eszköz/verzió provenienciáját.
-- **Médiumhoz igazodó korpuszépítés.** A Corpus Builder elkülöníti a forrás regisztrációját, kinyerést/átírást, source-unit leképezést, struktúrát/szegmentálást, gazdagítást, rekordépítést, felülvizsgálatot és publikálást. A vezérlők és bizonyítékkoordináták a forrás médiumához igazodnak, nem erőltetnek PDF-/oldalfogalmakat mindenre.
-- **cELF-proveniencia és mezőautorítás megőrzése.** A kanonikus `FieldAssertion` rekordok külön kezelik a származtatást, értékelést, autoritást, értékállapotot, konfidenciát, bizonyítékot, szereplőt/modellt, stabil mezőazonosságot és rekordrevíziót. Az emberi megerősítés nem törli a modell vagy determinisztikus eljárás eredeti provenienciáját.
-- **Rekordok felülvizsgálata kontextusba helyezett bizonyítékokkal.** A reviewer szerkesztheti a szöveget és metaadatokat, megvizsgálhatja a `SourceSpan`-okat és más rekordok bizonyítékait, összehasonlíthat revíziókat, bejárhat szemantikus térképeket és kapcsolatokat, elfogadhat/elutasíthat javaslatokat, és auditálható döntésekkel publikálhat. Az optimista mentés reszponzívvá teszi a felületet, miközben azonos rekord ütköző írásai sorosítva futnak.
-- **Konfigurálható metaadatsémák és ellenőrzött precedensek.** A sémák stabil mezőket, típusokat, kontrollált értékeket, bizonyíték-/review-szabályokat, POS/NER-tippek, mezőhatókört, modellutasításokat és retrieval policy-t definiálnak. Az ellenőrzött példák korlátozott, bizonyítékhoz kötött precedensekké válhatnak a későbbi gazdagításhoz anélkül, hogy felülírnák a kanonikus reviewer-döntéseket.
-- **Opcionális Document Intelligence.** Egy szolgáltatófüggetlen, származtatott elemzési réteg entitásokat, koreferenciát, idézetbeszélőket és szemantikus tartalmi kapcsolatokat adhat. A spaCy nyelvi csomagok adják a többnyelvű alapot; az izolált BookNLP worker opcionális angol kiegészítés. Ezek az annotációk újraépíthető elemzések maradnak, nem forrásbizonyítékok és nem korpuszautorítás.
-- **Keresés származtatott projekciókban a korpusz összekeverése nélkül.** A ChromaDB újraépíthető szemantikus/keresési projekciókat és cache-eket tárol embedded vagy HTTP-szerver módban. Elérhető dense, lexical és MMR retrieval, RRF, szűrés, nyelvi routing és korlátozott cross-encoder reranking.
-- **Bizonyítékalapú Research/RAG.** A Research támogatja a hibrid retrievalt, rerankinget, kiválasztott bizonyíték módot, evidence budgeteket, streamelt/megszakítható generálást, determinisztikus hivatkozás-renderelést, claim/support perzisztenciát, claim-validálást, response/claim memóriát és LLM-gradinget. A hiányos provenienciájú rekordok kizáródnak a bizonyítékok közül ahelyett, hogy csendben érvényes supportként jelennének meg.
-- **MI-pipeline-ok vizsgálata és konfigurálása.** A Pipeline Studio verziózott pipeline-definíciókat, hozzárendeléseket, futási trace-eket, fázisonkénti latency/error/fallback metrikákat, point-of-use trace-eket, nem perzisztens Research A/B összehasonlítást és fix esetekből álló Research benchmark futásokat mutat. A retrieval-, memória-, metaadat-precedens- és reviewer-evidence szakaszok explicit módon konfigurálhatók, miközben a proveniencia-/autoritás-gate-ek strukturális korlátok maradnak.
-- **API-transzportok elkülönítése felelősség szerint.** A REST kezeli a parancsokat és mutációkat; egy csak olvasható, cELF-tudatos GraphQL façade tipizált olvasásokat állít össze; egy hitelesített WebSocket-sík valós idejű műveleti értesítéseket küld. A realtime üzenetek soha nem kanonikus állapotok, a kliens REST/GraphQL alapján újraszinkronizálhat.
-- **Kontrollált többfelhasználós kutatás.** A beépített Administrator és Researcher szerepköröket, valamint a kutatók számára biztonságos egyedi szerepköröket a UI és az API is kikényszeríti. A kutató számára látható forrásszöveg az API-határon összegzésre kerül, a jobok tulajdonoshoz kötöttek, az adminisztrátori korpusz-/rendszermódosítások pedig nem érhetők el.
-- **Hosszú műveletek megfigyelhetősége.** Korpuszépítés, LLM-review, RAG, grading, importok, modell-/nyelvi csomag műveletek és vektor-upsertek megszakítható műveletként jelennek meg tartós snapshot/history és realtime progress mellett. Újraindításkor a megszakadt process-local munka hibásként jelölődik meg, nem fut le csendben újra.
-- **Akadálymentes, többnyelvű felület.** Az angol és kanadai francia elsődleges UI-lokálék, kikényszerített kulcsparitással; a README-k ennél több nyelvet fednek le. WCAG 2.2 AA, billentyűzetes kezelés, látható fókusz, reflow, reduced motion, forced colors/high contrast és hosszú szöveges/lokalizációs tesztek kiadási kritériumok. A Help Center oldalspecifikus útmutatókat, workflow-FAQ-kat és közérthető fogalomtárat biztosít.
-- **A kutatási környezet biztonsági mentése.** A backup/restore lefedi a workspace-eket, audit history-t, providerprofilokat, forrásasseteket, rendszer-/provenienciaállapotot és a Chroma-gyűjteményeket az embeddingekkel együtt.
 
 A teljes funkcióleírásért lásd a [Felhasználói útmutatót](docs/USER_GUIDE.md).
 
@@ -77,11 +78,76 @@ SourceDocument
   -> SupportBinding
 ```
 
-Így egy generált állítás visszafelé auditálható a támogatásán, bizonyítékán, rekordrevízióján és source span-jén keresztül egészen a source documentig. Az embedding, retrieval rank, reranker score, cache, UI-állapot és más műveletspecifikus érték származtatott állapot marad; nem válik a forrásrekord belső tulajdonságává.
+Így egy válasz visszafelé auditálható egy generált állítástól indulva a támogatásán, a bizonyítékán, a rekordrevízióján, a source span-jén keresztül egészen a source documentig. Az embedding, retrieval rank, reranker score, cache, UI-állapot és más műveletspecifikus érték származtatott állapot marad; nem válik a forrásrekord belső tulajdonságává.
 
 A normatív cELF 1.0 specifikációt lásd a [SPECIFICATION.md](SPECIFICATION.md) fájlban.
 
 ## Architektúra
+
+A DerridAI legfontosabb függőségi és autoritási határai a következők:
+
+```mermaid
+flowchart LR
+    Browser["web · Vue 3 böngészős alkalmazás"]
+
+    subgraph API["api · FastAPI"]
+        REST["REST parancsok + mutációk"]
+        GQL["GraphQL olvasási façade"]
+        WS["WebSocket-értesítések"]
+        Reads["cELF olvasási szolgáltatások"]
+        Domains["Corpus · Research · Pipelines · Jobs"]
+    end
+
+    Canonical["Kanonikus tudományos állapot<br/>források · rekordok · revíziók · állítások · bizonyítékok"]
+    System["Tartós szerverállapot<br/>SQLite"]
+    Chroma["Származtatott/újraépíthető projekciók<br/>Chroma + embeddingek + cache-ek"]
+    Providers["LLM / embedding providerek"]
+    NLP["Opcionális document-nlp worker"]
+
+    Browser --> REST
+    Browser --> GQL
+    Browser <-->|bounded events| WS
+    REST --> Domains
+    REST --> Reads
+    GQL --> Reads
+    Reads --> Canonical
+    Reads -. query derived projections .-> Chroma
+    Domains --> Canonical
+    Domains --> System
+    Domains -. index / retrieve .-> Chroma
+    Domains --> Providers
+    Domains -. change notifications .-> WS
+    Domains -. bounded reviewed text .-> NLP
+    NLP -. derived annotations .-> Domains
+```
+
+Az alrendszereken belül dolgozó fejlesztők számára a helyi térképek konkrétabbak ennél az összefoglalónál:
+
+- [Backend alkalmazástérkép](api/app/README.md)
+- [Backend tesztarchitektúra](tests/README.md)
+- [Számítási pipeline-ok](api/app/pipelines/README.md)
+- [Frontend workspace](web/README.md)
+- [Frontend alkalmazástérkép](web/src/README.md)
+- [Frontend domain réteg](web/src/domain/README.md)
+- [Frontend komponensek](web/src/components/README.md)
+- [Frontend API kliensek](web/src/api/README.md)
+- [Corpus Builder frontend feature](web/src/features/corpus-builder/README.md)
+- [Corpus Builder komponensek](web/src/components/corpus-builder/README.md)
+- [Pipeline Studio komponensek](web/src/components/pipelines/README.md)
+- [Frontend tesztarchitektúra](web/tests/README.md)
+
+### Hozzájárulás területenként
+
+| Ha valamit meg akar változtatni…                 | Itt kezdje                                                                                                                                                                               |
+| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Backend-/domain viselkedés                       | [`api/README.md`](api/README.md) → [`api/app/README.md`](api/app/README.md)                                                                                                              |
+| Frontend route-/workspace viselkedés             | [`web/README.md`](web/README.md) → [`web/src/README.md`](web/src/README.md)                                                                                                              |
+| Újrahasznosítható UI- vagy Storybook-komponensek | [`web/src/components/README.md`](web/src/components/README.md)                                                                                                                           |
+| Corpus Builder                                   | [`web/src/features/corpus-builder/README.md`](web/src/features/corpus-builder/README.md) és [`web/src/components/corpus-builder/README.md`](web/src/components/corpus-builder/README.md) |
+| Pipeline Studio                                  | [`api/app/pipelines/README.md`](api/app/pipelines/README.md) és [`web/src/components/pipelines/README.md`](web/src/components/pipelines/README.md)                                       |
+| Tesztek / CI-ownership                           | [`tests/README.md`](tests/README.md) és [`web/tests/README.md`](web/tests/README.md)                                                                                                     |
+
+Refactorálás előtt olvassa el a [`docs/CODE_READABILITY.md`](docs/CODE_READABILITY.md) fájlt. Tartalmazza az elnevezési, dokumentációs, beágyazási és proveniencia-megőrzési konvenciókat, valamint a legacy-/származtatott állapotú kód fő csapdáit.
 
 ### Futásidejű szolgáltatások
 
@@ -112,6 +178,8 @@ Részletes modulfelelősség, perzisztenciahatárok és adatfolyam: [Architectur
 
 ## Első lépések
 
+Ezek a támogatott lépések egy tiszta repository-klónozáshoz.
+
 ### 1. Előfeltételek
 
 Telepítse a Gitet, Docker Engine/Desktopot `docker compose` támogatással és egy LLM-endpointot. Az alapértelmezett konfiguráció a hoston futó Ollamát várja.
@@ -137,11 +205,11 @@ PowerShell:
 Copy-Item .env.example .env
 ```
 
-Docker Desktop + WSL esetén állítsa be a `HOST_UID` és `HOST_GID` értékét a `id -u`, illetve `id -g` kimenetére.
+Docker Desktop + WSL esetén állítsa be a `HOST_UID` és `HOST_GID` értékét a `id -u`, illetve `id -g` kimenetére, hogy a bind-mountolt SQLite-/Chroma-fájlok a host felhasználójának tulajdonában maradjanak.
 
-Ne exportálja globálisan a teszt-storage változókat, például `CHROMA_DATA_ROOT`, `AUTH_DB_PATH`, `SYSTEM_DB_PATH` vagy `CHROMA_PATH`; a Compose előbb a shellből exportált változókat interpolálja.
+Ne exportálja globálisan a DerridAI teszt-storage változókat, például a `CHROMA_DATA_ROOT`, `AUTH_DB_PATH`, `SYSTEM_DB_PATH` vagy `CHROMA_PATH` értékeket a shellben; a Compose az exportált változókat interpolálja a fájlból származó értékek konténerbe kerülése előtt.
 
-### 3. Modellek előkészítése
+### 3. A konfigurált modellek előkészítése
 
 Ha az Ollama már fut a hoston:
 
@@ -150,7 +218,7 @@ ollama pull gemma4:e2b
 ollama pull qwen3-embedding:0.6b
 ```
 
-Alapértelmezett értékek:
+Az alapértelmezett `.env.example` a következőket használja:
 
 ```env
 OLLAMA_BASE_URL=http://host.docker.internal:11434
@@ -167,7 +235,9 @@ docker compose exec ollama ollama pull gemma4:e2b
 docker compose exec ollama ollama pull qwen3-embedding:0.6b
 ```
 
-Ezután: `OLLAMA_BASE_URL=http://ollama:11434`.
+Eután állítsa be az `.env`-ben: `OLLAMA_BASE_URL=http://ollama:11434`.
+
+A generáció (chat) és az embeddingek egymástól függetlenek. Az Ollama marad az alapértelmezett generációs motor (`OLLAMA_MODEL`) és az alapértelmezett embedding provider (`OLLAMA_EMBED_MODEL`). Ha helyette tetszőleges OpenAI-kompatibilis szerverrel szeretne generálni — például egy helyi [Basalt](https://github.com/jesdga95/basalt) endpointtal — állítsa be az `OPENAI_COMPAT_BASE_URL` és `OPENAI_COMPAT_MODEL` értékeit (a csomagolt `.env.example` dokumentálja a hoston futó gateway alapértelmezését), és válasszon OpenAI-kompatibilis provider profilt, miközben az embeddingek az Ollama-n maradnak. Az `LLM_REASONING_EFFORT=none` (az alapértelmezés) elnyomja az alapértelmezésben bekapcsolt reasoningot azokban a motorokban, amelyek alapértelmezésben gondolkodnak, és determinisztikus以及 olcsón tartják a strukturált tudományos kimeneteket.
 
 ### 4. DerridAI indítása
 
@@ -279,35 +349,58 @@ npm run build:ci
 
 A `web/` könyvtárból futtatott `npm run format:repo` minden Prettier által támogatott forrás-, konfigurációs és dokumentációs fájlt formáz. A generált legacy DOM snapshot HTML szándékosan kizárt.
 
+A változás-érzékeny helyi gate-hez mindkét környezet telepítése után futtassa a `scripts/preflight.sh` szkriptet a repository gyökeréből. A diff alapján választja ki az ellenőrzéseket, és ellenőrzi, hogy a branch nincs-e lemaradva a `origin/master`-tól; a böngészős suite-ok a CI-é maradnak.
+
 Böngészős lefedettséghez, Storybookhoz, CI-paritáshoz és hozzájárulási szabályokhoz lásd a [CONTRIBUTING.md](CONTRIBUTING.md) fájlt.
+
+## Válasszon hozzájárulási területet
+
+A tervezett változtatás részére a legszűkebb architektúra-térképpel kezdje. Így elkerülhető, hogy egy fókuszált hozzájárulás előtt meg kelljen tanulni az egész repository-t.
+
+| Változási terület                    | Itt kezdje                                                                                                                                                               | Fontos határ / gyakori csapda                                                                                                                              |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Forrásbeszerzés és kinyerés          | [Backend-térkép](api/app/README.md), [beszerzési biztonság](docs/INGESTION_VALIDATION.md)                                                                                | Minden forrást inert, nem megbízható adatként kezeljen; őrizze meg a médiumspecifikus locatorokat és az extractor provenienciáját.                         |
+| Corpus Builder és review             | [Backend alkalmazástérkép](api/app/README.md), [frontend feature](web/src/features/corpus-builder/README.md), [komponensek](web/src/components/corpus-builder/README.md) | A `corpus_builder.py` és a `PdfCorpusBuilder.vue` az orchestration/kompatibilitás felelősei, nem pedig az új domain logika alapértelmezett helyei.         |
+| Metaadat, állítások és bizonyíték    | [Metaadatsémák](docs/METADATA_SCHEMAS.md), [Metadata Memory](docs/METADATA_MEMORY.md), [projektkontekstus](docs/PROJECT_CONTEXT.md)                                      | Tartsa külön a származtatást, az értékelést, az autoritást, az értékállapotot, a revíziót és a bizonyítékot; ne lapítsa őket egyetlen értéké vagy flaggé.  |
+| Research, retrieval és pipeline-ok   | [Pipeline backend](api/app/pipelines/README.md), [Pipeline UI](web/src/components/pipelines/README.md), [architektúra](docs/ARCHITECTURE.md)                             | A retrieval score-ok és indexek származtatott állapot. A pontos evidence/support kötés determinisztikus tudományos állapot.                                |
+| REST, GraphQL vagy realtime          | [Backend-térkép](api/README.md), [frontend API kliensek](web/src/api/README.md), [GraphQL](docs/GRAPHQL.md), [realtime](docs/REALTIME.md)                                | A REST birtokolja a mutációkat; a GraphQL csak olvasható; a WebSocket-üzenetek változást jelzés, és kanonikus olvasásokat kell követniük.                  |
+| Frontend UI vagy state               | [Frontend workspace](web/README.md), [alkalmazástérkép](web/src/README.md), [domain réteg](web/src/domain/README.md)                                                     | Tartsa a felhasználónak szánt szövegeket i18n-ben, őrizze meg a WCAG-viselkedést, és kerülje el az új függőségeket a megmaradó kompatibilitási runtime-ra. |
+| Statikus kutatási webhelyek / SDK    | [Frontend workspace](web/README.md), `web/site/`, `web/sdk/`, `api/app/site_publication.py`                                                                              | A generált `api/app/site_assets/derridai-*.js` fájlok build outputok; módosítsa a TypeScript-/Vue-forrásaikat és generálja újra őket.                      |
+| Tesztek és CI                        | [Backend tesztek](tests/README.md), [frontend tesztek](web/tests/README.md), [hozzájárulás](CONTRIBUTING.md)                                                             | A contract tesztek szándékosan külön állnak a széles backend futástól; a characterization snapshotok csak megértett viselkedésváltozások esetén változnak. |
+| cELF/specifikáció vagy követelmények | [SPECIFICATION.md](SPECIFICATION.md), [követelmények](docs/requirements/README.md)                                                                                       | Őrizze meg a normatív követelmény-azonosítókat és a nyomonkövethetőséget; az implementációs részletek nem írhatják újra csendben a cELF szemantikáját.     |
 
 ## Repository-térkép
 
 - `api/app/` — FastAPI backend: forrás/korpusz, cELF read service-ek, GraphQL, realtime, proveniencia, pipeline-ok, RAG, providerek, perzisztencia és jobok.
-- `web/src/` — Vue 3 alkalmazás: view-k, komponensek, Pinia store-ok, routing, API-kliensek, realtime kliens, domainmodulok és a megmaradt legacy kompatibilitási réteg.
+- `web/src/` — Vue 3 alkalmazás: view-k, komponensek, Pinia store-ok, routing, API-kliensek, realtime kliens, domainmodulok és a zsugorodó, izolált legacy kompatibilitási réteg.
+- `web/sdk/` — framework-független TypeScript SDK publikációk betöltéséhez, helyi retrievalhez, hivatkozásokhoz, annotációkhoz, provider-injectionhöz és Research-höz.
+- `web/site/` — generált webhely Vue entrypointja és kompatibilitási adaptere a hordozható kutatási webhely runtime-hoz.
 - `booknlp-worker/` — opcionális izolált BookNLP worker.
 - `tests/` — backend, regresszió, contract, release-consistency és architektúratesztek.
-- `web/tests/frontend/` — Vitest tesztek.
+- `web/tests/frontend/` — Vitest komponens-/domain tesztek.
 - `web/tests/e2e/` — Playwright, Storybook, accessibility és characterization lefedettség.
 - `docs/` — aktuális architektúra-/domain-szerződések és történeti kiadási jegyzetek.
 - `data/` — helyi futásidejű állapot; a placeholder fájlok kivételével Git által ignorált. Tartalmát ne commitolja.
 
 ## Dokumentáció
 
-- [Felhasználói útmutató](docs/USER_GUIDE.md) — funkciók és workflow-k
+Kezdje az aktuális viselkedést leíró dokumentumokkal:
+
+- [Felhasználói útmutató](docs/USER_GUIDE.md) — funkció- és workflow-referencia
 - [Architektúra](docs/ARCHITECTURE.md) — futásidejű határok, autoritás, perzisztencia és adatfolyam
 - [cELF 1.0 specifikáció](SPECIFICATION.md) — normatív információs modell és megfelelőségi követelmények
 - [Projektkontekstus](docs/PROJECT_CONTEXT.md) — tudományos indoklás és implementált/tervezett képességek
 - [GraphQL](docs/GRAPHQL.md) — csak olvasható cELF query façade
-- [Realtime](docs/REALTIME.md) — WebSocket protokoll és reszinkronizáció
+- [Realtime](docs/REALTIME.md) — WebSocket-értesítési protokoll és reszinkronizáció
 - [Document Intelligence](docs/DOCUMENT_INTELLIGENCE.md) — származtatott nyelvészeti elemzés és nyelvi csomagok
-- [Forrásingesztió](docs/INGESTION_VALIDATION.md) — biztonság, korlátok és kivonatolási hűség
-- [Metaadatsémák](docs/METADATA_SCHEMAS.md) — konfigurálható mezőszerződések
+- [Forrásbeszerzés](docs/INGESTION_VALIDATION.md) — biztonság, korlátok és kivonatolási hűség
+- [Metaadatsémák](docs/METADATA_SCHEMAS.md) — konfigurálható mezőszerződések és modellutasítások
 - [Metaadatmemória](docs/METADATA_MEMORY.md) — ellenőrzött precedensek és autoritáshatárok
-- [FieldAssertion migráció](docs/FIELD_ASSERTION_MIGRATION.md) — kanonikus assertion-modell
-- [CONTRIBUTING.md](CONTRIBUTING.md) és [AGENTS.md](AGENTS.md) — fejlesztési szabályok
+- [FieldAssertion migráció](docs/FIELD_ASSERTION_MIGRATION.md) — kanonikus assertion-modell és kompatibilitási munka
+- [Kódolvashatóság](docs/CODE_READABILITY.md) — elnevezési, dokumentációs, összetett logikai és refactorálási konvenciók
+- [CONTRIBUTING.md](CONTRIBUTING.md) és [AGENTS.md](AGENTS.md) — fejlesztési szabályok és minőségkapuk
 
-A kiadási előzmények a [CHANGELOG.md](CHANGELOG.md) és `docs/notes/<version>.md` alatt találhatók. A verzióspecifikus jegyzetek történeti dokumentumok, nem az aktuális architektúra leírásai.
+A kiadási előzmények a [CHANGELOG.md](CHANGELOG.md) és `docs/notes/<version>.md` alatt találhatók. A verzióspecifikus jegyzetek történeti dokumentumok, nem az aktuális architektúra vagy a backlog leírásai.
 
 ## Licenc
 

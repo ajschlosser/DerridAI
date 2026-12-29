@@ -28,18 +28,6 @@ DerridAI также является исходной референсной р�
 
 Текущая версия: **0.82.0 — Gloucester** ([примечания к выпуску](docs/notes/0.82.0.md)). Этот README описывает выпуск Gloucester.
 
-## Текущее состояние `master`
-
-Ниже приведено краткое описание выпуска Gloucester.
-
-- **Corpus Builder теперь представляет собой последовательный процесс Настройка → Сборка → Рецензирование → Публикация.** Поддерживаются ограниченное параллельное обогащение, явный выбор топологии корпуса и размера Record, возобновляемое и ревизионно-безопасное рецензирование, устойчивые Record-локальные очереди, целевые сессии устранения блокеров публикации, повторяемые группы метаданных, назначение говорящих в аудио и безопасное редактирование текста во время проверенной подготовки.
-- **Обработка метаданных и доказательств выполняет меньше модельной работы и сохраняет более строгую семантику.** Детерминированная/candidate-first маршрутизация, семантическая идентичность и эквивалентность значений, support-validated evidence cascade v2, восстановление/классификация структурированного вывода и инкрементальная сверка Metadata Memory уменьшают задержку, не превращая релевантность поиска или повреждённый вывод в доказательство.
-- **Pipeline Studio явно моделирует исполняемые вычисления.** Серверные цели, семейства стратегий, научные эффекты, типизированные порты, разрешённая схема связей, трассы стадий, метрики масштаба/сложности, настраиваемые параметры retrieval и непостоянные сравнения охватывают больше путей Search, Research, reviewer evidence, recovery, сегментации и enrichment.
-- **Works умеет публиковать переносимые исследовательские сайты.** Статические экспорты объединяют DerridAI SDK и отдельный Vue runtime для навигации, аннотаций, семантической индексации в браузере, провайдеров, настраиваемых читателем, и Research с цитатами, связанными с доказательствами, не превращая экспорт в каноническое состояние корпуса.
-- **Realtime-инвалидация и прогрессивная загрузка заменяют всё больше polling и пустых полноэкранных обновлений.** Works, Record, Search, Research, Response Library, Languages, Relationships, Accounts/Roles, Metadata Memory и другие поверхности сохраняют полезный контент, локализуют ошибки, дают локальный повтор и отбрасывают устаревшие ответы.
-- **Frontend продолжает выводить из эксплуатации legacy runtime.** Навигация под управлением router, Vue-диалоги и уведомления, общие domain/state-модули, Pinia-срезы и вынесенные helpers уменьшают связанность; оставшийся код совместимости изолирован.
-- **cELF и инфраструктура разработки стали строже.** Спецификация нейтральна к продукту и ориентирована на профили/происхождение, с обобщённой семантикой локаторов `EvidenceRef`; архитектурные карты фиксируют критические границы; усилены выбор CI/pre-push, гигиена репозитория и контроль copyright.
-
 ## Что умеет DerridAI
 
 - **Получение и загрузка разнородных источников.** Поддерживаются PDF, обычный текст, RTF, DOCX, изображения и аудио; импорт URL и Project Gutenberg; Corpus Capture для обнаружения и получения произведений через адаптеры Wikidata, Project Gutenberg и Wikisource. При загрузке применяются ограничения безопасности и ресурсов с учётом типа носителя, а также сохраняются данные об экстракторе, инструменте и версии.
@@ -47,15 +35,28 @@ DerridAI также является исходной референсной р�
 - **Сохранение cELF-происхождения и авторитетности полей.** Канонические `FieldAssertion` различают происхождение значения, результат оценки, авторитетность, состояние значения, уверенность, доказательства, автора/модель, стабильную идентичность поля и ревизию записи. Подтверждение человеком не стирает исходное происхождение значения.
 - **Проверка записей вместе с контекстом доказательств.** Рецензент может редактировать текст и метаданные, просматривать `SourceSpan` и доказательства из других записей, сравнивать ревизии, переходить по семантическим картам и связям, принимать/отклонять предложения и публиковать аудируемые решения. Оптимистические сохранения сохраняют отзывчивость интерфейса, а конфликтующие изменения одной записи сериализуются.
 - **Настраиваемые схемы метаданных и проверенные прецеденты.** Схемы задают стабильные поля, типы, контролируемые значения, требования к доказательствам/проверке, POS/NER-подсказки, область действия поля, инструкции модели и политику retrieval. Проверенные примеры могут использоваться как ограниченные, привязанные к доказательствам прецеденты для последующего обогащения, не заменяя канонические решения рецензента.
-- **Опциональный Document Intelligence.** Независимый от провайдера производный слой анализа может добавлять сущности, кореференцию, говорящих в цитатах и семантические связи содержания. Пакеты spaCy дают многоязычную основу; изолированный BookNLP worker доступен как дополнительный английский анализатор. Эти аннотации остаются перестраиваемым анализом, а не доказательством источника или авторитетным состоянием корпуса.
-- **Поиск по производным проекциям без смешения их с корпусом.** ChromaDB хранит перестраиваемые семантические/поисковые проекции и кэши в embedded- или HTTP-режиме. Доступны dense, lexical и MMR retrieval, RRF, фильтры, языковая маршрутизация и ограниченный cross-encoder reranking.
-- **Research/RAG, основанный на доказательствах.** Research поддерживает гибридный retrieval, reranking, режим выбранных доказательств, бюджеты доказательств, потоковую/отменяемую генерацию, детерминированное оформление цитат, сохранение claim/support-связей, проверку утверждений, память ответов/утверждений и LLM grading. Записи с неполной provenance исключаются из доказательств, а не считаются молча допустимой поддержкой.
-- **Просмотр и настройка ИИ-конвейеров.** Pipeline Studio показывает версионируемые определения pipeline, назначения, трассы запусков, метрики latency/error/fallback по стадиям, point-of-use traces, непостоянное A/B-сравнение Research и фиксированные benchmark-запуски Research. Стадии retrieval, memory, metadata precedent и reviewer evidence могут быть явными, при этом provenance/authority gates остаются структурными ограничениями.
+- **Опциональный Document Intelligence.** Независимый от провайдера производный слой анализа может добавлять сущности, кореференцию, говорящих в цитатах и семантические связи содержания. Поставляются небольшие модели spaCy для английского и французского плюс LatinCy для академической/классической латыни; другие языковые пакеты с проверкой digest администрируются администратором, а изолированный BookNLP worker остаётся дополнительным английским средством анализа. Эти аннотации остаются перестраиваемым анализом, а не доказательством источника или авторитетным состоянием корпуса.
+- **Поиск по производным проекциям без смешения их с корпусом.** ChromaDB хранит перестраиваемые семантические/поисковые проекции и кэши в embedded- или HTTP-режиме. Доступны dense, lexical и MMR retrieval, reciprocal-rank fusion, фильтры, языковая маршрутизация и ограниченный cross-encoder reranking.
+- **Research/RAG, основанный на доказательствах.** Research поддерживает гибридный retrieval, reranking, режим выбранных доказательств, бюджеты доказательств, опциональный подбор размера retrieval с учётом размера Record, потоковую/отменяемую генерацию, детерминированное оформление цитат, сохранение claim/support-связей, проверку утверждений, память ответов/утверждений и LLM grading. Записи с неполной provenance исключаются из доказательств, а не считаются молча допустимой поддержкой.
+- **Публикация переносимых исследовательских сайтов.** Works может экспортировать неизменяемые статические snapshot-ы с навигацией Works/Record, фильтрами метаданных, локальными аннотациями, keyword/semantic/hybrid-поиском, векторами для браузера или локальной индексацией Transformers.js, провайдерами генерации, настраиваемыми читателем, и Research на основе доказательств. Сгенерированные ответы связывают детерминированные inline-цитаты с соответствующими доказательствами, а публикуемый интерфейс имеет собственный Vue entrypoint поверх framework-neutral DerridAI SDK.
+- **Просмотр и настройка ИИ-конвейеров.** Pipeline Studio разделяет серверные назначения рабочего процесса, семейства стратегий и научные эффекты; отображает типизированные входы/выходы стадий, разрешённую схему связей, версионируемые определения и назначения, трассы, метрики масштаба/latency/сложности, порты настройки retrieval, непостоянные сравнения и фиксированные benchmark-запуски. Стадии retrieval, memory, metadata-precedent, reviewer-evidence, recovery, сегментации и enrichment могут быть явными, при этом provenance/authority gates остаются структурными ограничениями.
 - **Разделение API-транспортов по ответственности.** REST отвечает за команды и мутации; read-only cELF-aware GraphQL façade — за типизированные чтения; аутентифицированный WebSocket — за realtime-уведомления об операциях. Realtime-сообщения никогда не являются каноническим состоянием, а клиент может пересинхронизироваться через REST/GraphQL.
 - **Контролируемая многопользовательская работа.** Встроенные роли Administrator и Researcher и настраиваемые безопасные роли применяются и в UI, и в API. Текст источника, выдаваемый исследователю, суммируется на границе API, задания scoped по владельцу, а административные мутации корпуса/системы недоступны.
-- **Наблюдаемость долгих операций.** Построение корпуса, LLM review, RAG, grading, импорт, работа с моделями/языковыми пакетами и vector upsert отображаются как отменяемые операции с долговечными snapshot/history и realtime progress. Прерванная перезапуском локальная работа помечается failed, а не запускается незаметно повторно.
-- **Доступный и многоязычный интерфейс.** Английский и канадский французский — первичные UI-locale с обязательной паритетностью ключей; README доступны на большем числе языков. WCAG 2.2 AA, клавиатура, видимый фокус, reflow, reduced motion, forced colors/high contrast и проверки длинных строк/локализации являются критериями релиза. Help Center содержит руководства по страницам, FAQ по рабочим процессам и понятный глоссарий.
+- **Наблюдаемость долгих операций и работоспособность страниц при изменении данных.** Построение корпуса, LLM review, RAG, grading, импорт, работа с моделями/языковыми пакетами и vector upserts отображаются как отменяемые операции с долговечными snapshots/history и realtime-прогрессом. Уведомления об изменении ресурсов запускают канонический refetch, не делая состояние WebSocket авторитетным, а прогрессивно загружаемые workspaces сохраняют полезный контент, изолируют сбои и отбрасывают устаревшие ответы.
+- **Доступный и многоязычный интерфейс.** Английский и канадский французский — первичные UI-locale с обязательной паритетностью ключей; README доступны на большем числе языков. WCAG 2.2 AA, клавиатура, видимый фокус, reflow, reduced motion, forced-colors/high-contrast и проверки длинных строк/локализации являются критериями релиза. Help Center ориентирован на поиск, учитывает роли, поддерживает закладки и включает сокращения для задач, подсказки по маршрутам, FAQ по рабочим процессам, а также глоссарий, объясняющий термины технически и простым языком.
 - **Резервное копирование исследовательской среды.** Backup/restore охватывает workspace, историю аудита, профили провайдеров, source assets, системное/provenance-состояние и коллекции Chroma с embeddings.
+
+## Текущее состояние `master`
+
+Ниже приведено краткое описание выпуска Gloucester.
+
+- **Corpus Builder теперь представляет собой прогрессивный процесс Настройка → Сборка → Рецензирование → Публикация.** Поддерживаются ограниченное параллельное обогащение, явный выбор топологии корпуса и размера Record, возобновляемое и ревизионно-безопасное рецензирование, устойчивые Record-локальные очереди, целевые сессии устранения проблем публикации, повторяемые группы метаданных, назначение говорящих в аудио и безопасное редактирование текста, пока проверенная подготовка ещё продолжается.
+- **Обработка метаданных и доказательств выполняет меньше модельной работы и сохраняет более строгую семантику.** Детерминированная/candidate-first маршрутизация, семантическая идентичность и эквивалентность значений, support-validated evidence cascade v2, классификация repair/retry для structured-completion и инкрементальная сверка Metadata Memory/exemplars уменьшают задержку, не превращая релевантность поиска или повреждённый вывод в доказательство.
+- **Pipeline Studio явно моделирует исполняемые вычисления.** Серверные цели, семейства стратегий, научные эффекты, типизированные порты, разрешённая схема связей, трассы стадий, метрики масштаба/сложности, настраиваемые параметры retrieval и непостоянные сравнения охватывают больше путей Search, Research, reviewer evidence, recovery, сегментации и enrichment.
+- **Works умеет публиковать переносимые исследовательские сайты.** Статические экспорты объединяют DerridAI SDK и отдельный Vue runtime для навигации, аннотаций, семантической индексации в браузере, провайдеров, настраиваемых читателем, и Research с цитатами, связанными с доказательствами, не превращая экспорт в каноническое состояние корпуса.
+- **Realtime-инвалидация и прогрессивная загрузка заменяют всё больше polling и пустых полноэкранных обновлений.** Works, Record, Search, Research, Response Library, Languages, Relationships, Accounts/Roles, Metadata Memory и другие поверхности сохраняют полезный контент, локализуют ошибки, дают локальный повтор и отбрасывают устаревшие ответы.
+- **Frontend продолжает выводить из эксплуатации legacy runtime.** Навигация под управлением router, Vue-диалоги и уведомления, общие domain/state-модули, Pinia-срезы и вынесенные provider/search/compare/workspace-helpers уменьшают связанность; оставшийся код совместимости изолирован.
+- **cELF и инфраструктура разработки стали строже.** Спецификация нейтральна к продукту и ориентирована на профили/происхождение, с обобщённой семантикой локаторов `EvidenceRef`; архитектурные карты фиксируют критические границы; усилены выбор CI/pre-push, гигиена репозитория и контроль copyright.
 
 Полное описание функций см. в [Руководстве пользователя](docs/USER_GUIDE.md).
 
@@ -83,6 +84,71 @@ SourceDocument
 
 ## Архитектура
 
+Верхнеуровневые границы зависимостей и авторитетности DerridAI таковы:
+
+```mermaid
+flowchart LR
+    Browser["web · браузерное приложение на Vue 3"]
+
+    subgraph API["api · FastAPI"]
+        REST["команды и мутации REST"]
+        GQL["GraphQL-фасад для чтения"]
+        WS["WebSocket-уведомления"]
+        Reads["сервисы чтения cELF"]
+        Domains["Corpus · Research · Pipelines · Jobs"]
+    end
+
+    Canonical["Каноническое научное состояние<br/>источники · записи · ревизии · утверждения · доказательства"]
+    System["Долговечное состояние, принадлежащее серверу<br/>SQLite"]
+    Chroma["Производные/перестраиваемые проекции<br/>Chroma + embeddings + кэши"]
+    Providers["Провайдеры LLM / embeddings"]
+    NLP["Опциональный worker document-nlp"]
+
+    Browser --> REST
+    Browser --> GQL
+    Browser <-->|bounded events| WS
+    REST --> Domains
+    REST --> Reads
+    GQL --> Reads
+    Reads --> Canonical
+    Reads -. query derived projections .-> Chroma
+    Domains --> Canonical
+    Domains --> System
+    Domains -. index / retrieve .-> Chroma
+    Domains --> Providers
+    Domains -. change notifications .-> WS
+    Domains -. bounded reviewed text .-> NLP
+    NLP -. derived annotations .-> Domains
+```
+
+Для разработчиков, работающих внутри подсистемы, локальные карты конкретнее этого обзора:
+
+- [Карта backend-приложения](api/app/README.md)
+- [Архитектура backend-тестов](tests/README.md)
+- [Вычислительные конвейеры](api/app/pipelines/README.md)
+- [Workspace frontend](web/README.md)
+- [Карта frontend-приложения](web/src/README.md)
+- [Domain-слой frontend](web/src/domain/README.md)
+- [Компоненты frontend](web/src/components/README.md)
+- [API-клиенты frontend](web/src/api/README.md)
+- [Функция Corpus Builder во frontend](web/src/features/corpus-builder/README.md)
+- [Компоненты Corpus Builder](web/src/components/corpus-builder/README.md)
+- [Компоненты Pipeline Studio](web/src/components/pipelines/README.md)
+- [Архитектура frontend-тестов](web/tests/README.md)
+
+### Вклад по областям
+
+| Если вы хотите изменить…                      | Начните здесь                                                                                                                                                                           |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Поведение backend/domain                      | [`api/README.md`](api/README.md) → [`api/app/README.md`](api/app/README.md)                                                                                                             |
+| Поведение маршрутов/workspace frontend        | [`web/README.md`](web/README.md) → [`web/src/README.md`](web/src/README.md)                                                                                                             |
+| Переиспользуемые UI- или Storybook-компоненты | [`web/src/components/README.md`](web/src/components/README.md)                                                                                                                          |
+| Corpus Builder                                | [`web/src/features/corpus-builder/README.md`](web/src/features/corpus-builder/README.md) и [`web/src/components/corpus-builder/README.md`](web/src/components/corpus-builder/README.md) |
+| Pipeline Studio                               | [`api/app/pipelines/README.md`](api/app/pipelines/README.md) и [`web/src/components/pipelines/README.md`](web/src/components/pipelines/README.md)                                       |
+| Тесты / ответственность CI                    | [`tests/README.md`](tests/README.md) и [`web/tests/README.md`](web/tests/README.md)                                                                                                     |
+
+Перед рефакторингом прочитайте [`docs/CODE_READABILITY.md`](docs/CODE_READABILITY.md). В нём зафиксированы соглашения по именованию, документации, вложенности и сохранению происхождения данных, а также основные ловушки в legacy/derived-state коде.
+
 ### Сервисы выполнения
 
 - `web` — Vue 3, TypeScript, Pinia, Vue Router, Vite, PDF.js и nginx. Браузерное приложение; проксирует `/api/` и использует REST, GraphQL и realtime-уведомления. Storybook — опциональный dev-профиль.
@@ -108,9 +174,11 @@ DerridAI сознательно не считает все хранилища о
 - **GraphQL**: read-only типизированная cELF query façade по `POST /api/graphql`; без Mutation и Subscription root.
 - **WebSocket**: аутентифицированный realtime notification plane по `WS /api/ws/events`; никогда не source of truth.
 
-Подробнее: [Architecture](docs/ARCHITECTURE.md), [GraphQL](docs/GRAPHQL.md), [Realtime](docs/REALTIME.md).
+Подробное владение модулями, границы хранения и поток данных: [Architecture](docs/ARCHITECTURE.md), [GraphQL](docs/GRAPHQL.md) и [Realtime](docs/REALTIME.md).
 
 ## Начало работы
+
+Это поддерживаемые шаги для чистой checkout-копии репозитория.
 
 ### 1. Требования
 
@@ -137,11 +205,11 @@ PowerShell:
 Copy-Item .env.example .env
 ```
 
-При Docker Desktop + WSL задайте `HOST_UID` и `HOST_GID` в `.env` по выводу `id -u` и `id -g`.
+При Docker Desktop + WSL задайте `HOST_UID` и `HOST_GID` в `.env` по выводу `id -u` и `id -g`, чтобы файлы SQLite/Chroma, смонтированные через bind mount, оставались в собственности пользователя хоста.
 
-Не экспортируйте глобально тестовые переменные хранения `CHROMA_DATA_ROOT`, `AUTH_DB_PATH`, `SYSTEM_DB_PATH` или `CHROMA_PATH`: Compose сначала интерполирует уже экспортированные переменные shell.
+Не экспортируйте глобально в shell переменные тестового хранилища DerridAI, такие как `CHROMA_DATA_ROOT`, `AUTH_DB_PATH`, `SYSTEM_DB_PATH` или `CHROMA_PATH`: Compose интерполирует экспортированные переменные прежде, чем значения из файла будут переданы в контейнер.
 
-### 3. Подготовка моделей
+### 3. Подготовка настроенных моделей
 
 Если Ollama уже работает на хосте:
 
@@ -150,7 +218,7 @@ ollama pull gemma4:e2b
 ollama pull qwen3-embedding:0.6b
 ```
 
-Значения по умолчанию:
+Значения по умолчанию в `.env.example`:
 
 ```env
 OLLAMA_BASE_URL=http://host.docker.internal:11434
@@ -159,7 +227,7 @@ OLLAMA_EMBED_MODEL=qwen3-embedding:0.6b
 EMBEDDING_PROVIDER=ollama
 ```
 
-Или используйте опциональный Compose-профиль Ollama:
+Или используйте опциональный Compose-сервис Ollama:
 
 ```bash
 docker compose --profile ollama up -d ollama
@@ -167,7 +235,9 @@ docker compose exec ollama ollama pull gemma4:e2b
 docker compose exec ollama ollama pull qwen3-embedding:0.6b
 ```
 
-После этого установите `OLLAMA_BASE_URL=http://ollama:11434`.
+После этого установите `OLLAMA_BASE_URL=http://ollama:11434` в `.env`.
+
+Генерация (chat) и embeddings независимы. Ollama остаётся движком генерации по умолчанию (`OLLAMA_MODEL`) и провайдером embeddings по умолчанию (`OLLAMA_EMBED_MODEL`). Чтобы генерировать через любой OpenAI-compatible сервер — например локальный endpoint [Basalt](https://github.com/jesdga95/basalt) — задайте `OPENAI_COMPAT_BASE_URL` и `OPENAI_COMPAT_MODEL` (в поставляемом `.env.example` задокументировано значение gateway по умолчанию для запуска на хосте) и выберите OpenAI-compatible профиль провайдера, оставляя embeddings на Ollama. `LLM_REASONING_EFFORT=none` (значение по умолчанию) отключает включённое по умолчанию рассуждение в движках, которые «думают» по умолчанию, сохраняя структурированный научный вывод детерминированным и дешёвым.
 
 ### 4. Запуск DerridAI
 
@@ -239,7 +309,7 @@ docker compose up -d --build
 
 CI использует Python 3.12 и Node 22.
 
-Backend/test environment:
+Среда backend/тестов:
 
 ```bash
 python3.12 -m venv .venv
@@ -248,7 +318,7 @@ python -m pip install --upgrade pip
 pip install -r api/requirements-dev.txt
 ```
 
-Frontend environment:
+Среда frontend:
 
 ```bash
 cd web
@@ -279,20 +349,42 @@ npm run build:ci
 
 `npm run format:repo` из `web/` форматирует все поддерживаемые Prettier исходники, конфигурацию и документацию. Сгенерированные legacy DOM snapshot HTML намеренно исключены.
 
+Для локальной проверки, учитывающей изменения, запустите `scripts/preflight.sh` из корня репозитория после установки обеих сред. Он выбирает проверки исходя из diff и проверяет, что ветка не отстаёт от `origin/master`; browser suites по-прежнему остаются зоной ответственности CI.
+
 Правила contribution, Storybook, browser coverage и CI parity: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Выбор области для вклада
+
+Начните с самой узкой архитектурной карты для той части, которую собираетесь изменить. Это позволяет избежать изучения всего репозитория перед точечным вкладом.
+
+| Область изменения                         | Начните здесь                                                                                                                                                           | Важная граница / частая ловушка                                                                                                                   |
+| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Приём и извлечение источников             | [Карта backend](api/app/README.md), [безопасность ingestion](docs/INGESTION_VALIDATION.md)                                                                              | Считайте каждый источник инертным недостоверными данными; сохраняйте локаторы, специфичные для носителя, и provenance экстрактора.                |
+| Corpus Builder и рецензирование           | [Карта backend-приложения](api/app/README.md), [frontend-функция](web/src/features/corpus-builder/README.md), [компоненты](web/src/components/corpus-builder/README.md) | `corpus_builder.py` и `PdfCorpusBuilder.vue` — владельцы оркестрации/совместимости, а не место по умолчанию для новой domain-логики.              |
+| Метаданные, утверждения и доказательства  | [Metadata schemas](docs/METADATA_SCHEMAS.md), [Metadata Memory](docs/METADATA_MEMORY.md), [проектный контекст](docs/PROJECT_CONTEXT.md)                                 | Разделяйте derivation, evaluation, authority, value state, revision и evidence; не сводите их к одному значению или флагу.                        |
+| Research, retrieval и конвейеры           | [Pipeline backend](api/app/pipelines/README.md), [Pipeline UI](web/src/components/pipelines/README.md), [архитектура](docs/ARCHITECTURE.md)                             | Retrieval scores и индексы — производное состояние. Точная привязка evidence/support — детерминированное научное состояние.                       |
+| REST, GraphQL или realtime                | [Карта backend](api/README.md), [API-клиенты frontend](web/src/api/README.md), [GraphQL](docs/GRAPHQL.md), [realtime](docs/REALTIME.md)                                 | REST владеет мутациями; GraphQL только для чтения; сообщения WebSocket сигнализируют об изменении и должны сопровождаться каноническими чтениями. |
+| Frontend UI или состояние                 | [Workspace frontend](web/README.md), [карта приложения](web/src/README.md), [domain-слой](web/src/domain/README.md)                                                     | Держите пользовательские строки в i18n, сохраняйте поведение WCAG и избегайте новых зависимостей от оставшегося compatibility runtime.            |
+| Статические исследовательские сайты / SDK | [Workspace frontend](web/README.md), `web/site/`, `web/sdk/`, `api/app/site_publication.py`                                                                             | Генерируемые файлы `api/app/site_assets/derridai-*.js` — результаты сборки; изменяйте их исходники TypeScript/Vue и пересобирайте.                |
+| Тесты и CI                                | [Backend tests](tests/README.md), [frontend tests](web/tests/README.md), [contributing](CONTRIBUTING.md)                                                                | Contract-тесты намеренно отделены от широкого backend-прогона; characterization snapshots меняются только при понятных изменениях поведения.      |
+| cELF/спецификация или требования          | [SPECIFICATION.md](SPECIFICATION.md), [требования](docs/requirements/README.md)                                                                                         | Сохраняйте нормативные идентификаторы требований и трассируемость; детали реализации не должны молча переопределять семантику cELF.               |
 
 ## Структура репозитория
 
 - `api/app/` — FastAPI backend: sources/corpus, cELF read services, GraphQL, realtime, provenance, pipelines, RAG, providers, persistence и jobs.
-- `web/src/` — приложение Vue 3: views, components, Pinia stores, routing, API clients, realtime client, domain modules и оставшийся legacy compatibility layer.
-- `booknlp-worker/` — опциональный изолированный BookNLP worker.
+- `web/src/` — приложение Vue 3: views, components, Pinia stores, routing, API clients, realtime client, domain modules и сжимающийся изолированный legacy compatibility layer.
+- `web/sdk/` — framework-neutral TypeScript SDK для загрузки публикаций, локального retrieval, цитирований, аннотаций, provider injection и Research.
+- `web/site/` — Vue entrypoint сгенерированного сайта и compatibility adapter для runtime переносимых исследовательских сайтов.
+- `booknlp-worker/` — опциональный изолированный BookNLP worker Document Intelligence.
 - `tests/` — backend, regression, contract, release-consistency и architecture tests.
-- `web/tests/frontend/` — Vitest tests.
-- `web/tests/e2e/` — Playwright, Storybook, accessibility и characterization coverage.
+- `web/tests/frontend/` — Vitest component/domain tests.
+- `web/tests/e2e/` — покрытие Playwright-приложения, Storybook, accessibility и characterization.
 - `docs/` — актуальные architecture/domain contracts и исторические release notes.
 - `data/` — локальное runtime state; игнорируется Git, кроме placeholders. Не коммитьте содержимое.
 
 ## Документация
+
+Начните с документов, описывающих текущее поведение:
 
 - [User Guide](docs/USER_GUIDE.md) — функции и workflows
 - [Architecture](docs/ARCHITECTURE.md) — runtime boundaries, authority, persistence и data flow
@@ -301,13 +393,14 @@ npm run build:ci
 - [GraphQL](docs/GRAPHQL.md) — read-only cELF query façade
 - [Realtime](docs/REALTIME.md) — WebSocket protocol и resynchronization
 - [Document Intelligence](docs/DOCUMENT_INTELLIGENCE.md) — производный лингвистический анализ и language packs
-- [Source ingestion](docs/INGESTION_VALIDATION.md) — безопасность, лимиты и extraction fidelity
-- [Metadata schemas](docs/METADATA_SCHEMAS.md) — настраиваемые field contracts
+- [Source ingestion](docs/INGESTION_VALIDATION.md) — безопасность, лимиты ресурсов и extraction fidelity
+- [Metadata schemas](docs/METADATA_SCHEMAS.md) — настраиваемые field contracts и model guidance
 - [Metadata memory](docs/METADATA_MEMORY.md) — проверенные прецеденты и границы authority
-- [FieldAssertion migration](docs/FIELD_ASSERTION_MIGRATION.md) — каноническая модель assertions
-- [CONTRIBUTING.md](CONTRIBUTING.md) и [AGENTS.md](AGENTS.md) — правила разработки
+- [FieldAssertion migration](docs/FIELD_ASSERTION_MIGRATION.md) — каноническая модель assertions и работа по совместимости
+- [Code readability](docs/CODE_READABILITY.md) — соглашения по именованию, документации, сложной логике и рефакторингу
+- [CONTRIBUTING.md](CONTRIBUTING.md) и [AGENTS.md](AGENTS.md) — правила разработки и quality gates
 
-История релизов находится в [CHANGELOG.md](CHANGELOG.md) и `docs/notes/<version>.md`. Версионные заметки — исторические документы, а не описание текущей архитектуры.
+История релизов находится в [CHANGELOG.md](CHANGELOG.md) и `docs/notes/<version>.md`. Версионные заметки — исторические документы, а не текущая архитектура или backlog.
 
 ## Лицензия
 

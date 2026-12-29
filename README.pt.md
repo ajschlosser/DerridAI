@@ -28,18 +28,6 @@ DerridAI é também a implementação de referência original do **cELF 1.0 — 
 
 Versão atual: **0.82.0 — Gloucester** ([notas de versão](docs/notes/0.82.0.md)). Este README descreve a versão Gloucester.
 
-## Estado atual de `master`
-
-O resumo abaixo descreve a versão Gloucester.
-
-- **Corpus Builder é agora um fluxo progressivo Configuração → Build → Revisão → Publicação.** Suporta enriquecimento concorrente limitado, escolhas explícitas de topologia do corpus e tamanho dos Records, revisão retomável e consciente das revisões, filas persistentes locais ao Record, sessões focadas na correção de bloqueios de publicação, grupos de metadados repetíveis, atribuição de oradores em áudio e revisão segura de texto durante preparação verificada.
-- **O processamento de metadados e evidência faz menos trabalho de modelo e preserva semântica mais forte.** Routing determinístico/candidate-first, identidade semântica e equivalência de valores, evidence cascade v2 validada por suporte, reparação/classificação de structured completions e reconciliação incremental de Metadata Memory reduzem a latência sem permitir que relevância de retrieval ou output malformado se tornem evidência.
-- **Pipeline Studio modela explicitamente computação executável.** Propósitos controlados pelo servidor, famílias de estratégias, efeitos académicos, ports tipados, wiring resolvido, traces por stage, métricas de âmbito/complexidade, parâmetros de retrieval ajustáveis e comparações não persistentes abrangem mais caminhos de Search, Research, reviewer evidence, recovery, segmentação e enrichment.
-- **Works pode publicar sites de investigação portáteis.** As exportações estáticas combinam o DerridAI SDK com um runtime Vue dedicado para navegação, anotações, indexação semântica no browser, providers configurados pelo leitor e Research com citações ligadas à evidência, sem transformar a exportação em estado canónico do corpus.
-- **Invalidação realtime e carregamento progressivo substituem mais polling e refreshes que esvaziam a página.** Works, Record, Search, Research, Response Library, Languages, Relationships, Accounts/Roles, Metadata Memory e outras superfícies retêm conteúdo útil, isolam falhas, oferecem retry local e descartam respostas obsoletas.
-- **O frontend continua a retirar o legacy runtime.** Navegação controlada pelo router, diálogos/notificações Vue, módulos partilhados de domain/state, slices Pinia e helpers extraídos reduzem o acoplamento; o código de compatibilidade restante permanece isolado.
-- **cELF e a infraestrutura de desenvolvimento foram reforçados.** A especificação é neutra em relação ao produto e orientada a profiles/provenance, com semântica generalizada de localizadores `EvidenceRef`; mapas de arquitetura documentam fronteiras críticas; seleção CI/pre-push, higiene do repositório e aplicação dos cabeçalhos de copyright foram fortalecidas.
-
 ## O que faz o DerridAI
 
 - **Adquire e ingere fontes heterogéneas.** Carregue PDF, texto simples, RTF, DOCX, imagens e áudio; importe URLs e material do Project Gutenberg; ou use Corpus Capture para descobrir e adquirir obras através de adapters como Wikidata, Project Gutenberg e Wikisource. A ingestão aplica limites de segurança/recursos específicos do meio e preserva proveniência de extractor/tool/version.
@@ -57,6 +45,18 @@ O resumo abaixo descreve a versão Gloucester.
 - **Mantém trabalho prolongado observável e as páginas utilizáveis durante mudanças de dados.** Corpus builds, LLM review, RAG, grading, imports, model/language-pack work e vector upserts aparecem como operations canceláveis com snapshots/histórico duráveis e progresso realtime. Notificações de mudança de recurso provocam refetch canónico sem tornar o WebSocket fonte de verdade.
 - **Oferece uma interface acessível e multilingue.** Inglês e francês canadiano são locales de UI de primeira classe com paridade de keys verificada; a cobertura de README é mais ampla. WCAG 2.2 AA, teclado, foco visível, reflow, reduced motion, forced colors/high contrast e testes de strings longas/localização são critérios de qualidade. O Help Center é orientado à pesquisa, sensível ao role, bookmarkable e inclui atalhos por tarefa, guias por rota, FAQs e glossário técnico/em linguagem simples.
 - **Faz backup do ambiente de investigação.** Backup/restore cobre workspaces, histórico de auditoria, provider profiles, assets de fontes, estado system/provenance e collections/embeddings Chroma.
+
+## Estado atual de `master`
+
+O resumo abaixo descreve a versão Gloucester.
+
+- **Corpus Builder é agora um fluxo progressivo Configuração → Build → Revisão → Publicação.** Suporta enriquecimento concorrente limitado, escolhas explícitas de topologia do corpus e tamanho dos Records, revisão retomável e consciente das revisões, filas persistentes locais ao Record, sessões focadas na correção de bloqueios de publicação, grupos de metadados repetíveis, atribuição de oradores em áudio e revisão segura de texto durante preparação verificada.
+- **O processamento de metadados e evidência faz menos trabalho de modelo e preserva semântica mais forte.** Routing determinístico/candidate-first, identidade semântica e equivalência de valores, evidence cascade v2 validada por suporte, reparação/classificação de structured completions e reconciliação incremental de Metadata Memory reduzem a latência sem permitir que relevância de retrieval ou output malformado se tornem evidência.
+- **Pipeline Studio modela explicitamente computação executável.** Propósitos controlados pelo servidor, famílias de estratégias, efeitos académicos, ports tipados, wiring resolvido, traces por stage, métricas de âmbito/complexidade, parâmetros de retrieval ajustáveis e comparações não persistentes abrangem mais caminhos de Search, Research, reviewer evidence, recovery, segmentação e enrichment.
+- **Works pode publicar sites de investigação portáteis.** As exportações estáticas combinam o DerridAI SDK com um runtime Vue dedicado para navegação, anotações, indexação semântica no browser, providers configurados pelo leitor e Research com citações ligadas à evidência, sem transformar a exportação em estado canónico do corpus.
+- **Invalidação realtime e carregamento progressivo substituem mais polling e refreshes que esvaziam a página.** Works, Record, Search, Research, Response Library, Languages, Relationships, Accounts/Roles, Metadata Memory e outras superfícies retêm conteúdo útil, isolam falhas, oferecem retry local e descartam respostas obsoletas.
+- **O frontend continua a retirar o legacy runtime.** Navegação controlada pelo router, diálogos/notificações Vue, módulos partilhados de domain/state, slices Pinia e helpers extraídos reduzem o acoplamento; o código de compatibilidade restante permanece isolado.
+- **cELF e a infraestrutura de desenvolvimento foram reforçados.** A especificação é neutra em relação ao produto e orientada a profiles/provenance, com semântica generalizada de localizadores `EvidenceRef`; mapas de arquitetura documentam fronteiras críticas; seleção CI/pre-push, higiene do repositório e aplicação dos cabeçalhos de copyright foram fortalecidas.
 
 Consulte o [Guia do Utilizador](docs/USER_GUIDE.md) para a referência completa de funcionalidades.
 
@@ -124,6 +124,7 @@ flowchart LR
 Para desenvolvimento dentro de um subsistema, use os mapas locais mais específicos:
 
 - [Backend application map](api/app/README.md)
+- [Backend test architecture](tests/README.md)
 - [Computational pipelines](api/app/pipelines/README.md)
 - [Frontend workspace](web/README.md)
 - [Frontend application map](web/src/README.md)
@@ -134,6 +135,19 @@ Para desenvolvimento dentro de um subsistema, use os mapas locais mais específi
 - [Corpus Builder components](web/src/components/corpus-builder/README.md)
 - [Pipeline Studio components](web/src/components/pipelines/README.md)
 - [Frontend test architecture](web/tests/README.md)
+
+### Contribuir por área
+
+| Se quiser alterar…                        | Comece aqui                                                                                                                                                                             |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Comportamento backend/domain              | [`api/README.md`](api/README.md) → [`api/app/README.md`](api/app/README.md)                                                                                                             |
+| Comportamento frontend de rota/workspace  | [`web/README.md`](web/README.md) → [`web/src/README.md`](web/src/README.md)                                                                                                             |
+| Componentes UI reutilizáveis ou Storybook | [`web/src/components/README.md`](web/src/components/README.md)                                                                                                                          |
+| Corpus Builder                            | [`web/src/features/corpus-builder/README.md`](web/src/features/corpus-builder/README.md) e [`web/src/components/corpus-builder/README.md`](web/src/components/corpus-builder/README.md) |
+| Pipeline Studio                           | [`api/app/pipelines/README.md`](api/app/pipelines/README.md) e [`web/src/components/pipelines/README.md`](web/src/components/pipelines/README.md)                                       |
+| Testes / propriedade de CI                | [`tests/README.md`](tests/README.md) e [`web/tests/README.md`](web/tests/README.md)                                                                                                     |
+
+Leia [`docs/CODE_READABILITY.md`](docs/CODE_READABILITY.md) antes de um refactor. Ele registra convenções de naming, documentation, nesting e provenance-preservation, além das principais armadilhas em código legacy/derived-state.
 
 ### Serviços runtime
 
@@ -222,6 +236,8 @@ docker compose exec ollama ollama pull qwen3-embedding:0.6b
 ```
 
 Depois defina `OLLAMA_BASE_URL=http://ollama:11434` em `.env`.
+
+A geração (chat) e os embeddings são independentes. Ollama continua a ser o engine de geração default (`OLLAMA_MODEL`) e o provider de embeddings default (`OLLAMA_EMBED_MODEL`). Para gerar com qualquer servidor OpenAI-compatible em vez disso — por exemplo um endpoint local do [Basalt](https://github.com/jesdga95/basalt) — defina `OPENAI_COMPAT_BASE_URL` e `OPENAI_COMPAT_MODEL` (o `.env.example` incluído documenta o default de gateway executado no host) e selecione um provider profile OpenAI-compatible, enquanto os embeddings permanecem no Ollama. `LLM_REASONING_EFFORT=none` (o default) suprime o reasoning ativado por default em engines que pensam por default, mantendo o output académico estruturado determinístico e de baixo custo.
 
 ### 4. Iniciar DerridAI
 
@@ -333,7 +349,25 @@ npm run build:ci
 
 Use `npm run format:repo` a partir de `web/` para formatar todos os ficheiros de código, configuração e documentação suportados pelo Prettier. HTML gerado de snapshots DOM legacy é excluído intencionalmente.
 
+Para um gate local consciente das mudanças, execute `scripts/preflight.sh` a partir da raiz do repositório após instalar ambos os ambientes. Ele seleciona checks a partir do diff e verifica que a branch não está atrás de `origin/master`; as browser suites permanecem de responsabilidade da CI.
+
 Para browser coverage, Storybook, paridade com CI e regras de contribuição, consulte [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Escolha uma área de contribuição
+
+Comece pelo mapa arquitetural mais específico da parte que pretende alterar. Isso evita aprender o repositório inteiro antes de fazer uma contribuição focada.
+
+| Área de mudança                       | Comece aqui                                                                                                                                                            | Fronteira importante / armadilha comum                                                                                                                           |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Ingestão e extração de fontes         | [Backend map](api/app/README.md), [ingestion safety](docs/INGESTION_VALIDATION.md)                                                                                     | Trate cada fonte como dados inertes e não confiáveis; preserve locators específicos do meio e a proveniência do extractor.                                       |
+| Corpus Builder e revisão              | [Backend application map](api/app/README.md), [frontend feature](web/src/features/corpus-builder/README.md), [components](web/src/components/corpus-builder/README.md) | `corpus_builder.py` e `PdfCorpusBuilder.vue` são owners de orquestração/compatibilidade, não o local default para nova domain logic.                             |
+| Metadados, assertions e evidência     | [Metadata schemas](docs/METADATA_SCHEMAS.md), [Metadata Memory](docs/METADATA_MEMORY.md), [project context](docs/PROJECT_CONTEXT.md)                                   | Mantenha derivation, evaluation, authority, value state, revision e evidence distintos; não os achate num único valor ou flag.                                   |
+| Research, retrieval e pipelines       | [Pipeline backend](api/app/pipelines/README.md), [Pipeline UI](web/src/components/pipelines/README.md), [architecture](docs/ARCHITECTURE.md)                           | Retrieval scores e indexes são derived state. A ligação exata de evidence/support é deterministic scholarly state.                                               |
+| REST, GraphQL ou realtime             | [Backend map](api/README.md), [frontend API clients](web/src/api/README.md), [GraphQL](docs/GRAPHQL.md), [realtime](docs/REALTIME.md)                                  | REST trata mutations; GraphQL é read-only; mensagens WebSocket sinalizam mudanças e devem ser seguidas de canonical reads.                                       |
+| UI frontend ou state                  | [Frontend workspace](web/README.md), [application map](web/src/README.md), [domain layer](web/src/domain/README.md)                                                    | Mantenha strings de UI em i18n, preserve o comportamento WCAG e evite novas dependências no runtime de compatibilidade restante.                                 |
+| Sites de investigação estáticos / SDK | [Frontend workspace](web/README.md), `web/site/`, `web/sdk/`, `api/app/site_publication.py`                                                                            | Os ficheiros gerados `api/app/site_assets/derridai-*.js` são build outputs; altere as suas fontes TypeScript/Vue e regenere.                                     |
+| Testes e CI                           | [Backend tests](tests/README.md), [frontend tests](web/tests/README.md), [contributing](CONTRIBUTING.md)                                                               | Contract tests são intencionalmente separados da execução ampla de backend; characterization snapshots mudam apenas por mudanças de comportamento compreendidas. |
+| cELF/especificação ou requisitos      | [SPECIFICATION.md](SPECIFICATION.md), [requirements](docs/requirements/README.md)                                                                                      | Preserve identificadores normativos de requisitos e traceability; detalhes de implementação não devem redefinir silenciosamente a semântica cELF.                |
 
 ## Mapa do repositório
 
@@ -363,6 +397,7 @@ Comece pelos documentos que descrevem o comportamento atual:
 - [Metadata schemas](docs/METADATA_SCHEMAS.md) — contratos de campos configuráveis e orientação para modelos
 - [Metadata memory](docs/METADATA_MEMORY.md) — precedentes revistos e fronteiras de authority
 - [FieldAssertion migration](docs/FIELD_ASSERTION_MIGRATION.md) — modelo canónico de assertions e compatibilidade
+- [Code readability](docs/CODE_READABILITY.md) — convenções de naming, documentation, complex-logic e refactoring
 - [Contributing](CONTRIBUTING.md) e [AGENTS.md](AGENTS.md) — regras de desenvolvimento e quality gates
 
 O histórico de versões está em [CHANGELOG.md](CHANGELOG.md) e `docs/notes/<version>.md`. Notas específicas de uma versão são registos históricos, não documentação da arquitetura atual nem backlog.
