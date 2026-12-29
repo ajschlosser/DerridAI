@@ -813,10 +813,13 @@ async def _restore_full_backup(backup: UploadFile) -> dict[str, Any]:
                     lambda: auth_store.restore_users(rollback_users),
                 )
             if "roles" in touched:
-                _attempt(
-                    "roles",
-                    lambda: auth_store.restore_roles(rollback_roles),
-                )
+                def _undo_roles() -> None:
+                    auth_store.restore_roles(rollback_roles)
+                    # Upserting the snapshot back cannot remove a role the
+                    # failed restore created; absent roles go as well.
+                    auth_store.delete_roles_absent_from(rollback_roles)
+
+                _attempt("roles", _undo_roles)
             if "chroma" in touched:
                 _attempt(
                     "vector store",

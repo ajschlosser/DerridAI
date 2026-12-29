@@ -872,6 +872,43 @@ def test_failed_restore_restores_the_previous_rag_concurrency_limit(
 
 
 @pytest.mark.integration
+def test_failed_restore_removes_roles_the_failed_restore_created(
+    client, seeded_users
+):
+    """A failed restore must not leave roles it created behind.
+
+    The role compensation upserts the pre-restore snapshot back, which
+    cannot remove a role the failed restore added. Roles absent from the
+    snapshot were created during the restore window, so they go — together
+    with their assignments and permissions.
+    """
+    assert "extra-role" not in auth_store.role_ids()
+    existing_roles = auth_store.snapshot_roles()
+    archive = _zip_bytes(
+        {
+            "manifest.json": json.dumps(_minimal_manifest()).encode(),
+            "workspace.json": json.dumps({"files": [], "prefs": {}}).encode(),
+            "roles.json": json.dumps(
+                existing_roles
+                + [{"id": "extra-role", "name": "Extra", "permissions": []}]
+            ).encode(),
+            # An invalid account: the users block fails after roles applied.
+            "users.json": json.dumps([{"username": "x"}]).encode(),
+        }
+    )
+    try:
+        response = _post_restore(client, archive)
+        assert response.status_code == 400
+        # The role the failed restore created is gone; the pre-existing
+        # roles are untouched.
+        assert "extra-role" not in auth_store.role_ids()
+        assert {role["id"] for role in existing_roles} <= auth_store.role_ids()
+    finally:
+        if "extra-role" in auth_store.role_ids():
+            auth_store.delete_role("extra-role")
+
+
+@pytest.mark.integration
 def test_restore_rejects_invalid_operations_before_touching_any_domain(
     client, seeded_corpus, seeded_finished_job
 ):

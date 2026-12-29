@@ -798,6 +798,38 @@ class AuthStore:
         operation_events.note_resource_changed("roles")
         return restored
 
+    def delete_roles_absent_from(self, snapshot: list[dict]) -> int:
+        """Delete roles missing from a pre-restore snapshot.
+
+        A restore's role compensation upserts the snapshot back, which
+        cannot remove a role the failed restore created. Every role absent
+        from the snapshot was created during the restore window, so its
+        assignments and permissions go with it; an assignment to such a
+        role was created in the window too, since the role did not exist
+        before. Built-in and pre-existing roles are never touched.
+        """
+        known = {
+            str(item.get("id") or "")
+            for item in snapshot
+            if isinstance(item, dict)
+        }
+        removed = 0
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute("SELECT id FROM roles").fetchall()
+            for row in rows:
+                role_id = str(row["id"])
+                if role_id in known:
+                    continue
+                conn.execute(
+                    "DELETE FROM user_role_assignments WHERE role=?", (role_id,)
+                )
+                conn.execute("DELETE FROM role_permissions WHERE role=?", (role_id,))
+                conn.execute("DELETE FROM roles WHERE id=?", (role_id,))
+                removed += 1
+        operation_events.note_resource_changed("roles")
+        return removed
+
     def restore_users(self, users: list[dict]) -> int:
         if not isinstance(users, list) or not users:
             raise ValueError("User backup must contain at least one account.")
