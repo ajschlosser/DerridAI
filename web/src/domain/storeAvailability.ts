@@ -60,6 +60,8 @@ export function candidateChromaIds(file: Any, index: Any, record: Any): string[]
   const logical = record?.record_id;
   if (logical != null && String(logical) !== "") {
     ids.push(String(logical));
+    ids.push(`${file.id}::${logical}`);
+    // Legacy form from before collision ids were scoped by the stable file id.
     ids.push(`${file.name}::${logical}`);
   }
   return [...new Set(ids)];

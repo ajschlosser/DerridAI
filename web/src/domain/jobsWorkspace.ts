@@ -96,6 +96,10 @@ export function createJobsWorkspace(deps: Deps) {
    * upsert receipts and the Operations panel behave identically whichever transport delivered the change.
    */
   async function reconcileJobs(nextJobs: Any[], { rerender = false, fromSnapshot = false } = {}) {
+    // The generation at reconciliation entry: REST snapshots are checked by their caller before
+    // this runs, realtime events are current at delivery. The async receipt fetches below may
+    // still span a pause, so continuations compare against this token.
+    const generation = runtimeGeneration;
     const previousJobs = [...state.jobs];
     const previous = new Map(previousJobs.map((job) => [job.id, job.status]));
     state.jobs = nextJobs;
@@ -137,7 +141,10 @@ export function createJobsWorkspace(deps: Deps) {
       if (!knownJobIds.has(id)) delete jobCompletionNotified[id];
     if (jobBookkeepingChanged) persistJobPreferences();
     if (researchPreferencesChanged) persistResearchPreferences();
-    for (const job of state.jobs) await syncUpsertJobReceipts(job);
+    for (const job of state.jobs) await syncUpsertJobReceipts(job, generation);
+    // The receipt fetches above awaited; if the runtime paused meanwhile, the remaining
+    // notifications and projections would describe the previous generation's snapshot.
+    if (generation !== runtimeGeneration) return state.jobs;
     syncJobProgressToasts(previous);
     // Operations chrome renders from the jobs/operations projection. Reconciliation
     // publishes state changes but never reaches into shell DOM directly.
@@ -147,8 +154,13 @@ export function createJobsWorkspace(deps: Deps) {
     return state.jobs;
   }
   async function refreshJobs({ rerender = false } = {}) {
+    const generation = runtimeGeneration;
     try {
       const payload = await api("/api/jobs");
+      // A pause that landed while the snapshot was in flight (logout, session expiry, account
+      // switch) has already cleared or replaced the runtime state; reconciling the stale
+      // response would resurrect the previous generation's jobs into it.
+      if (generation !== runtimeGeneration) return state.jobs;
       return await reconcileJobs(payload.jobs || [], { rerender, fromSnapshot: true });
     } catch (error) {
       console.warn("Could not refresh background jobs", error);
@@ -328,7 +340,7 @@ export function createJobsWorkspace(deps: Deps) {
       );
     }
   }
-  async function syncUpsertJobReceipts(job: Any) {
+  async function syncUpsertJobReceipts(job: Any, generation = runtimeGeneration) {
     if (job.type !== "upsert" || Number(job.completed || 0) <= 0) return;
     const applied = Number(state.upsertJobApplied?.[job.id] || 0);
     if (Number(job.completed || 0) <= applied) return;
@@ -339,6 +351,10 @@ export function createJobsWorkspace(deps: Deps) {
       console.warn("Could not fetch upsert receipts", error);
       return;
     }
+    // The fetch spanned an await: a pause that landed while it was in flight means these
+    // receipts belong to the previous runtime generation and must not be written into the
+    // cleared or replaced state.
+    if (generation !== runtimeGeneration) return;
     const results = detail.results || [];
     if (!state.upsertJobApplied) state.upsertJobApplied = {};
     for (const result of results.slice(applied)) {

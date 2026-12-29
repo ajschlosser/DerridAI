@@ -143,6 +143,110 @@ describe("jobs workspace", () => {
     expect(api).toHaveBeenCalledTimes(1);
   });
 
+  it("does not reconcile a snapshot that resolves after the runtime paused", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const stale = { id: "old", type: "llm", status: "running", completed: 0, total: 3 };
+    const api = vi.fn(async () => {
+      await gate;
+      return { jobs: [{ ...stale }] };
+    });
+    const { state, spies, workspace } = setup({ api });
+    state.jobs = [{ ...stale }];
+    workspace.startJobPolling();
+    await vi.advanceTimersByTimeAsync(4000); // the poll fires; its snapshot request is in flight
+    expect(api).toHaveBeenCalledTimes(1);
+    // Logout, session expiry, and account switches pause the runtime and then clear the
+    // shared job state (setUserContext(null) empties jobsState). The stale response must
+    // not reconcile into that cleared state when it finally resolves.
+    workspace.pauseRuntime();
+    jobsState.jobs = [];
+    state.jobApplied = {};
+    state.upsertJobApplied = {};
+    spies.notifyOperationsChanged.mockClear();
+    spies.ensureJobProgressCard.mockClear();
+    release?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state.jobs).toEqual([]);
+    expect(spies.notifyOperationsChanged).not.toHaveBeenCalled();
+    expect(spies.ensureJobProgressCard).not.toHaveBeenCalled();
+    expect(state.jobsPollTimer).toBeNull();
+  });
+
+  it("discards upsert receipts whose fetch spans a pause", async () => {
+    let release: (() => void) | undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const api = vi.fn(async (path: string) => {
+      if (path === "/api/jobs")
+        return {
+          jobs: [{ id: "u1", type: "upsert", status: "completed", completed: 2, total: 2 }],
+        };
+      await gate; // the receipt fetch for /api/jobs/u1 stays in flight
+      return {
+        status: "completed",
+        results: [
+          {
+            key: "db1::r1",
+            store_name: "db1",
+            fingerprint: "f1",
+            chroma_id: "c1",
+            completed_at: "2026-12-28T00:00:00Z",
+            updates_count: 1,
+          },
+          {
+            key: "db1::r2",
+            store_name: "db1",
+            fingerprint: "f2",
+            chroma_id: "c2",
+            completed_at: "2026-12-28T00:00:00Z",
+            updates_count: 1,
+          },
+        ],
+      };
+    });
+    const { state, spies, workspace } = setup({ api });
+    const refresh = workspace.refreshJobs();
+    await vi.advanceTimersByTimeAsync(0); // the snapshot reconciles; the receipt fetch is gated
+    expect(api).toHaveBeenCalledTimes(2);
+    workspace.pauseRuntime();
+    jobsState.jobs = [];
+    state.jobApplied = {};
+    state.upsertJobApplied = {};
+    spies.persistJobPreferences.mockClear();
+    spies.refreshStores.mockClear();
+    release?.();
+    await refresh;
+    await vi.advanceTimersByTimeAsync(0);
+    // Receipts fetched across the pause belong to the previous generation: they must not
+    // repopulate presence/upsert state, persist bookkeeping, or refresh the store list.
+    expect(state.upsertState).toEqual({});
+    expect(state.storePresence).toEqual({});
+    expect(state.upsertJobApplied).toEqual({});
+    expect(state.presenceVersion).toBe(0);
+    expect(spies.persistJobPreferences).not.toHaveBeenCalled();
+    expect(spies.refreshStores).not.toHaveBeenCalled();
+  });
+
+  it("reconciles normally once the runtime resumes under a new identity", async () => {
+    const api = vi.fn(async () => ({
+      jobs: [{ id: "new", type: "llm", status: "running", completed: 0, total: 1 }],
+    }));
+    const { state, spies, workspace } = setup({ api });
+    workspace.pauseRuntime(); // the previous identity pauses; a later bootstrap refreshes
+    jobsState.jobs = [];
+    await workspace.refreshJobs();
+    expect(state.jobs.map((job: { id: string }) => job.id)).toEqual(["new"]);
+    expect(spies.notifyOperationsChanged).toHaveBeenCalled();
+    // Polling may arm again on the resumed runtime while a job is active.
+    workspace.startJobPolling();
+    expect(state.jobsPollTimer).not.toBeNull();
+    workspace.pauseRuntime();
+  });
+
   it("prunes completion bookkeeping with the job so a reused id can notify again", async () => {
     const api = vi.fn(async () => ({ jobs: [] }));
     const { workspace } = setup({ api });

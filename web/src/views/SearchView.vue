@@ -768,11 +768,14 @@ watch(accountIdentity, (identity, previousIdentity) => {
   if (identity === previousIdentity) return;
   // A route can remain mounted while authentication replaces one account with
   // another. Invalidate all in-flight Search reads and delayed recent-query
-  // writes before loading the new account's local history.
+  // writes before loading the new account's local history. The workspace
+  // invalidation also drops an in-flight database search whose response would
+  // otherwise land in the new account's state.
   window.clearTimeout(localSearchTimer);
   window.clearTimeout(recentTimer);
   readRequest += 1;
   searchTicket += 1;
+  searchWorkspace.invalidateSearchRequest();
   snapshot.value = null;
   shownQuery.value = null;
   query.value = "";

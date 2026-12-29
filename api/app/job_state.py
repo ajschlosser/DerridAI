@@ -407,6 +407,18 @@ class PersistentJobStateMixin:
             if not job_repository.delete(job_id):
                 raise KeyError(job_id)
 
+    def _withdraw_job_record(self, job_id: str) -> None:
+        """Delete the durable ledger row of an admission that is rolled back.
+
+        Unlike _delete_finished_record this does not require a terminal
+        status: it discards a job that was persisted as active but never
+        received an executor task, so no "queued" phantom remains for
+        listings, restart hydration, or the checkpoint loop to resurrect.
+        Deleting a row that was never written is a safe no-op.
+        """
+        with self._persistence_lock():
+            job_repository.delete(job_id)
+
     def _clear_finished_records(self) -> int:
         with self._persistence_lock():
             with self._lock:

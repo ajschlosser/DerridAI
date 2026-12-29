@@ -89,10 +89,103 @@ describe("db presence upsert Chroma ids", () => {
     const upsert = createDbPresenceUpsert(makeDeps() as never);
     const items = await upsert.buildUpsertItems(rows, "store");
     expect(items.map((item: { chroma_id: string }) => item.chroma_id)).toEqual([
-      "a.jsonl::r1",
-      "b.jsonl::r1",
+      "a::r1",
+      "b::r1",
       "solo",
     ]);
+  });
+
+  it("gives distinct same-named files distinct fallback ids for records without a record_id", async () => {
+    // Two uploads of different content may legitimately carry the same display
+    // name (the import dedupes by content identity, not by name). A name-based
+    // fallback would hand both records the same Chroma id, so the second sync
+    // would overwrite the first one's vector and audit entries.
+    const file1 = {
+      id: "jsonl-aaaaaaaaaaaaaaaaaaaa",
+      name: "records.jsonl",
+      records: [{ text: "a" }],
+      dirty: new Set<number>(),
+    };
+    const file2 = {
+      id: "jsonl-bbbbbbbbbbbbbbbbbbbb",
+      name: "records.jsonl",
+      records: [{ text: "b" }],
+      dirty: new Set<number>(),
+    };
+    const rows = [
+      { file: file1, index: 0, record: file1.records[0] },
+      { file: file2, index: 0, record: file2.records[0] },
+    ];
+    const upsert = createDbPresenceUpsert(makeDeps() as never);
+    const items = await upsert.buildUpsertItems(rows, "store");
+    const ids = items.map((item: { chroma_id: string }) => item.chroma_id);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids).toEqual(["jsonl-aaaaaaaaaaaaaaaaaaaa::#0", "jsonl-bbbbbbbbbbbbbbbbbbbb::#0"]);
+  });
+
+  it("distinguishes a record_id shared by distinct same-named files by the file id", async () => {
+    const file1 = {
+      id: "jsonl-aaaaaaaaaaaaaaaaaaaa",
+      name: "records.jsonl",
+      records: [{ record_id: "r1" }],
+      dirty: new Set<number>(),
+    };
+    const file2 = {
+      id: "jsonl-bbbbbbbbbbbbbbbbbbbb",
+      name: "records.jsonl",
+      records: [{ record_id: "r1" }],
+      dirty: new Set<number>(),
+    };
+    const rows = [
+      { file: file1, index: 0, record: file1.records[0] },
+      { file: file2, index: 0, record: file2.records[0] },
+    ];
+    const upsert = createDbPresenceUpsert(makeDeps() as never);
+    const items = await upsert.buildUpsertItems(rows, "store");
+    const ids = items.map((item: { chroma_id: string }) => item.chroma_id);
+    expect(new Set(ids).size).toBe(2);
+    expect(ids).toEqual(["jsonl-aaaaaaaaaaaaaaaaaaaa::r1", "jsonl-bbbbbbbbbbbbbbbbbbbb::r1"]);
+  });
+
+  it("keeps the receipt's Chroma id for a previously synced record", async () => {
+    // The receipt owns the id after the first successful sync: even a legacy
+    // name-based id must be reused verbatim so the resync updates the vector
+    // that already exists instead of orphaning it.
+    const file = {
+      id: "f1",
+      name: "records.jsonl",
+      records: [{ text: "a" }],
+      dirty: new Set<number>(),
+    };
+    const rows = [{ file, index: 0, record: file.records[0] }];
+    const upsert = createDbPresenceUpsert(
+      makeDeps({ storeReceipt: () => ({ chroma_id: "records.jsonl::#0" }) }) as never,
+    );
+    const items = await upsert.buildUpsertItems(rows, "store");
+    expect(items.map((item: { chroma_id: string }) => item.chroma_id)).toEqual([
+      "records.jsonl::#0",
+    ]);
+  });
+
+  it("produces the same fallback ids when the same rows synchronize again", async () => {
+    const file = {
+      id: "f1",
+      name: "records.jsonl",
+      records: [{ text: "a" }, { record_id: "r1" }],
+      dirty: new Set<number>(),
+    };
+    const rows = [
+      { file, index: 0, record: file.records[0] },
+      { file, index: 1, record: file.records[1] },
+    ];
+    const upsert = createDbPresenceUpsert(makeDeps() as never);
+    const first = (await upsert.buildUpsertItems(rows, "store")).map(
+      (item: { chroma_id: string }) => item.chroma_id,
+    );
+    const second = (await upsert.buildUpsertItems(rows, "store")).map(
+      (item: { chroma_id: string }) => item.chroma_id,
+    );
+    expect(second).toEqual(first);
   });
 
   it("drops a removed row from the pending-upsert cache immediately", () => {
