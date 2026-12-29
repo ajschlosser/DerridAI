@@ -1483,6 +1483,11 @@ def accept_pdf_corpus_record(build_id: str, record_id: str, body: PdfCorpusRecor
         return pdf_corpus_builds.accept_record(build_id, record_id, body.accepted, body.expected_revision)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus record not found") from exc
+    except ValueError as exc:
+        # A stale expected_revision (or any refused disposition) is a 422,
+        # matching the sibling disposition endpoint; letting it escape turned
+        # a staleness guard into a 500.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/api/pdf/corpus-builds/{build_id}/records/{record_id}/disposition")
