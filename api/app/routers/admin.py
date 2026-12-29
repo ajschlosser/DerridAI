@@ -601,6 +601,12 @@ async def _restore_full_backup(backup: UploadFile) -> dict[str, Any]:
             "rag": rag_jobs.snapshot(),
             "upsert": upsert_jobs.snapshot(),
         }
+        # The restore's last mutation applies the backup's concurrency limit
+        # to the live manager and the shared capacity coordinator; snapshot
+        # the running limit so a failure at that point can put it back.
+        rollback_rag_limit = int(
+            rag_jobs.concurrency_status()["ollama_max_concurrent"]
+        )
         pdf_asset_state = _snapshot_restored_pdf_asset(rollback_root)
         live_corpus_dir = pdf_corpus_repository.root
         corpus_rollback_dir = rollback_root / "pdf-corpus"
@@ -760,6 +766,13 @@ async def _restore_full_backup(backup: UploadFile) -> dict[str, Any]:
 
             # Undo the touched domains in reverse order. Each rollback runs
             # independently: one failing domain must not skip the others.
+            # The concurrency limit was applied last, so it is undone first;
+            # re-applying the unchanged limit is a harmless no-op when the
+            # failure happened earlier.
+            _attempt(
+                "rag concurrency limit",
+                lambda: rag_jobs.set_ollama_limit(rollback_rag_limit),
+            )
             if "corpus" in touched:
                 def _undo_corpus() -> None:
                     shutil.rmtree(live_corpus_dir, ignore_errors=True)

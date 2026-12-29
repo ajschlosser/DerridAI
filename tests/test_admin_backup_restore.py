@@ -819,6 +819,59 @@ def test_restore_failure_midway_rolls_back_every_touched_domain(
 
 
 @pytest.mark.integration
+def test_failed_restore_restores_the_previous_rag_concurrency_limit(
+    client, seeded_corpus, clean_restore_assets, monkeypatch
+):
+    """A restore that fails while applying the concurrency limit must undo it.
+
+    The backup's Ollama concurrency limit is applied to the live manager and
+    the shared capacity coordinator as the restore's last mutation. Like
+    every touched domain, a failure at that point must put the pre-restore
+    limit back; before the fix the limit was never snapshotted, so a failed
+    restore left the running limit silently changed.
+    """
+    original_limit = int(rag_jobs.concurrency_status()["ollama_max_concurrent"])
+    changed_limit = 5 if original_limit != 5 else 6
+    rag_jobs.set_ollama_limit(changed_limit)
+    try:
+        real_set = rag_jobs.set_ollama_limit
+
+        def failing_set(limit):
+            result = real_set(limit)
+            if int(limit) != changed_limit:
+                # The manager already holds the new value when the error
+                # surfaces, exactly as a partial application would.
+                raise RuntimeError("injected limit failure")
+            return result
+
+        monkeypatch.setattr(rag_jobs, "set_ollama_limit", failing_set)
+        archive = _zip_bytes(
+            {
+                "manifest.json": json.dumps(_minimal_manifest()).encode(),
+                "workspace.json": json.dumps(
+                    {
+                        "files": [],
+                        "prefs": {"appConfig": {"ollama_rag_concurrency": 3}},
+                    }
+                ).encode(),
+            }
+        )
+        response = _post_restore(client, archive)
+        assert response.status_code == 400
+        assert "injected limit failure" in response.json()["detail"]
+
+        # The pre-restore limit is back, not the backup's.
+        assert (
+            int(rag_jobs.concurrency_status()["ollama_max_concurrent"])
+            == changed_limit
+        )
+    finally:
+        # real_set bypasses the patched attribute, which is still in place
+        # until fixture teardown and would reject the restore value.
+        real_set(original_limit)
+
+
+@pytest.mark.integration
 def test_restore_rejects_invalid_operations_before_touching_any_domain(
     client, seeded_corpus, seeded_finished_job
 ):
