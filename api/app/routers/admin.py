@@ -20,6 +20,7 @@ import json
 import logging
 import shutil
 import tempfile
+import threading
 import zipfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -98,11 +99,77 @@ def _backup_temp_dir(prefix: str) -> Path:
     return Path(tempfile.mkdtemp(prefix=prefix, dir=str(root)))
 
 
+# Backup and restore serialize against each other. A restore replaces live
+# state domain by domain while a backup reads that same live state; running
+# them concurrently could capture a half-restored workspace or let two
+# restores interleave their compensation. Admission is non-blocking on
+# purpose: either operation can take minutes, so the second caller gets a
+# conflict instead of a queued request holding a connection open.
+_ADMISSION_LOCK = threading.Lock()
+
+
+def _admission_in_progress() -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail=(
+            "Another backup or restore is already in progress. Wait for it "
+            "to finish before starting another."
+        ),
+    )
+
+
+def _snapshot_restored_pdf_asset(rollback_root: Path) -> dict[str, bool]:
+    """Copy the currently restored PDF asset aside before a restore replaces it.
+
+    The asset lives outside the extraction tree, so its pre-restore bytes go
+    into the rollback directory; a failed restore puts them back. The dict
+    records which files existed, so compensation can also remove an asset the
+    restore created when none existed before.
+    """
+    pdf_path, meta_path = _restore_asset_paths()
+    state = {"pdf_existed": pdf_path.exists(), "meta_existed": meta_path.exists()}
+    if state["pdf_existed"] or state["meta_existed"]:
+        snapshot_dir = rollback_root / "current-pdf"
+        snapshot_dir.mkdir(parents=True, exist_ok=True)
+        if state["pdf_existed"]:
+            shutil.copy2(pdf_path, snapshot_dir / "current.pdf")
+        if state["meta_existed"]:
+            shutil.copy2(meta_path, snapshot_dir / "current-pdf.json")
+    return state
+
+
+def _rollback_restored_pdf_asset(
+    state: dict[str, bool], rollback_root: Path
+) -> None:
+    """Undo a current-PDF replacement using the snapshot taken before it."""
+    pdf_path, meta_path = _restore_asset_paths()
+    pdf_path.unlink(missing_ok=True)
+    meta_path.unlink(missing_ok=True)
+    snapshot_dir = rollback_root / "current-pdf"
+    if state["pdf_existed"]:
+        shutil.copy2(snapshot_dir / "current.pdf", pdf_path)
+    if state["meta_existed"]:
+        shutil.copy2(snapshot_dir / "current-pdf.json", meta_path)
+
+
 @router.post("/api/admin/backup")
 async def create_full_backup(
     workspace: UploadFile = File(...),
     pdf_metadata: str = Form(default="{}"),
     current_pdf: UploadFile | None = File(default=None),
+) -> FileResponse:
+    if not _ADMISSION_LOCK.acquire(blocking=False):
+        raise _admission_in_progress()
+    try:
+        return await _create_full_backup(workspace, pdf_metadata, current_pdf)
+    finally:
+        _ADMISSION_LOCK.release()
+
+
+async def _create_full_backup(
+    workspace: UploadFile,
+    pdf_metadata: str,
+    current_pdf: UploadFile | None,
 ) -> FileResponse:
     if _background_jobs_active():
         raise HTTPException(
@@ -355,6 +422,15 @@ async def create_full_backup(
 
 @router.post("/api/admin/restore")
 async def restore_full_backup(backup: UploadFile = File(...)) -> dict[str, Any]:
+    if not _ADMISSION_LOCK.acquire(blocking=False):
+        raise _admission_in_progress()
+    try:
+        return await _restore_full_backup(backup)
+    finally:
+        _ADMISSION_LOCK.release()
+
+
+async def _restore_full_backup(backup: UploadFile) -> dict[str, Any]:
     if _background_jobs_active():
         raise HTTPException(
             status_code=409,
@@ -367,6 +443,9 @@ async def restore_full_backup(backup: UploadFile = File(...)) -> dict[str, Any]:
     temp_root = _backup_temp_dir("restore-")
     rollback_root = _backup_temp_dir("rollback-")
     upload_path = temp_root / "backup.zip"
+    # Set when compensation itself fails: the rollback directory then holds
+    # the only recovery artifacts and must not be deleted.
+    preserve_rollback_root = False
 
     try:
         with upload_path.open("wb") as handle:
@@ -462,113 +541,147 @@ async def restore_full_backup(backup: UploadFile = File(...)) -> dict[str, Any]:
                     f"{relative_file}"
                 )
 
-        # Logical rollback protects the current Chroma database if restoration
-        # fails after validation.
+        # Preflight: everything fallible is validated before the first
+        # destructive mutation. A rejection here leaves live state untouched,
+        # which is the cheapest known recoverable state (PRD-BKP-016). After
+        # this point the remaining failures are compensated by rollback.
+        operations_payload: dict[str, Any] | None = None
+        operations_path = extract_root / "operations.json"
+        if operations_path.exists():
+            try:
+                operations_payload = json.loads(
+                    operations_path.read_text(encoding="utf-8")
+                )
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    "Backup operations.json is not valid JSON."
+                ) from exc
+            if not isinstance(operations_payload, dict):
+                raise ValueError("Backup operations payload is invalid.")
+            for key in ("llm", "llm_tool", "rag", "upsert"):
+                if key in operations_payload and not isinstance(
+                    operations_payload[key], list
+                ):
+                    raise ValueError(
+                        f"Backup operations payload for {key} is invalid."
+                    )
+
+        pdf_info = manifest.get("current_pdf")
+        declared_pdf_file = (
+            str(pdf_info.get("file") or "") if isinstance(pdf_info, dict) else ""
+        )
+        if declared_pdf_file:
+            declared_pdf_path = (extract_root / declared_pdf_file).resolve()
+            if (
+                not declared_pdf_path.is_relative_to(root_resolved)
+                or not declared_pdf_path.exists()
+            ):
+                raise ValueError(
+                    "Backup current PDF is missing or unsafe: "
+                    f"{declared_pdf_file}"
+                )
+
+        corpus_backup_dir = extract_root / "pdf-corpus"
+        corpus_in_archive = corpus_backup_dir.exists()
+        if corpus_in_archive and not corpus_backup_dir.is_dir():
+            raise ValueError("Backup pdf-corpus entry is not a directory.")
+
+        # Rollback snapshots cover every domain the restore can touch. All
+        # are taken before the first mutation; compensation then undoes the
+        # touched domains in reverse order, each independently.
         rollback_inventory = store.write_logical_backup(
             rollback_root
         )
         rollback_roles = auth_store.snapshot_roles()
         rollback_users = auth_store.snapshot_users()
         rollback_system = system_store.snapshot()
+        rollback_operations = {
+            "llm": llm_jobs.snapshot(),
+            "llm_tool": llm_tool_jobs.snapshot(),
+            "rag": rag_jobs.snapshot(),
+            "upsert": upsert_jobs.snapshot(),
+        }
+        pdf_asset_state = _snapshot_restored_pdf_asset(rollback_root)
+        live_corpus_dir = pdf_corpus_repository.root
+        corpus_rollback_dir = rollback_root / "pdf-corpus"
+        corpus_live_existed = corpus_in_archive and live_corpus_dir.exists()
+        if corpus_live_existed:
+            shutil.copytree(live_corpus_dir, corpus_rollback_dir)
         restored_role_count = 0
         restored_user_count = 0
-        try:
-            restore_result = store.restore_logical_backup(
-                extract_root,
-                collection_inventory,
-                replace=True,
-            )
-            if roles_payload is not None:
-                restored_role_count = auth_store.restore_roles(roles_payload)
-            if users_payload is not None:
-                restored_user_count = auth_store.restore_users(users_payload)
-            if system_payload is not None:
-                system_store.restore_snapshot(system_payload)
-        except Exception:
-            try:
-                store.restore_logical_backup(
-                    rollback_root,
-                    rollback_inventory,
-                    replace=True,
-                )
-            except Exception:
-                logger.exception(
-                    "Chroma rollback after failed restore also failed"
-                )
-            try:
-                auth_store.restore_roles(rollback_roles)
-                if rollback_users:
-                    auth_store.restore_users(rollback_users)
-            except Exception:
-                logger.exception(
-                    "User-account/role rollback after failed restore also failed"
-                )
-            try:
-                system_store.restore_snapshot(rollback_system)
-            except Exception:
-                logger.exception(
-                    "System-configuration rollback after failed restore also failed"
-                )
-            raise
-
-        operations_path = extract_root / "operations.json"
         restored_operations = {
             "llm": 0,
             "llm_tool": 0,
             "rag": 0,
             "upsert": 0,
         }
-        llm_jobs.clear_finished()
-        llm_tool_jobs.clear_finished()
-        rag_jobs.clear_finished()
-        upsert_jobs.clear_finished()
-        if operations_path.exists():
-            operations = json.loads(
-                operations_path.read_text(encoding="utf-8")
+        restored_pdf_corpus = False
+        touched: list[str] = []
+        try:
+            touched.append("chroma")
+            restore_result = store.restore_logical_backup(
+                extract_root,
+                collection_inventory,
+                replace=True,
             )
-            if isinstance(operations, dict):
+            if roles_payload is not None:
+                touched.append("roles")
+                restored_role_count = auth_store.restore_roles(roles_payload)
+            if users_payload is not None:
+                touched.append("users")
+                restored_user_count = auth_store.restore_users(users_payload)
+            if system_payload is not None:
+                touched.append("system")
+                system_store.restore_snapshot(system_payload)
+            if operations_payload is not None:
+                # An archive without operations.json cannot represent job
+                # history; leaving the live history alone is safer than
+                # destroying it on the strength of a missing file.
+                touched.append("operations")
+                llm_jobs.clear_finished()
+                llm_tool_jobs.clear_finished()
+                rag_jobs.clear_finished()
+                upsert_jobs.clear_finished()
                 restored_operations["llm"] = (
                     llm_jobs.restore_snapshot(
-                        operations.get("llm") or []
+                        operations_payload.get("llm") or []
                     )
                 )
                 restored_operations["llm_tool"] = (
                     llm_tool_jobs.restore_snapshot(
-                        operations.get("llm_tool") or []
+                        operations_payload.get("llm_tool") or []
                     )
                 )
                 restored_operations["rag"] = (
                     rag_jobs.restore_snapshot(
-                        operations.get("rag") or []
+                        operations_payload.get("rag") or []
                     )
                 )
                 restored_operations["upsert"] = (
                     upsert_jobs.restore_snapshot(
-                        operations.get("upsert") or []
+                        operations_payload.get("upsert") or []
                     )
                 )
-
-        pdf_info = manifest.get("current_pdf")
-        pdf_available = False
-        restored_pdf_meta: dict = {}
-        restore_pdf_path, restore_pdf_meta_path = (
-            _restore_asset_paths()
-        )
-        restore_pdf_path.parent.mkdir(
-            parents=True,
-            exist_ok=True,
-        )
-        restore_pdf_path.unlink(missing_ok=True)
-        restore_pdf_meta_path.unlink(missing_ok=True)
-
-        if isinstance(pdf_info, dict) and pdf_info.get("file"):
-            source_pdf = (
-                extract_root / str(pdf_info["file"])
-            ).resolve()
-            if (
-                source_pdf.is_relative_to(root_resolved)
-                and source_pdf.exists()
-            ):
+            # The current PDF: the archive replaces the asset even when it
+            # declares none (no PDF in the archive means no PDF), but the
+            # previous asset was snapshotted first so a later failure can put
+            # it back. The declared file itself was validated in preflight.
+            touched.append("pdf")
+            pdf_available = False
+            restored_pdf_meta: dict = {}
+            restore_pdf_path, restore_pdf_meta_path = (
+                _restore_asset_paths()
+            )
+            restore_pdf_path.parent.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
+            restore_pdf_path.unlink(missing_ok=True)
+            restore_pdf_meta_path.unlink(missing_ok=True)
+            if declared_pdf_file:
+                source_pdf = (
+                    extract_root / declared_pdf_file
+                ).resolve()
                 shutil.copy2(source_pdf, restore_pdf_path)
                 restored_pdf_meta = {
                     "filename": (
@@ -589,50 +702,134 @@ async def restore_full_backup(backup: UploadFile = File(...)) -> dict[str, Any]:
                     encoding="utf-8",
                 )
                 pdf_available = True
-
-        corpus_backup_dir = extract_root / "pdf-corpus"
-        restored_pdf_corpus = False
-        if corpus_backup_dir.exists() and corpus_backup_dir.is_dir():
-            live_corpus_dir = pdf_corpus_repository.root
-            corpus_rollback_dir = rollback_root / "pdf-corpus"
-            if live_corpus_dir.exists():
-                shutil.copytree(live_corpus_dir, corpus_rollback_dir, dirs_exist_ok=True)
-            try:
-                shutil.rmtree(live_corpus_dir, ignore_errors=True)
+            if corpus_in_archive:
+                touched.append("corpus")
+                if live_corpus_dir.exists():
+                    shutil.rmtree(live_corpus_dir, ignore_errors=True)
                 shutil.copytree(corpus_backup_dir, live_corpus_dir)
                 restored_pdf_corpus = True
-            except Exception:
-                shutil.rmtree(live_corpus_dir, ignore_errors=True)
-                if corpus_rollback_dir.exists():
-                    shutil.copytree(corpus_rollback_dir, live_corpus_dir)
-                raise
+            prefs = workspace_payload.get("prefs") or {}
+            app_config = (
+                prefs.get("appConfig")
+                if isinstance(prefs, dict)
+                else {}
+            )
+            if isinstance(app_config, dict):
+                limit = app_config.get("ollama_rag_concurrency")
+                if limit is not None:
+                    try:
+                        rag_jobs.set_ollama_limit(int(limit))
+                    except (TypeError, ValueError):
+                        # A malformed backup preference must not fail an
+                        # otherwise complete restore; say so instead of
+                        # ignoring it silently.
+                        logger.warning(
+                            "Backup concurrency limit %r is invalid; "
+                            "keeping the running limit",
+                            limit,
+                        )
 
-        prefs = workspace_payload.get("prefs") or {}
-        app_config = (
-            prefs.get("appConfig")
-            if isinstance(prefs, dict)
-            else {}
-        )
-        if isinstance(app_config, dict):
-            limit = app_config.get("ollama_rag_concurrency")
-            if limit is not None:
+            return {
+                "ok": True,
+                "manifest": manifest,
+                "workspace": workspace_payload,
+                "chroma": restore_result,
+                "operations": restored_operations,
+                "roles_restored": restored_role_count,
+                "users_restored": restored_user_count,
+                "pdf_available": pdf_available,
+                "pdf": restored_pdf_meta,
+                "pdf_corpus_restored": restored_pdf_corpus,
+            }
+        except Exception as exc:
+            rollback_failures: list[str] = []
+
+            def _attempt(domain: str, action) -> None:
                 try:
-                    rag_jobs.set_ollama_limit(int(limit))
-                except (TypeError, ValueError):
-                    pass
+                    action()
+                except Exception:
+                    logger.exception(
+                        "Restore rollback for %s also failed", domain
+                    )
+                    rollback_failures.append(domain)
 
-        return {
-            "ok": True,
-            "manifest": manifest,
-            "workspace": workspace_payload,
-            "chroma": restore_result,
-            "operations": restored_operations,
-            "roles_restored": restored_role_count,
-            "users_restored": restored_user_count,
-            "pdf_available": pdf_available,
-            "pdf": restored_pdf_meta,
-            "pdf_corpus_restored": restored_pdf_corpus,
-        }
+            # Undo the touched domains in reverse order. Each rollback runs
+            # independently: one failing domain must not skip the others.
+            if "corpus" in touched:
+                def _undo_corpus() -> None:
+                    shutil.rmtree(live_corpus_dir, ignore_errors=True)
+                    if corpus_live_existed:
+                        shutil.copytree(corpus_rollback_dir, live_corpus_dir)
+
+                _attempt("pdf-corpus", _undo_corpus)
+            if "pdf" in touched:
+                _attempt(
+                    "current-pdf",
+                    lambda: _rollback_restored_pdf_asset(
+                        pdf_asset_state, rollback_root
+                    ),
+                )
+            if "operations" in touched:
+                for manager_key, manager in (
+                    ("llm", llm_jobs),
+                    ("llm_tool", llm_tool_jobs),
+                    ("rag", rag_jobs),
+                    ("upsert", upsert_jobs),
+                ):
+                    _attempt(
+                        f"{manager_key} operation history",
+                        lambda key=manager_key, job_manager=manager: (
+                            job_manager.restore_snapshot(
+                                rollback_operations[key]
+                            )
+                        ),
+                    )
+            if "system" in touched:
+                _attempt(
+                    "system configuration",
+                    lambda: system_store.restore_snapshot(rollback_system),
+                )
+            if "users" in touched and rollback_users:
+                _attempt(
+                    "user accounts",
+                    lambda: auth_store.restore_users(rollback_users),
+                )
+            if "roles" in touched:
+                _attempt(
+                    "roles",
+                    lambda: auth_store.restore_roles(rollback_roles),
+                )
+            if "chroma" in touched:
+                _attempt(
+                    "vector store",
+                    lambda: store.restore_logical_backup(
+                        rollback_root, rollback_inventory, replace=True
+                    ),
+                )
+
+            if rollback_failures:
+                # Keep the recovery artifacts and say where they are. The
+                # finally block still deletes the extraction temp (it carries
+                # password hashes) but not the rollback directory.
+                preserve_rollback_root = True
+                detail = (
+                    f"{exc} Rollback incomplete: "
+                    f"{', '.join(rollback_failures)} could not be restored "
+                    f"automatically. Recovery artifacts are preserved at "
+                    f"{rollback_root}; restore them manually or re-run a "
+                    "verified backup. The workspace may be in a mixed "
+                    "state until recovery completes."
+                )
+            else:
+                detail = (
+                    f"{exc} The restore was rolled back; live state is "
+                    "back to its pre-restore condition."
+                )
+            logger.exception(
+                "Full backup restore failed; rollback complete: %s",
+                not rollback_failures,
+            )
+            raise HTTPException(status_code=400, detail=detail) from exc
     except HTTPException:
         raise
     except Exception as exc:
@@ -640,7 +837,8 @@ async def restore_full_backup(backup: UploadFile = File(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     finally:
         shutil.rmtree(temp_root, ignore_errors=True)
-        shutil.rmtree(rollback_root, ignore_errors=True)
+        if not preserve_rollback_root:
+            shutil.rmtree(rollback_root, ignore_errors=True)
 
 
 @router.get("/api/admin/restore/current-pdf")
