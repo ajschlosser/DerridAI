@@ -172,6 +172,9 @@ def serialize_public_record(record: dict[str, Any]) -> dict[str, Any]:
         "metadata_disputes",
         # Review aid: references to other records' reviewed precedents, not scholarly metadata.
         "metadata_precedents_cache",
+        # Same boundary: memory-prefill similarity hints derived from other
+        # records' exemplars are a review aid, never published metadata.
+        "memory_hints",
         # Rebuildable linguistic projections stay outside canonical publication JSONL.
         "nlp_candidates",
         "document_intelligence",
