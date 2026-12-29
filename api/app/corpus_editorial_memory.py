@@ -29,6 +29,7 @@ import hashlib
 import json
 import re
 import uuid
+from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
 from . import experiment
@@ -38,6 +39,7 @@ from .corpus_reviewer_helpers import _second_opinion_owed
 from .enrichment_cycles import (
     PASS_LEARNING_CONTRIBUTION_VERSION,
     PassLearningContributionCache,
+    RecordFingerprintMemo,
     cached_pass_learning,
 )
 from .field_assertions import (
@@ -117,6 +119,13 @@ class EditorialMemoryMixin:
         are actually scheduled for this Record.
         """
         try:
+            # Snapshot the per-Record write counters BEFORE loading rows: a
+            # write landing between snapshot and load necessarily changes the
+            # counter, so any pass-learning entry validated against this
+            # snapshot is recomputed rather than wrongly reused. Bare harness
+            # repos without counters simply skip fingerprint reuse.
+            token_source = getattr(self.repo, "record_write_tokens", None)
+            write_tokens = token_source(build_id) if callable(token_source) else None
             rows = (
                 self.repo.load_records(build_id) if record_ids is None
                 else [row for row in self.repo.get_records(build_id, record_ids) if row is not None]
@@ -642,6 +651,7 @@ class EditorialMemoryMixin:
             "pass_learning": self._pass_learning_summary(
                 [row for row in rows if str(row.get("record_id") or "") != exclude_record_id],
                 metadata_schema, registry_for, alias_rows,
+                build_id=build_id, write_tokens=write_tokens,
             ),
         }
         if include_canonical:
@@ -652,7 +662,8 @@ class EditorialMemoryMixin:
 
     def _pass_learning_summary(
         self, records: list[dict[str, Any]], schema: Any, registry_for: Any,
-        alias_sets: list[dict[str, Any]],
+        alias_sets: list[dict[str, Any]], *,
+        build_id: str = "", write_tokens: dict[str, int] | None = None,
     ) -> dict[str, Any]:
         """pass_learning for one enrichment task, reusing unchanged Records' contributions.
 
@@ -661,6 +672,11 @@ class EditorialMemoryMixin:
         feed the equivalence comparisons) and keyed by each Record's pass-learning
         content fingerprint, so a Record written since the previous task can never be
         served a stale contribution.
+
+        ``build_id`` with ``write_tokens`` (the caller's snapshot taken before the
+        Rows were loaded) additionally reuses each unchanged Record's fingerprint
+        instead of re-serializing it per task; without them the summary behaves
+        exactly as before.
 
         ``alias_sets`` are the exact rows ``registry_for`` was built from: the
         context key must describe the comparison inputs this call actually used, so
@@ -683,13 +699,50 @@ class EditorialMemoryMixin:
                     if cache is None:
                         cache = PassLearningContributionCache()
                         self._pass_learning_cache = cache
+        memo = self._pass_learning_fingerprint_memo(build_id) if build_id and write_tokens is not None else None
         context_source = json.dumps({
             "version": PASS_LEARNING_CONTRIBUTION_VERSION,
             "schema": schema.model_dump(mode="json") if schema is not None else None,
             "aliases": alias_sets,
         }, sort_keys=True, default=str)
         context_key = hashlib.sha256(context_source.encode("utf-8")).hexdigest()
-        return cached_pass_learning(records, schema=schema, registry_for=registry_for, cache=cache, context_key=context_key)
+        return cached_pass_learning(
+            records, schema=schema, registry_for=registry_for, cache=cache, context_key=context_key,
+            fingerprint_memo=memo, write_tokens=write_tokens,
+        )
+
+    def _pass_learning_fingerprint_memo(self, build_id: str) -> RecordFingerprintMemo:
+        """This build's fingerprint memo, created lazily like the contribution cache.
+
+        Memos are per build because they are keyed by Record id, which is only
+        unique within a build. The dict is bounded: past the cap the least
+        recently used build's memo goes, and that build simply recomputes
+        fingerprints until its next task — a performance fallback, never a
+        correctness one.
+        """
+        memos = getattr(self, "_pass_learning_fingerprint_memos", None)
+        if memos is None:
+            memos = OrderedDict()
+            self._pass_learning_fingerprint_memos = memos
+        lock = getattr(self, "_cache_lock", None)
+        if lock is None:
+            return self._pass_learning_memo_slot(memos, build_id)
+        with lock:
+            return self._pass_learning_memo_slot(memos, build_id)
+
+    @staticmethod
+    def _pass_learning_memo_slot(
+        memos: OrderedDict[str, RecordFingerprintMemo], build_id: str,
+    ) -> RecordFingerprintMemo:
+        memo = memos.get(build_id)
+        if memo is None:
+            memo = RecordFingerprintMemo()
+            memos[build_id] = memo
+            while len(memos) > 32:
+                memos.popitem(last=False)
+        else:
+            memos.move_to_end(build_id)
+        return memo
 
 
     def metadata_precedents(

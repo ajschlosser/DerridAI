@@ -444,6 +444,49 @@ class PassLearningContributionCache:
             return len(self._entries)
 
 
+class RecordFingerprintMemo:
+    """Bounded, thread-safe reuse of per-Record pass-learning fingerprints.
+
+    Fingerprinting a Record serializes everything pass learning consumes. An
+    enrichment pass asks for it once per Record per task, which is quadratic
+    across a book-length build even when every contribution is cached. The
+    caller supplies a per-Record write counter (the repository's): an entry
+    whose counter still matches proves the Record saw no committed write since
+    the entry was made, so its fingerprint is reused. Any mismatch, unknown
+    Record, or missing counter falls back to computing, so the memo can only
+    ever skip work, never decide it.
+
+    Entries are small — a counter and a digest — and bounded like the
+    contribution cache; eviction degrades toward recomputation, never toward
+    a stale answer. The memo is keyed by Record id, so a caller that shares a
+    build's Records must keep one memo per build.
+    """
+
+    def __init__(self, max_entries: int = 8192) -> None:
+        self._lock = threading.Lock()
+        self._entries: OrderedDict[str, tuple[int, str]] = OrderedDict()
+        self._max_entries = max(1, int(max_entries))
+
+    def get(self, record_id: str, token: int) -> str | None:
+        with self._lock:
+            entry = self._entries.get(record_id)
+            if entry is None or entry[0] != token:
+                return None
+            self._entries.move_to_end(record_id)
+            return entry[1]
+
+    def put(self, record_id: str, token: int, fingerprint: str) -> None:
+        with self._lock:
+            self._entries[record_id] = (token, fingerprint)
+            self._entries.move_to_end(record_id)
+            while len(self._entries) > self._max_entries:
+                self._entries.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._entries)
+
+
 def cached_pass_learning(
     records: list[dict[str, Any]],
     *,
@@ -451,6 +494,8 @@ def cached_pass_learning(
     registry_for: Any = None,
     cache: PassLearningContributionCache | None = None,
     context_key: str = "",
+    fingerprint_memo: RecordFingerprintMemo | None = None,
+    write_tokens: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """``learn_from_pass`` that reuses per-Record contributions across calls.
 
@@ -458,8 +503,15 @@ def cached_pass_learning(
     ``cache``, each Record's contribution is reused when its content fingerprint and
     the context key match a stored entry, and computed and stored otherwise. This
     turns a full rescan of every Record per enrichment task into per-task
-    fingerprinting plus a cheap fold, which keeps pass learning from becoming
-    quadratic across a book-length build.
+    fingerprinting plus a cheap fold.
+
+    ``fingerprint_memo`` with ``write_tokens`` removes the remaining per-task
+    fingerprint work: a Record whose write counter still matches its memoized
+    entry was not written since that entry, so its fingerprint is reused without
+    re-serializing the Record. The snapshot must be taken before the Rows are
+    loaded — a write between snapshot and load necessarily changes the counter,
+    so the memo entry is missed and recomputed, never wrongly reused. Records
+    without an id, and snapshots without their entry, fall back to computing.
 
     The fold copies rejected examples, but aggregated bucket ``value`` entries
     still alias the contributing candidate's value; the production consumer
@@ -476,7 +528,16 @@ def cached_pass_learning(
     """
     contributions: list[dict[str, Any]] = []
     for record in records:
-        fingerprint = pass_learning_record_fingerprint(record)
+        fingerprint: str | None = None
+        token: int | None = None
+        record_id = str(record.get("record_id") or "")
+        if fingerprint_memo is not None and write_tokens is not None and record_id:
+            token = int(write_tokens.get(record_id) or 0)
+            fingerprint = fingerprint_memo.get(record_id, token)
+        if fingerprint is None:
+            fingerprint = pass_learning_record_fingerprint(record)
+            if token is not None:
+                fingerprint_memo.put(record_id, token, fingerprint)
         contribution = cache.get(context_key, fingerprint) if cache is not None else None
         if contribution is None or contribution.get("version") != PASS_LEARNING_CONTRIBUTION_VERSION:
             contribution = _pass_learning_contribution(record, schema, registry_for)

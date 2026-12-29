@@ -40,7 +40,7 @@ import unicodedata
 import uuid
 import zipfile
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
@@ -897,6 +897,13 @@ class PdfCorpusRepository:
         # idempotent and every writer already migrates, so re-running it on every read
         # of an unchanged payload was most of the cost of loading or saving a corpus.
         self._migration_fixed_points: set[tuple[bytes, bytes]] = set()
+        # Per-Record payload-write counters, maintained in memory and bumped under
+        # _lock by every committed write (save_records, update_record, reconcile).
+        # They let consumers validate cached derivations cheaply: an equal counter
+        # proves no committed write since, a changed one proves the cache may be
+        # stale. Counters reset with the process; a fresh instance starts every
+        # Record at zero, which only ever forces recomputation.
+        self._record_write_tokens: dict[str, dict[str, int]] = {}
         self._metadata_projection_callback: Callable[[str], None] | None = None
         self._initialized_record_databases: dict[str, tuple[int, int, int]] = {}
         # A cold JSONL -> SQLite bootstrap creates the database file before its
@@ -2165,6 +2172,30 @@ class PdfCorpusRepository:
         self._remember_fixed_point(migrated_payload, signature)
         return migrated, migrated_payload
 
+    def _bump_record_write_tokens(self, build_id: str, record_ids: Iterable[str]) -> None:
+        """Count committed payload writes per Record. The caller holds _lock.
+
+        Every committed write of a Record's payload raises its counter, whether
+        the write touched content consumers of the payload read or not; the
+        counter is a change signal, not a content summary.
+        """
+        tokens = self._record_write_tokens.setdefault(build_id, {})
+        for record_id in record_ids:
+            if record_id:
+                tokens[record_id] = tokens.get(record_id, 0) + 1
+
+    def record_write_tokens(self, build_id: str) -> dict[str, int]:
+        """Snapshot of the per-Record payload-write counters, under the repository lock.
+
+        A consumer pairs a snapshot with the Rows it is about to load, taken
+        BEFORE the load: a write landing between snapshot and load necessarily
+        changes the counter, so any cached derivation validated against the
+        snapshot is missed and recomputed rather than wrongly reused. Records
+        absent from the snapshot read as zero and behave the same way.
+        """
+        with self._lock:
+            return dict(self._record_write_tokens.get(build_id) or {})
+
     def save_records(self, build_id: str, records: list[dict[str, Any]]) -> None:
         """Atomically persist the record store.
 
@@ -2216,6 +2247,9 @@ class PdfCorpusRepository:
                 )
                 self._ensure_review_projection(connection, build_id, rebuild=True)
                 connection.commit()
+            self._bump_record_write_tokens(
+                build_id, (str(record.get("record_id") or "") for record in records)
+            )
             self._set_records_projection_state(build_id, dirty=False)
             self._invalidate_review_records_cache(build_id)
         # Semantic maps are System Data. Invalidate by generation in O(1);
@@ -2280,6 +2314,7 @@ class PdfCorpusRepository:
                     raise RuntimeError("Committed Record requires a matching review queue row.")
                 state_version = int(version[0])
                 connection.commit()
+            self._bump_record_write_tokens(build_id, [record_id])
             self._remember_fixed_point(payload, self._schema_signature(self._record_schema(build_id)))
             self._invalidate_review_records_cache(build_id)
         # Committed single-record write (not a per-batch build write): readers may hold stale text.
@@ -2369,6 +2404,11 @@ class PdfCorpusRepository:
             connection,
             [(ordinal, record) for ordinal, record, _payload in changed],
             schema=self._record_schema(build_id),
+        )
+        # Both callers hold _lock; a failed commit after this point only
+        # over-invalidates cached derivations, which recomputes safely.
+        self._bump_record_write_tokens(
+            build_id, (str(record["record_id"]) for _ordinal, record, _payload in changed)
         )
 
     def _reconcile_records_optimistic(

@@ -110,6 +110,93 @@ def test_editorial_memory_retrieves_only_human_confirmed_examples(tmp_path:Path)
     assert 'discourse_role' not in (memory.get('pass_learning') or {}).get('prior_pass', {}).get('inferred_conventions', {})
 
 
+def test_record_write_tokens_count_committed_payload_writes(tmp_path:Path):
+    """Every committed record write raises its token; unchanged records keep theirs.
+
+    Why: the pass-learning fingerprint memo needs a change signal cheaper than
+    the fingerprint itself. The token rises on any committed payload write, so
+    an equal token proves a Record was not written and its cached fingerprint
+    may be reused; a changed one forces exactly that Record to recompute.
+    """
+    rows=[
+        {'record_id':'r1','text':'One.'},
+        {'record_id':'r2','text':'Two.'},
+    ]
+    repo,build=make_build(tmp_path,rows)
+    build_id=build['build_id']
+    assert repo.record_write_tokens(build_id)=={'r1':1,'r2':1}
+
+    def touch_second(records):
+        records[1]['text']='Two, revised.'
+
+    repo.reconcile_records(build_id,touch_second,record_ids=['r1','r2'])
+    assert repo.record_write_tokens(build_id)=={'r1':1,'r2':2}
+
+    # A reconciliation that changes nothing commits nothing.
+    repo.reconcile_records(build_id,lambda records:None,record_ids=['r1','r2'])
+    assert repo.record_write_tokens(build_id)=={'r1':1,'r2':2}
+
+    repo.save_records(build_id, rows)
+    # Counters rise per committed write and never reset: r1 was written twice
+    # (save, save), r2 three times (save, reconcile, save).
+    assert repo.record_write_tokens(build_id)=={'r1':2,'r2':3}
+
+
+def test_editorial_memory_reuses_fingerprints_across_tasks(tmp_path:Path,monkeypatch):
+    """Unchanged Records are not re-fingerprinted for every enrichment task.
+
+    Each task folds the whole build minus itself; before the memo every task
+    re-serialized every Record for its fingerprint, quadratic across the build.
+    """
+    from app import enrichment_cycles as ec
+
+    rows=[
+        {
+            'record_id':f'r{i}',
+            'text':f'Passage {i} about presence.',
+            'discourse_role':'analysis',
+            'metadata_field_status':{
+                'discourse_role':{'status':'model_inferred','method':'llm','confidence':0.8},
+            },
+        }
+        for i in range(1,6)
+    ]
+    repo,build=make_build(tmp_path,rows)
+    build_id=build['build_id']
+    manager=cb.PdfCorpusBuildManager(repo,max_workers=1)
+
+    computed:list[str]=[]
+    original=ec.pass_learning_record_fingerprint
+
+    def counting(record):
+        computed.append(str(record.get('record_id')))
+        return original(record)
+
+    monkeypatch.setattr(ec,'pass_learning_record_fingerprint',counting)
+
+    # Task 1 excludes r1: it fingerprints r2..r5 once.
+    manager._editorial_memory(build_id,rows[0],exclude_record_id='r1')
+    assert computed==['r2','r3','r4','r5']
+    computed.clear()
+
+    # Task 2 excludes r2: only r1, never fingerprinted before, recomputes.
+    manager._editorial_memory(build_id,rows[1],exclude_record_id='r2')
+    assert computed==['r1']
+    computed.clear()
+
+    # Task 3 excludes r3: every Record is memoized; nothing recomputes.
+    manager._editorial_memory(build_id,rows[2],exclude_record_id='r3')
+    assert computed==[]
+    computed.clear()
+
+    # A committed write recomputes exactly the written Record.
+    def touch_third(records):
+        records[0]['stance']='critical'  # record_ids=['r3'] loads only r3
+
+    repo.reconcile_records(build_id,touch_third,record_ids=['r3'])
+    manager._editorial_memory(build_id,rows[3],exclude_record_id='r4')
+    assert computed==['r3']
+
 
 def test_editorial_memory_field_filter_limits_precedents_to_scheduled_fields(tmp_path:Path):
     rows=[
