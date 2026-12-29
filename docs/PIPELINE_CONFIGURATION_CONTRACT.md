@@ -295,7 +295,7 @@ The compatibility surface should additionally expose a small contract identity:
 {
   "pipeline_contract_version": 1,
   "minimum_readable_pipeline_version": 1,
-  "application_version": "0.82.0",
+  "application_version": "0.83.0",
   "strategies": {
     "metadata.deep_extract": {
       "version": 4

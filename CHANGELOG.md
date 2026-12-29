@@ -20,6 +20,16 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 Release history for DerridAI, newest first. Each entry links to the full release note in [`docs/notes/`](docs/notes/). The README describes only the current release.
 
+## 0.83.0 — Haverhill
+
+Haverhill turns Research into a thread-centric workspace with turn-bound evidence
+inspection and deterministic MLA 9 citations, makes generation engine-flexible
+through the OpenAI-compatible transport, delivers a headless corpus CLI bound to
+the shared pipeline contract, hardens Corpus Builder lifecycle and memory
+behavior across the application, and closes the cycle with a documentation
+review, two codebase audits, and a refreshed README family. See
+[0.83.0](docs/notes/0.83.0.md) for the complete release note.
+
 ## 0.82.0 — Gloucester
 
 Gloucester consolidates the rapid post-Fall River work into a release centered on

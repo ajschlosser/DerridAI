@@ -21,8 +21,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-APP_VERSION = "0.82.0"
-APP_CODENAME = "Gloucester"
+APP_VERSION = "0.83.0"
+APP_CODENAME = "Haverhill"
 
 
 _GIT_COMMIT_FILE = Path("/app/git-commit")

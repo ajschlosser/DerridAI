@@ -26,18 +26,18 @@ DerridAI 是一个本地优先、保留来源链的研究环境，用于构建�
 
 DerridAI 也是 **cELF 1.0 — Capta-Enriched Locatable Factum** 的原始参考实现。cELF 是面向 AI 辅助文献研究、保留来源与可追溯性的资讯架构。DerridAI 将来源身份、Record 身份与修订、元数据断言、证据、生成的主张和支持绑定分别保留并可独立审计，而不是把它们压平到不透明的向量库中。
 
-当前版本：**0.82.0 — Gloucester**（[发布说明](docs/notes/0.82.0.md)）。本 README 描述 Gloucester 发布版。
+当前版本：**0.83.0 — Haverhill**（[发布说明](docs/notes/0.83.0.md)）。本 README 描述 Haverhill 发布版。
 
 ## DerridAI 能做什么
 
 - **获取和摄取异构来源。** 可上传 PDF、纯文本、RTF、DOCX、图像和音频；导入 URL 与 Project Gutenberg 内容；也可通过 Corpus Capture 使用 Wikidata、Project Gutenberg、Wikisource 等 provider adapter 发现和获取作品。摄取流程使用针对不同媒体的安全/资源限制，并保留 extractor、tool 与 version 的来源信息。
-- **以媒体感知方式构建语料库。** Corpus Builder 将来源注册、提取/转录、source-unit 映射、结构/分段、富化、Record 构建、审阅与发布分开处理；控制项与证据坐标会随来源媒体变化，而不是把 PDF/页码概念强加到所有来源。
+- **以媒体感知方式构建语料库。** Corpus Builder 将来源注册、提取/转录、source-unit 映射、结构/分段、富化、Record 构建、审阅与发布分开处理；控制项与证据坐标会随来源媒体变化，而不是把 PDF/页码概念强加到所有来源。同一工作流也可以通过原生 corpus CLI 以无界面（headless）方式运行，它会为每次构建冻结 pipeline 绑定并写入可重现性清单。
 - **保留 cELF 来源链和字段权威。** 规范化的 `FieldAssertion` 会分别记录 derivation、evaluation、authority、value state、confidence、evidence、actor/model、稳定字段身份和 Record revision。人工确认不会抹去模型或确定性来源。
 - **在证据上下文中审阅 Record。** 审阅者可以编辑文本与元数据、检查 source span 与其他 Record 的证据、比较修订、使用语义图与关系视图、接受或拒绝建议，并以可审计的决定发布内容。
 - **使用可配置的元数据 schema 与已审阅先例。** Schema 定义稳定字段、类型、受控值、证据/审阅规则、POS/NER 提示、字段作用域、模型指引和检索策略。已审阅示例可作为有界、带证据链接的后续富化先例，但不会取代当前审阅者决定。
 - **可选的 Document Intelligence。** Provider-neutral 的派生分析层可加入实体、共指、引语说话人信息与语义关系。镜像内置小型英语和法语 spaCy 模型；其他经过摘要校验的语言包由管理员管理；隔离的 BookNLP worker 仍可作为英语增强。此类标注是可重建分析，而非来源证据或语料库权威。
 - **搜索派生投影而不混淆规范语料库。** ChromaDB 存放可重建的语义/搜索投影和缓存，可使用 embedded 或 HTTP-server 模式。适当场景下支持 dense、lexical、MMR、reciprocal-rank fusion、过滤、语言路由和有界 cross-encoder reranking。
-- **运行以证据为基础的 Research/RAG。** Research 支持混合检索、reranking、selected-evidence 模式、证据预算、可选的 Record-size-aware 检索规模、流式/可取消生成、确定性引用渲染、claim/support 持久化、claim 验证、response/claim memory 与 LLM grading。来源链不完整的 Record 不会被悄悄当作有效证据。
+- **运行以证据为基础的 Research/RAG。** Research 支持混合检索、reranking、selected-evidence 模式、证据预算、可选的 Record-size-aware 检索规模、流式/可取消生成、确定性引用渲染、claim/support 持久化、claim 验证、response/claim memory 与 LLM grading。Research 会话按 thread 组织，带有与 turn 绑定的证据检查、显式的后续提问范围限定，以及确定性 MLA 9 引用。来源链不完整的 Record 不会被悄悄当作有效证据。
 - **发布可移植研究网站。** Works 可导出不可变静态快照，提供 Works/Record 浏览、元数据过滤、本地注释、关键词/语义/混合搜索、浏览器就绪向量或本地 Transformers.js 索引、由读者配置的生成 provider，以及以证据为基础的 Research。生成答案中的确定性内联引用会链接到相应证据。
 - **检查和配置 AI pipeline。** Pipeline Studio 区分服务器拥有的 workflow purpose、strategy family 与 scholarly effect；显示类型化阶段输入/输出、解析后的 wiring、版本化定义与 assignment、trace、scope/latency/complexity 指标、检索调优参数、非持久化比较和固定案例 benchmark。来源链/权威 gate 仍是结构性约束。
 - **为不同任务提供明确的 API transport。** REST 负责 command 与 mutation；只读的 cELF-aware GraphQL façade 负责组合类型化读取；经过认证的 WebSocket plane 发送实时操作通知。实时消息绝不是规范状态，客户端可通过 REST/GraphQL 重新同步。
@@ -48,15 +48,15 @@ DerridAI 也是 **cELF 1.0 — Capta-Enriched Locatable Factum** 的原始参考
 
 ## 当前 `master`
 
-下面的摘要描述 Gloucester 发布版。
+下面的摘要描述 Haverhill 发布版。
 
-- **Corpus Builder 现在采用渐进式“设置 → 构建 → 审阅 → 发布”工作流。** 支持有界并发富化、明确的语料库拓扑和 Record 大小选择、可恢复且修订感知的审阅、持久的 Record 本地审阅队列、针对发布阻塞项的聚焦修复会话、可重复元数据组、音频说话人分配，以及在已验证准备过程中进行安全文本审阅。
-- **元数据与证据处理减少了模型工作，同时保留更严格的语义。** 确定性/候选优先路由、语义身份与值等价、经过支持验证的 evidence cascade v2、结构化输出修复/重试分类，以及增量 Metadata Memory/示例协调，降低了延迟，同时不允许检索相关性或畸形输出自行成为证据。
-- **Pipeline Studio 显式建模可执行计算。** 服务器拥有的用途、策略家族、学术效果、类型化端口、解析后的 wiring、阶段 trace、范围/复杂度指标、可调检索参数和非持久化比较，现已覆盖更多 Search、Research、审阅者证据、recovery、分段和富化路径。
-- **Works 可以发布可移植研究网站。** 静态导出结合 DerridAI SDK 与专用 Vue runtime，提供浏览、注释、浏览器语义索引、读者配置的 provider，以及将引用绑定回证据的 Research，同时不会把导出物变成规范语料库状态。
-- **实时失效与渐进加载正在替代更多轮询和整页空白刷新。** Works、Record、Search、Research、Response Library、Languages、Relationships、Accounts/Roles、Metadata Memory 等界面会保留可用内容、隔离失败、提供局部重试，并丢弃过期响应。
-- **前端继续退出 legacy runtime。** 由 router 管理的导航、Vue 承载的对话框与通知、共享 domain/state 模块、Pinia slice，以及拆出的 provider/search/compare/workspace helper 都在降低耦合；剩余兼容代码保持隔离。
-- **cELF 与开发基础设施进一步收紧。** 规范保持产品中立，并以 profile/provenance 为中心，采用更通用的 `EvidenceRef` 定位语义；关键代码边界新增架构图；CI/pre-push 选择、仓库卫生与版权头检查也得到加强。
+- **Research 成为一个 thread 工作区。** 按日期分组的持久 thread 取代孤立运行；每个 turn 只有一个检查控件，带来源绑定的证据与 claim 检查，加上 thread 内搜索、所有者范围的 pin、导出、turn 比较和显式的后续提问范围限定。回答以确定性方式按 MLA 9 引用，并生成 Works Cited。
+- **Research grounding 更严格。** 用户意图优先于推断范围，显式多作品范围得到遵守，固定证据留在其预设内，生成契约——输出形状、证据标记、不足可追溯性——在回答被接受前验证。
+- **生成对引擎灵活。** Ollama 原生或任何 OpenAI 兼容端点（例如本地 Basalt 服务器）都可以驱动生成，带中性的推理努力设置，而 embeddings 留在 Ollama——现在默认为 qwen3-embedding:0.6b，bge-m3 作为可直接替换的后备。
+- **Corpus Builder 干净取消，也可 headless 运行。** 协作式取消触及每个无界构建 pass，Document Intelligence 的 "none" 配置得到遵守，实时进度命名实际运行的 pass，原生 corpus CLI 从冻结的 pipeline 绑定生成可重现性清单。
+- **内存与生命周期加固贯穿整个应用。** Chroma、Research 和 Response Library 扫描有界且分页，job 历史按需加载，单次同步准入是原子的，取消无竞态，两轮代码审计修复了所有源区域的正确性与来源缺陷。
+- **前端是 router-first 且渐进加载。** router 拥有的导航覆盖每个工作区，渐进加载在刷新期间保留可用内容，状态所有权按域划分并按账户隔离浏览器，响应式失效取代 DOM 扫描，legacy runtime 已完全退役。
+- **文档与审计闭合了周期。** 文档审查纠正了过时契约并记录了已交付的 Research 需求（PRD-RES-020…025），legacy DOM 基线已重新生成，AGENTS.md 已更新，12 种语言的 README 家族已同步。
 
 完整功能参考见 [用户指南](docs/USER_GUIDE.md)。
 
