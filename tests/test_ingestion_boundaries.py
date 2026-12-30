@@ -42,6 +42,7 @@ except ImportError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
 from app import corpus_builder as cb
+from app import corpus_repository as cr
 from app import source_audio as audio
 from app import source_gutenberg as gutenberg
 from app import source_safety as safety
@@ -227,7 +228,7 @@ def test_checkpoint_io_is_build_scoped_and_deletion_cannot_resurrect(tmp_path, m
     second = repo.create_build({"asset_id": build["asset_id"]})
     writing = threading.Event()
     release = threading.Event()
-    original = cb._json_write
+    original = cr._json_write
 
     def write(path, payload):
         if path == repo.build_checkpoint_path(build["build_id"], "slow"):
@@ -235,7 +236,7 @@ def test_checkpoint_io_is_build_scoped_and_deletion_cannot_resurrect(tmp_path, m
             assert release.wait(10)
         return original(path, payload)
 
-    monkeypatch.setattr(cb, "_json_write", write)
+    monkeypatch.setattr(cr, "_json_write", write)
     with ThreadPoolExecutor(max_workers=3) as pool:
         checkpoint = pool.submit(repo.save_checkpoint, build["build_id"], "slow", {"version": 1})
         try:
@@ -261,18 +262,18 @@ def test_checkpoint_failure_releases_build_admission(tmp_path, monkeypatch):
     repo, build = install_review_build(tmp_path, {"text": "Reviewed source."})
     bid = build["build_id"]
     repo.save_checkpoint(bid, "resume", {"version": 1})
-    original = cb._json_write
+    original = cr._json_write
 
     def fail(path, payload):
         if path == repo.build_checkpoint_path(bid, "resume"):
             raise OSError("checkpoint failure")
         return original(path, payload)
 
-    monkeypatch.setattr(cb, "_json_write", fail)
+    monkeypatch.setattr(cr, "_json_write", fail)
     with pytest.raises(OSError, match="checkpoint failure"):
         repo.save_checkpoint(bid, "resume", {"version": 2})
     assert repo.load_checkpoint(bid, "resume") == {"version": 1}
-    monkeypatch.setattr(cb, "_json_write", original)
+    monkeypatch.setattr(cr, "_json_write", original)
     with ThreadPoolExecutor(max_workers=1) as pool:
         pool.submit(repo.save_checkpoint, bid, "resume", {"version": 3}).result(timeout=5)
     assert PdfCorpusRepository(repo.root).load_checkpoint(bid, "resume") == {"version": 3}
@@ -457,7 +458,7 @@ def test_rtf_ingest_versions_its_contract_and_bypasses_legacy_assets(tmp_path):
 
 @pytest.mark.parametrize("kind", ["docx", "rtf", "image"])
 def test_oversized_sources_fail_before_extractors(monkeypatch, tmp_path, kind):
-    monkeypatch.setattr(cb, "settings", replace(cb.settings, pdf_max_upload_mb=0))
+    monkeypatch.setattr(cr, "settings", replace(cb.settings, pdf_max_upload_mb=0))
     with pytest.raises(ValueError, match="size limit"):
         PdfCorpusRepository(tmp_path).save_asset(b"payload", filename=f"source.{kind}")
 

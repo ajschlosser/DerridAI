@@ -909,6 +909,7 @@ def test_editing_or_deleting_a_saved_schema_never_changes_an_existing_build(tmp_
 
     import app.system_store as system_store_module
     from app import corpus_builder as cb
+    from app import corpus_repository as corpus_repository_module
     from app.persistence import SQLiteSystemRepository
 
     schemas = SchemaStore(tmp_path)
@@ -931,6 +932,7 @@ def test_editing_or_deleting_a_saved_schema_never_changes_an_existing_build(tmp_
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     # field_names() prepends the locked core fields to the schema's own fields.
     pinned_fields = [*ms.CORE_FIELDS, "mood", "ideas", "year_mentioned"]

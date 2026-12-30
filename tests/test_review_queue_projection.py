@@ -35,6 +35,7 @@ from test_review_queues import cb, install_repo, ready_record
 # isort: split
 # The fixture module sets api on sys.path before importing the application.
 from app import corpus_queue_projection
+from app import corpus_repository as cr
 from app import corpus_review_queue as queue
 from app.corpus_reviewer_helpers import _present_for_reviewer
 from app.metadata_schema import default_schema
@@ -1014,7 +1015,7 @@ def _scoped_coordination_benchmark(tmp_path, monkeypatch, scope, samples):
 
     monkeypatch.setattr(repo, "_decode_migrated", decode)
     original_stage = repo._stage_asset
-    original_json = cb._json_write
+    original_json = cr._json_write
     admitted = threading.Event()
 
     def delay():
@@ -1031,7 +1032,7 @@ def _scoped_coordination_benchmark(tmp_path, monkeypatch, scope, samples):
         return original_json(path, payload)
 
     monkeypatch.setattr(repo, "_stage_asset", stage)
-    monkeypatch.setattr(cb, "_json_write", write)
+    monkeypatch.setattr(cr, "_json_write", write)
     for mode in ("coarse_comparison", "scoped"):
         durations = []
         phase_samples = []

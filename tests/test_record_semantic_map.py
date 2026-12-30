@@ -34,6 +34,7 @@ except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
 from app import corpus_builder as cb
+from app import corpus_repository as corpus_repository_module
 from app.config import APP_VERSION
 from app.nlp_annotations import ANNOTATION_VERSION, _engine_version, text_digest
 from app.persistence import SQLiteSystemRepository
@@ -272,6 +273,7 @@ def test_hot_record_map_reads_do_not_reload_or_rewalk_the_build(
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     rows = _records()
@@ -310,6 +312,7 @@ def test_graph_overview_defers_record_node_and_work_projection_indexing(
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     repo.save_records(build_id, _records())
@@ -415,6 +418,7 @@ def test_a_generation_race_surfaces_as_unavailable_never_as_missing(tmp_path, mo
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     repo.save_records(build_id, _records())
@@ -441,6 +445,7 @@ def test_an_unknown_record_is_still_a_missing_scope_not_a_race(tmp_path, monkeyp
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     repo.save_records(build_id, _records())
@@ -456,6 +461,7 @@ def test_an_unknown_scope_read_does_not_strand_the_build_dirty(tmp_path, monkeyp
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     repo.save_records(build_id, _records())
@@ -485,6 +491,7 @@ def test_a_cold_record_read_loads_the_build_only_once(tmp_path, monkeypatch):
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     repo.save_records(build_id, _records())
@@ -509,6 +516,7 @@ def test_a_transient_race_recovers_on_the_second_attempt(tmp_path, monkeypatch):
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     repo.save_records(build_id, _records())
@@ -538,6 +546,7 @@ def test_a_work_read_expands_only_that_works_row(tmp_path, monkeypatch):
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     rows = _records()
@@ -602,6 +611,7 @@ def test_a_work_read_computes_only_that_works_projections(tmp_path, monkeypatch)
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     rows = _records()
@@ -639,6 +649,7 @@ def test_a_reassigned_record_moves_between_work_projections(tmp_path, monkeypatc
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     rows = _records()
@@ -670,6 +681,7 @@ def test_a_node_read_expands_only_that_nodes_row(tmp_path, monkeypatch):
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
     monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     manager, repo, build_id = _manager(tmp_path)
     repo.save_records(build_id, _records())
