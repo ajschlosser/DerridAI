@@ -86,6 +86,7 @@ import { useCorpusBuildLifecycleController } from "../features/corpus-builder/co
 import { useCorpusReviewNavigation } from "../features/corpus-builder/composables/useCorpusReviewNavigation";
 import { useCorpusPublicationRemediation } from "../features/corpus-builder/composables/useCorpusPublicationRemediation";
 import { useCorpusBuilderDrafts } from "../features/corpus-builder/composables/useCorpusBuilderDrafts";
+import { useCorpusSourceBlocks } from "../features/corpus-builder/composables/useCorpusSourceBlocks";
 import { useAuthStore } from "../stores/auth";
 import {
   useCorpusReviewRecords,
@@ -105,7 +106,6 @@ import {
 } from "../features/corpus-builder/domain/workspace";
 import {
   editableRecordMetadata,
-  evidenceCandidateFieldNames,
   reviewableMetadataFieldNames,
 } from "../features/corpus-builder/domain/recordMetadata";
 import { useCorpusPublication } from "../features/corpus-builder/composables/useCorpusPublication";
@@ -909,72 +909,29 @@ watch(
   { immediate: true },
 );
 
-function normalizedEvidenceWords(value: string) {
-  return new Set(
-    value
-      .toLocaleLowerCase()
-      .split(/[^\p{L}\p{N}]+/u)
-      .map((item) => item.trim())
-      .filter((item) => item.length > 2),
-  );
-}
-
-function evidenceBlockForSelection(selectedText: string) {
-  const selected = selectedText.replace(/\s+/g, " ").trim().toLocaleLowerCase();
-  if (!selectedRecord.value || !selected) return null;
-  const allowedIds = new Set((selectedRecord.value.source_block_ids || []).map(String));
-  const candidates = sourceBlocks.value.filter((block) => allowedIds.has(String(block.block_id)));
-  const exact = candidates.find((item) =>
-    String(item.text || "")
-      .replace(/\s+/g, " ")
-      .toLocaleLowerCase()
-      .includes(selected),
-  );
-  if (exact) return exact;
-  const wanted = normalizedEvidenceWords(selected);
-  let best: (typeof candidates)[number] | null = null;
-  let score = 0;
-  for (const item of candidates) {
-    const words = normalizedEvidenceWords(String(item.text || ""));
-    const overlap = [...wanted].filter((word) => words.has(word)).length;
-    const next = wanted.size ? overlap / wanted.size : 0;
-    if (next > score) {
-      score = next;
-      best = item;
-    }
-  }
-  return score >= 0.45 ? best : null;
-}
-
-/**
- * "Save and use selected text as evidence": one optimistic save of the value together with the
- * nearest source block as its evidence. The reviewer stays on the metadata tab and the field
- * list moves on to the next value awaiting review.
- */
-async function resolveMetadataWithSelectionEvidence(
-  field: string,
-  value: unknown,
-  selectedText: string,
-) {
-  if (loadedSourceBlockContext !== sourceBlockContext.value) {
-    const context = sourceBlockContext.value;
-    try {
-      await refreshBlocks(context, ++sourceBlockRequestVersion, true);
-    } catch (exc: unknown) {
-      setMessage(exc instanceof Error ? exc.message : String(exc), "error");
-      return;
-    }
-    if (sourceBlockContext.value !== context || loadedSourceBlockContext !== context) return;
-  }
-  const block = evidenceBlockForSelection(selectedText);
-  if (!block?.block_id) {
-    // Nothing in this record matches the selection: keep the value, say why, and bind no evidence.
-    setMessage(i18n.t("pdf_corpus.selection_no_matching_block"), "error");
-    await resolveMetadataField(field, value);
-    return;
-  }
-  await resolveMetadataField(field, value, String(block.block_id));
-}
+const {
+  resolveMetadataWithSelectionEvidence,
+  evidenceBlockIds,
+  evidenceCandidateFields,
+  visibleBlocks,
+  invalidateSourceBlockLoads,
+} = useCorpusSourceBlocks({
+  currentBuild,
+  selectedRecord,
+  selectedBuildId,
+  selectedAssetId,
+  selectedEvidenceField,
+  selectedSchema,
+  sourceBlocks,
+  focusView,
+  workspaceMode,
+  reviewWorkspaceMode,
+  reviewInspectorTab,
+  getUser: () => auth.user,
+  resolveMetadataField,
+  setMessage,
+  t: (key, fallback) => i18n.t(key, fallback),
+});
 
 /** The reviewer answers from their own knowledge: the decision records them, not a source span, as the source. */
 async function resolveMetadataWithHumanSource(field: string, value: unknown, note: string) {
@@ -1038,39 +995,6 @@ function acknowledgeRecordSourceWarning(dontShowAgain = false) {
   if (dontShowAgain) hideSourceWarnings();
   recordSourceWarningOpen.value = false;
 }
-const evidenceBlockIds = computed(() => {
-  if (!selectedRecord.value) return new Set<string>();
-  if (selectedEvidenceField.value) {
-    const info = selectedRecord.value.metadata_evidence?.[selectedEvidenceField.value];
-    return new Set(allEvidenceBlockIds(info));
-  }
-  return new Set(
-    Object.values(selectedRecord.value.metadata_evidence || {}).flatMap((info) =>
-      allEvidenceBlockIds(info),
-    ),
-  );
-});
-const evidenceCandidateFields = computed(() => {
-  const record = selectedRecord.value;
-  if (!record) return [];
-  return evidenceCandidateFieldNames(
-    record as unknown as Record<string, unknown>,
-    currentBuild.value?.schema || selectedSchema.value,
-  );
-});
-const visibleBlocks = computed(() => {
-  const record = selectedRecord.value;
-  const ids = new Set(
-    [
-      ...(record?.source_block_ids || []),
-      ...(record?.source_unit_ids || []),
-      ...((record?.source_spans || [])
-        .map((span) => span.source_unit_id || span.block_id)
-        .filter(Boolean) as string[]),
-    ].map(String),
-  );
-  return sourceBlocks.value.filter((block) => ids.has(block.block_id));
-});
 // Repeated short lines (running heads) are found across the visible page's text, read only when
 // the clean-up dialog opens: queue rows never carry full text.
 const cleanupPageTexts = ref<string[]>([]);
@@ -1805,80 +1729,9 @@ function offerFirstSourceProblem(rows: CorpusQueueRow[]) {
   }
 }
 
-const sourceBlocksActive = computed(
-  () =>
-    ((focusView.value ||
-      (workspaceMode.value === "review" && reviewWorkspaceMode.value === "record")) &&
-      (reviewInspectorTab.value === "evidence" || reviewInspectorTab.value === "source")) ||
-    (!focusView.value &&
-      workspaceMode.value === "review" &&
-      reviewWorkspaceMode.value === "source"),
-);
-let sourceBlockRequestVersion = 0;
-let loadedSourceBlockContext = "";
 onBeforeUnmount(() => {
-  ++sourceBlockRequestVersion;
+  invalidateSourceBlockLoads();
 });
-const sourceBlockContext = computed(() =>
-  JSON.stringify([
-    auth.user?.id,
-    selectedBuildId.value,
-    selectedAssetId.value,
-    selectedRecord.value?.record_id,
-    selectedRecord.value?.record_revision,
-    selectedRecord.value?.source_block_ids,
-    selectedRecord.value?.source_unit_ids,
-    selectedRecord.value?.source_spans,
-  ]),
-);
-async function refreshBlocks(context: string, requestVersion: number, explicitDemand = false) {
-  const buildId = selectedBuildId.value;
-  const assetId = selectedAssetId.value;
-  const record = selectedRecord.value;
-  const recordId = record?.record_id;
-  const ids = [
-    ...(record?.source_block_ids || []),
-    ...(record?.source_unit_ids || []),
-    ...((record?.source_spans || [])
-      .map((span) => span.source_unit_id || span.block_id)
-      .filter(Boolean) as string[]),
-  ]
-    .map(String)
-    .filter((id, index, all) => all.indexOf(id) === index);
-  if (!selectedAssetId.value || !ids.length) {
-    sourceBlocks.value = [];
-    loadedSourceBlockContext = context;
-    return;
-  }
-  const result = await corpusBuilderApi.blocks(assetId, 0, Math.min(1000, ids.length), ids);
-  if (
-    selectedBuildId.value === buildId &&
-    selectedAssetId.value === assetId &&
-    selectedRecord.value?.record_id === recordId &&
-    sourceBlockContext.value === context &&
-    (sourceBlocksActive.value || explicitDemand) &&
-    sourceBlockRequestVersion === requestVersion
-  ) {
-    sourceBlocks.value = result.items;
-    loadedSourceBlockContext = context;
-  }
-}
-watch(
-  [sourceBlocksActive, sourceBlockContext],
-  ([active, context], previous) => {
-    const requestVersion = ++sourceBlockRequestVersion;
-    if (context !== previous?.[1]) {
-      sourceBlocks.value = [];
-      loadedSourceBlockContext = "";
-    }
-    if (!active || loadedSourceBlockContext === context) return;
-    void refreshBlocks(context, requestVersion).catch((exc: unknown) => {
-      if (sourceBlockRequestVersion === requestVersion && sourceBlocksActive.value)
-        setMessage(exc instanceof Error ? exc.message : String(exc), "error");
-    });
-  },
-  { immediate: true },
-);
 async function ensureReviewHydrated(preferredId = "") {
   if (!selectedBuildId.value || !currentBuild.value || awaitingManifestReview.value) return;
   const expected = Number(
@@ -2679,7 +2532,7 @@ onMounted(() => {
 onDeactivated(() => {
   suspendedByWorkspace = true;
   ++routeReviewRequest;
-  ++sourceBlockRequestVersion;
+  invalidateSourceBlockLoads();
   detachReviewShortcut();
   cancelReviewHydrationRetry();
   stopPolling();
