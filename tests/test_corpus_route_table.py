@@ -24,10 +24,16 @@ byte-for-byte: the frontend corpus clients, the path-keyed second-opinion
 middleware, and the admin-only route policy all depend on the exact route
 table.
 
-This test pins the full ``(method, path, handler name, deprecated)`` table
-and the single-tag invariant. An endpoint may be added, removed, or renamed
-only deliberately; update this pin in the same change that does so.
+This test pins the full ``(method, path, handler name, deprecated)`` table —
+with multiplicity, so a route accidentally registered twice cannot cancel
+itself out the way a set comparison would — and the single-tag invariant.
+Registration order is deliberately not pinned: the composed workspace
+routers may be arranged freely as long as every URL survives. An endpoint
+may be added, removed, or renamed only deliberately; update this pin in the
+same change that does so.
 """
+
+from collections import Counter
 
 from app.routers import corpus as corpus_routes
 
@@ -50,14 +56,14 @@ def _walk_endpoints(routes):
 
 
 def _route_table(router):
-    entries = set()
+    entries = []
     for route in _walk_endpoints(router.routes):
         for method in sorted(route.methods - {"HEAD", "OPTIONS"}):
-            entries.add((method, route.path, route.name, bool(route.deprecated)))
-    return entries
+            entries.append((method, route.path, route.name, bool(route.deprecated)))
+    return sorted(entries)
 
 
-EXPECTED_CORPUS_ROUTES = frozenset({
+EXPECTED_CORPUS_ROUTES = (
     ('DELETE', '/api/pdf/assets/{asset_id}', 'delete_pdf_asset', False),
     ('DELETE', '/api/pdf/corpus-builds/{build_id}', 'delete_pdf_corpus_build', False),
     ('DELETE', '/api/pdf/corpus-builds/{build_id}/editorial-memory', 'reset_pdf_corpus_editorial_memory', False),
@@ -170,13 +176,14 @@ EXPECTED_CORPUS_ROUTES = frozenset({
     ('POST', '/api/pdf/metadata-schemas/import', 'import_metadata_schema', False),
     ('POST', '/api/pdf/metadata-schemas/preview', 'preview_metadata_schema_group', False),
     ('PUT', '/api/pdf/metadata-schemas/{schema_id}', 'update_metadata_schema', False),
-})
+)
 
 
 def test_corpus_route_table_is_pinned():
     actual = _route_table(corpus_routes.router)
-    missing = sorted(EXPECTED_CORPUS_ROUTES - actual)
-    unexpected = sorted(actual - EXPECTED_CORPUS_ROUTES)
+    expected = sorted(EXPECTED_CORPUS_ROUTES)
+    missing = sorted((Counter(expected) - Counter(actual)).elements())
+    unexpected = sorted((Counter(actual) - Counter(expected)).elements())
     assert not missing and not unexpected, (
         "The corpus route table drifted from its pin. Missing (removed, renamed, "
         f"or moved without keeping the URL): {missing}. Unexpected (new or "
