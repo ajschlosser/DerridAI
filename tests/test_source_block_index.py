@@ -24,7 +24,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from app import source_block_index as index
+from app.source import source_block_index as index
 
 
 def write_blocks(path, rows):

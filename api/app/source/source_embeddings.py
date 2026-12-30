@@ -29,7 +29,7 @@ import logging
 from collections.abc import Callable, Iterator
 from typing import Any, cast
 
-from .config import settings
+from ..config import settings
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +110,7 @@ class SourceEmbeddingProjection:
 
     def __init__(self, store: Any | None = None, *, collection_name: str = COLLECTION_NAME) -> None:
         if store is None:
-            from .chroma_store import ChromaStore
+            from ..chroma_store import ChromaStore
 
             store = ChromaStore()
         self.store = store

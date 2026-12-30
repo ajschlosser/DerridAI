@@ -31,7 +31,7 @@ sys.path.insert(0, str(ROOT / "api"))
 
 from app.models import PdfCorpusBuildCreate
 from app.raster_quality import noise_from_effective_dpi
-from app.source_quality import assess_extracted_source
+from app.source.source_quality import assess_extracted_source
 from app.text_noise import (
     DEFAULT_NOISE_THRESHOLD,
     annotate_records,

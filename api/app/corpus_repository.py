@@ -75,7 +75,7 @@ from .metadata.metadata_schema import MetadataSchema
 from .operation_events import note_corpus_build, note_resource_changed
 from .page_markers import DETECTOR_VERSION as PAGE_DETECTOR_VERSION
 from .persistence_errors import PersistenceBusyError
-from .source_quality import assess_extracted_source
+from .source.source_quality import assess_extracted_source
 from .system_store import system_store
 
 
@@ -233,7 +233,7 @@ class PdfCorpusRepository:
     ) -> dict[str, Any]:
         if not data:
             raise ValueError("The uploaded source was empty.")
-        from .source_media import (
+        from .source.source_media import (
             clamp_illegibility,
             content_suffix_for,
             declared_text_charset,
@@ -241,8 +241,12 @@ class PdfCorpusRepository:
             infer_initial_metadata,
             media_type_for,
         )
-        from .source_quality import page_source_quality_report
-        from .source_safety import check_size, executable_version, extraction_provenance
+        from .source.source_quality import page_source_quality_report
+        from .source.source_safety import (
+            check_size,
+            executable_version,
+            extraction_provenance,
+        )
 
         check_size(data, settings.pdf_max_upload_mb * 1024 * 1024)
         illegibility = clamp_illegibility(source_illegibility)
@@ -402,7 +406,7 @@ class PdfCorpusRepository:
         digest, divides prose blocks deterministically (text conserved), and remembers where it
         came from. Choosing ``default`` returns the asset this one was derived from, if any.
         """
-        from .source_quality import page_source_quality_report
+        from .source.source_quality import page_source_quality_report
         from .unit_policy import apply_unit_policy, normalize_policy
 
         resolved = normalize_policy(policy)
@@ -486,7 +490,7 @@ class PdfCorpusRepository:
         audio_diarization: bool = True,
         charset: str = "",
     ) -> dict[str, Any]:
-        from .source_media import (
+        from .source.source_media import (
             extract_non_pdf,
             infer_initial_metadata,
             png_text_metadata,
@@ -595,7 +599,7 @@ class PdfCorpusRepository:
             return self._load_block_rows(asset_id)
 
     def load_selected_blocks(self, asset_id: str, block_ids: list[str]) -> list[dict[str, Any]]:
-        from .source_block_index import load_selected_blocks
+        from .source.source_block_index import load_selected_blocks
 
         if not block_ids:
             return []
@@ -649,7 +653,7 @@ class PdfCorpusRepository:
 
     def apply_page_estimate(self, asset_id: str, *, words_per_page: int, one_record_per_page: bool) -> dict[str, Any]:
         """Rebuild estimated pages from a reviewer-chosen word length. Printed pages are left alone."""
-        from .source_text import (
+        from .source.source_text import (
             MAX_WORDS_PER_PAGE,
             MIN_WORDS_PER_PAGE,
             blocks_from_word_groups,
@@ -803,7 +807,7 @@ class PdfCorpusRepository:
         skip_fields: list[str] | None = None,
     ) -> dict[str, Any]:
         """Persist explicit source metadata decisions without changing extracted source text."""
-        from .source_text import MANIFEST_FIELDS
+        from .source.source_text import MANIFEST_FIELDS
 
         allowed = set(MANIFEST_FIELDS) | {"original_language", "document_is_translation"}
         unknown = (set(metadata) | set(skip_fields or [])) - allowed

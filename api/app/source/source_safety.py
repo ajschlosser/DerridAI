@@ -140,7 +140,7 @@ def executable_version(name: str) -> str:
 def extraction_provenance(
     extractor: str, *, contract: str = "source-extraction-v2"
 ) -> dict:
-    from .config import APP_VERSION
+    from ..config import APP_VERSION
 
     return {
         "contract": contract,

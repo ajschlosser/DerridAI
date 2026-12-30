@@ -53,7 +53,7 @@ from .pipelines.metadata_prefill import (
     resolve_prefill_plan,
 )
 from .semantic_identity import canonical_value_key
-from .source_embeddings import SourceEmbeddingProjection
+from .source.source_embeddings import SourceEmbeddingProjection
 
 logger = logging.getLogger(__name__)
 

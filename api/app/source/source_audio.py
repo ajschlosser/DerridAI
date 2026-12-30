@@ -83,8 +83,8 @@ def probe_audio(path: Path) -> float:
 
 def transcribe_entire_file(path: Path) -> dict[str, Any]:
     """Transcribe the whole file and request both segment and word timestamps."""
+    from ..system_store import system_store
     from .source_identity import CaptureError, CaptureErrorCode
-    from .system_store import system_store
 
     config = system_store.audio_transcription_settings(include_key=True)
     api_key = str(config.get("api_key") or "").strip()
@@ -622,7 +622,7 @@ def _clock(seconds: float) -> str:
 
 def _audio_service_provenance() -> dict[str, str]:
     """Persist the configured transcription endpoint/model, never its credential."""
-    from .system_store import system_store
+    from ..system_store import system_store
 
     config = system_store.audio_transcription_settings(include_key=False)
     return {

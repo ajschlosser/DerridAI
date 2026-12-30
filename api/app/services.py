@@ -26,7 +26,7 @@ from .job_llm import LLMJobManager
 from .job_rag import RAGJobManager
 from .job_tools import LLMToolJobManager
 from .job_upsert import UpsertJobManager
-from .source_capture import CorpusCaptureService
+from .source.source_capture import CorpusCaptureService
 
 # Process-wide service objects. Keeping construction in one module makes route
 # ownership explicit while preserving the application's current singleton

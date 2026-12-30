@@ -23,8 +23,8 @@ from unittest.mock import patch
 
 import httpx
 from app import gutenberg_catalogue
-from app import source_gutenberg as source_gutenberg
 from app.gutenberg_catalogue import GutenbergOfflineService
+from app.source import source_gutenberg as source_gutenberg
 
 
 def test_archive_state_is_resumable_without_downloading_archive(tmp_path: Path):

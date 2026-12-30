@@ -29,13 +29,13 @@ import sqlite3
 import httpx
 import pytest
 from _capture_support import author, http_for, json_response, no_rate_gate
-from app import source_gutenberg as sg
 from app.gutenberg_catalogue import (
     GutenbergOfflineService,
     parse_gutenberg_contributors,
 )
-from app.source_identity import CaptureError, CaptureErrorCode, CaptureOptions
-from app.source_provider import DiscoveryReport
+from app.source import source_gutenberg as sg
+from app.source.source_identity import CaptureError, CaptureErrorCode, CaptureOptions
+from app.source.source_provider import DiscoveryReport
 
 pytestmark = pytest.mark.unit
 

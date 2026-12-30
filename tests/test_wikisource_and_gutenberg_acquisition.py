@@ -34,9 +34,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import source_gutenberg as sg  # noqa: E402
-from app import source_wikisource as ws  # noqa: E402
-from app.source_text import html_to_text  # noqa: E402
+from app.source import source_gutenberg as sg  # noqa: E402
+from app.source import source_wikisource as ws  # noqa: E402
+from app.source.source_text import html_to_text  # noqa: E402
 
 CONTENTS = """
 <div class="ws-noexport ws-header noprint"><a href="/wiki/Prev">←</a> The Book by An Author <a>→</a></div>

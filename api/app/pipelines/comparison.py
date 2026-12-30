@@ -242,7 +242,7 @@ def comparison_source_projection() -> Any:
     """Rebuildable source-unit embeddings for comparison, never scholarly evidence."""
 
     from ..services import store
-    from ..source_embeddings import SourceEmbeddingProjection
+    from ..source.source_embeddings import SourceEmbeddingProjection
 
     return SourceEmbeddingProjection(store)
 

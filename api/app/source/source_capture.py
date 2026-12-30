@@ -28,7 +28,7 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-from .capture_store import CaptureStore, now_iso
+from ..capture_store import CaptureStore, now_iso
 from .source_identity import (
     CAPTURE_CONTRACT_VERSION,
     CaptureError,
@@ -72,7 +72,7 @@ def default_provider_factory(provider: str, cancelled: Cancelled) -> SourceProvi
 
 def default_registrar(acquired: AcquiredSource) -> dict[str, Any]:
     """Register through the same SourceDocument path as uploads, URLs and single library imports."""
-    from .corpus_builder import pdf_corpus_repository
+    from ..corpus_builder import pdf_corpus_repository
 
     asset = pdf_corpus_repository.save_asset(
         acquired.data,

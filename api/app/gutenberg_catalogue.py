@@ -35,7 +35,7 @@ import httpx
 
 from . import operation_events
 from .config import settings
-from .source_identity import PersonName, fold, normalize_languages
+from .source.source_identity import PersonName, fold, normalize_languages
 
 CATALOGUE_URL = "https://www.gutenberg.org/cache/epub/feeds/pg_catalog.csv"
 ARCHIVE_URL = "https://www.gutenberg.org/cache/epub/feeds/txt-files.tar.zip"
@@ -791,7 +791,7 @@ class GutenbergOfflineService:
                 """,
                 (row["normalized_name"], row["birth_year"], row["death_year"]),
             ).fetchall()
-        from .source_identity import ResolvedAuthor
+        from .source.source_identity import ResolvedAuthor
 
         canonical = str(row["name"])
         if "," in canonical:

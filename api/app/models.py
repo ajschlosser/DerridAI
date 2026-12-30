@@ -597,7 +597,7 @@ class PdfAssetMetadataPatch(BaseModel):
 
     @model_validator(mode="after")
     def validate_decisions(self) -> PdfAssetMetadataPatch:
-        from .source_text import MANIFEST_FIELDS
+        from .source.source_text import MANIFEST_FIELDS
 
         allowed = set(MANIFEST_FIELDS) | {"original_language", "document_is_translation"}
         unknown = (set(self.metadata) | set(self.skip_fields)) - allowed

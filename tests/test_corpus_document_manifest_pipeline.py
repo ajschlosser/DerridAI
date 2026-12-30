@@ -42,7 +42,7 @@ from app.pipelines.corpus_document_manifest import (
 from app.pipelines.defaults import built_in_assignment, built_in_pipeline
 from app.pipelines.manager import pipeline_manager
 from app.pipelines.service import PipelineService, pipeline_hash
-from app.source_audio import spans_from_transcript
+from app.source.source_audio import spans_from_transcript
 
 BUILT_IN = ("corpus.document_manifest.current", 1)
 REQUEST = {"provider": "ollama", "model": "primary-model"}

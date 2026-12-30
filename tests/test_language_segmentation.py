@@ -34,7 +34,7 @@ from app.sentence_boundaries import (  # noqa: E402
     clean_boundary,
     snap_boundaries_to_sentences,
 )
-from app.source_text import html_to_text, leading_speaker  # noqa: E402
+from app.source.source_text import html_to_text, leading_speaker  # noqa: E402
 from app.unit_policy import apply_unit_policy  # noqa: E402
 
 

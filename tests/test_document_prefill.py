@@ -131,7 +131,7 @@ def test_extract_is_safe_when_models_are_missing(monkeypatch):
 def test_ingest_prefills_the_work_metadata_with_labelled_provenance(tmp_path, monkeypatch):
     from app import corpus_builder as cb
     from app import nlp_annotations
-    from app.source_text import apply_deterministic_ingest_metadata
+    from app.source.source_text import apply_deterministic_ingest_metadata
 
     monkeypatch.setattr(nlp_annotations, "load_pipeline", lambda language: None)  # patterns only: model-independent
     repo = cb.PdfCorpusRepository(tmp_path / "repo")

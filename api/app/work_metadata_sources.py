@@ -24,7 +24,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from .source_safety import SOURCE_URL_MAX_REDIRECTS, validate_source_url_target
+from .source.source_safety import SOURCE_URL_MAX_REDIRECTS, validate_source_url_target
 
 SOURCE_TYPE_ALIASES = {
     "monograph": "book",

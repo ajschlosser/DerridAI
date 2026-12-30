@@ -240,8 +240,8 @@ from .semantic_identity_store import (
     review_registry,
 )
 from .sentence_boundaries import snap_boundaries_to_sentences
-from .source_embeddings import SourceEmbeddingProjection
-from .source_quality import page_source_quality_report
+from .source.source_embeddings import SourceEmbeddingProjection
+from .source.source_quality import page_source_quality_report
 from .structured_completion import (
     StructuredAttemptContext,
     StructuredAttemptOutcome,
@@ -1810,7 +1810,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         result["pdf_metadata"] = metadata
         result["source_asset_id"] = asset["asset_id"]
         result["sampled_block_ids"] = [block["block_id"] for block in chosen]
-        from .source_media import apply_deterministic_ingest_metadata
+        from .source.source_media import apply_deterministic_ingest_metadata
         return apply_deterministic_ingest_metadata(result, asset)
 
     def _catalog_enrich_manifest(self, manifest: dict[str, Any], request: dict[str, Any], build_id: str) -> dict[str, Any]:

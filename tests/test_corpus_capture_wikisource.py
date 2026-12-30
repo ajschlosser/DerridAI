@@ -26,10 +26,10 @@ from __future__ import annotations
 import httpx
 import pytest
 from _capture_support import author, http_for, json_response, no_rate_gate
-from app import source_wikisource as ws
-from app.source_identity import CaptureOptions
-from app.source_provider import DiscoveryReport
-from app.source_text import html_to_text
+from app.source import source_wikisource as ws
+from app.source.source_identity import CaptureOptions
+from app.source.source_provider import DiscoveryReport
+from app.source.source_text import html_to_text
 
 pytestmark = pytest.mark.unit
 

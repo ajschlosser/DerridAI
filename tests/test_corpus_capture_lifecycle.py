@@ -26,8 +26,8 @@ from __future__ import annotations
 import pytest
 from _capture_support import FakeProvider, FakeRegistrar, author, candidate
 from app.capture_store import CaptureStore
-from app.source_capture import CorpusCaptureService
-from app.source_identity import CaptureError, CaptureErrorCode, CaptureOptions
+from app.source.source_capture import CorpusCaptureService
+from app.source.source_identity import CaptureError, CaptureErrorCode, CaptureOptions
 
 pytestmark = pytest.mark.unit
 

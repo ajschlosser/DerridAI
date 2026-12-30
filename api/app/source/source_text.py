@@ -24,7 +24,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
-from .language_segmentation import looks_like_speaker_start
+from ..language_segmentation import looks_like_speaker_start
 from .source_safety import check_size, safe_xml, validate_docx, validate_rtf
 
 MANIFEST_FIELDS = (
@@ -149,7 +149,7 @@ def prose_to_blocks(
     when no printed sequence exists. Otherwise pages are an explicit word-count estimate.
     ``detection_out`` receives the method and its provenance.
     """
-    from . import page_markers
+    from .. import page_markers
 
     text, stripped_prefix = strip_line_frame(text)
     if detection_out is not None and stripped_prefix:
@@ -672,7 +672,7 @@ def infer_initial_metadata(
         values["gutenberg_id"] = int(catalog["gutenberg_id"])
 
     # Front-matter pre-fill: exact patterns ("computed") and a statistical tagger ("nlp_derived").
-    from .document_prefill import extract, guess_language
+    from ..document_prefill import extract, guess_language
 
     # Use the bounded deterministic detector only when stronger source/catalogue
     # metadata did not provide a language.  This remains an assertion for review,

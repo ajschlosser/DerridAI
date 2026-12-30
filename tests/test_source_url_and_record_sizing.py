@@ -23,7 +23,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app.models import PdfCorpusRecordSizing  # noqa: E402
-from app.source_gutenberg import fetch_source_url  # noqa: E402
+from app.source.source_gutenberg import fetch_source_url  # noqa: E402
 
 
 def _response(payload):
@@ -35,8 +35,8 @@ def _response(payload):
 
 def test_wikisource_page_url_uses_mediawiki_api_not_page_scrape():
     payload = {"parse": {"title": "Père Goriot", "text": "<p>Balzac</p>"}}
-    with patch("app.source_gutenberg.httpx.get", return_value=_response(payload)) as get, patch(
-        "app.source_gutenberg.httpx.stream"
+    with patch("app.source.source_gutenberg.httpx.get", return_value=_response(payload)) as get, patch(
+        "app.source.source_gutenberg.httpx.stream"
     ) as stream:
         data, name, kind = fetch_source_url("https://en.wikisource.org/wiki/P%C3%A8re_Goriot", max_bytes=10_000)
     stream.assert_not_called()
@@ -47,7 +47,7 @@ def test_wikisource_page_url_uses_mediawiki_api_not_page_scrape():
 
 
 def test_wikisource_api_error_is_a_user_error():
-    with patch("app.source_gutenberg.httpx.get", return_value=_response({"error": {"info": "no such page"}})):
+    with patch("app.source.source_gutenberg.httpx.get", return_value=_response({"error": {"info": "no such page"}})):
         with pytest.raises(ValueError, match="no such page"):
             fetch_source_url("https://en.wikisource.org/wiki/Nope", max_bytes=10_000)
 
@@ -109,8 +109,8 @@ def test_upstream_http_errors_are_reported_as_bad_gateway_not_server_faults():
 
 def test_wikisource_subpage_urls_use_the_api():
     payload = {"parse": {"title": "Balzac/Preface", "text": "<p>x</p>"}}
-    with patch("app.source_gutenberg.httpx.get", return_value=_response(payload)) as get, patch(
-        "app.source_gutenberg.httpx.stream"
+    with patch("app.source.source_gutenberg.httpx.get", return_value=_response(payload)) as get, patch(
+        "app.source.source_gutenberg.httpx.stream"
     ) as stream:
         _, name, _ = fetch_source_url("https://en.wikisource.org/wiki/Balzac/Preface", max_bytes=10_000)
     stream.assert_not_called()

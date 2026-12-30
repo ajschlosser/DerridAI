@@ -115,7 +115,7 @@ def search_project_gutenberg(query: str, limit: int = 12) -> list[dict[str, Any]
         return []
     limit = max(1, min(30, int(limit)))
     try:
-        from .gutenberg_catalogue import gutenberg_offline
+        from ..gutenberg_catalogue import gutenberg_offline
         if gutenberg_offline.status()["search_ready"]:
             return gutenberg_offline.search(text, limit)
     except Exception:
@@ -128,7 +128,7 @@ def load_gutenberg_etext(etext_id: int) -> tuple[str, dict[str, Any]]:
     if etext_id < 1:
         raise ValueError("Choose a Project Gutenberg text.")
     try:
-        from .gutenberg_catalogue import gutenberg_offline
+        from ..gutenberg_catalogue import gutenberg_offline
 
         # Local exact eText first; otherwise one verified, bounded download of that eText.
         # The full local collection is optional and never a precondition for importing one book.
@@ -443,7 +443,7 @@ class GutenbergProvider:
     def __init__(self, http: ProviderHttp, catalogue: Any = None) -> None:
         self.http = http
         if catalogue is None:
-            from .gutenberg_catalogue import gutenberg_offline
+            from ..gutenberg_catalogue import gutenberg_offline
 
             catalogue = gutenberg_offline
         self.catalogue = catalogue

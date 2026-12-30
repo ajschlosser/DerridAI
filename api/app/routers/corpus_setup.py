@@ -55,7 +55,7 @@ from ..models import (
     PdfSourceUrlImport,
 )
 from ..pdf_tools import extract_pdf_text
-from ..source_media import (
+from ..source.source_media import (
     fetch_source_url,
     load_gutenberg_etext,
     search_project_gutenberg,
@@ -99,7 +99,7 @@ def _attach_wikisource_scans(asset: dict[str, Any], data: bytes, url: str) -> di
     try:
         from urllib.parse import urlparse
 
-        from ..source_wikisource import is_wikisource_host
+        from ..source.source_wikisource import is_wikisource_host
 
         parsed = urlparse(url)
         host = parsed.hostname or ""
@@ -112,8 +112,11 @@ def _attach_wikisource_scans(asset: dict[str, Any], data: bytes, url: str) -> di
     if not is_wikisource_host(host):
         return asset
     try:
-        from ..source_provider import ProviderHttp
-        from ..source_wikisource import fetch_wikisource_scans, scan_targets_from_html
+        from ..source.source_provider import ProviderHttp
+        from ..source.source_wikisource import (
+            fetch_wikisource_scans,
+            scan_targets_from_html,
+        )
 
         targets = scan_targets_from_html(data.decode("utf-8", errors="replace"))
         if not targets:
@@ -182,7 +185,7 @@ async def create_pdf_asset(
     if page_number_detection not in {"auto", "auto_llm", "off"}:
         raise HTTPException(status_code=422, detail="page_number_detection must be auto, auto_llm, or off")
     try:
-        from ..source_safety import MAX_SOURCE_BYTES
+        from ..source.source_safety import MAX_SOURCE_BYTES
 
         max_bytes = settings.pdf_max_upload_mb * 1024 * 1024
         if not str(file.filename or "").lower().endswith(".pdf") and file.content_type != "application/pdf":

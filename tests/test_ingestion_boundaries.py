@@ -43,14 +43,14 @@ except ImportError:
 
 from app import corpus_builder as cb
 from app import corpus_repository as cr
-from app import source_audio as audio
-from app import source_gutenberg as gutenberg
-from app import source_safety as safety
 from app.corpus_builder import PdfCorpusRepository, _image_bytes_to_pdf
 from app.corpus_segmentation import _construct_records
 from app.rag import _citation_strings
-from app.source_media import detect_media_kind, extract_non_pdf
-from app.source_text import docx_to_text, rtf_to_text
+from app.source import source_audio as audio
+from app.source import source_gutenberg as gutenberg
+from app.source import source_safety as safety
+from app.source.source_media import detect_media_kind, extract_non_pdf
+from app.source.source_text import docx_to_text, rtf_to_text
 from test_human_overrides_and_reruns import install_review_build
 
 
@@ -811,7 +811,7 @@ def test_transcript_cannot_silently_drop_provider_text():
 
 
 def test_png_script_metadata_is_inert_text():
-    from app.source_text import png_text_metadata
+    from app.source.source_text import png_text_metadata
     from PIL.PngImagePlugin import PngInfo
 
     metadata = PngInfo()

@@ -1503,7 +1503,7 @@ class ReviewActionsMixin:
             MISSING_SOURCE_DOCUMENT,
             execute_evidence_recovery,
         )
-        from .source_embeddings import SourceEmbeddingProjection
+        from .source.source_embeddings import SourceEmbeddingProjection
 
         evidence = record.get("metadata_evidence") if isinstance(record.get("metadata_evidence"), dict) else {}
         pending = [
@@ -1560,7 +1560,7 @@ class ReviewActionsMixin:
         from .pipelines.manager import pipeline_manager
         from .pipelines.models import PipelineDefinition
         from .pipelines.store import pipeline_store
-        from .source_embeddings import SourceEmbeddingProjection
+        from .source.source_embeddings import SourceEmbeddingProjection
 
         value, blocks = self._evidence_candidates(build_id, record_id, field)
         record = self.repo.get_record(build_id, record_id)

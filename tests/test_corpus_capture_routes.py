@@ -35,8 +35,8 @@ from app.capture_store import CaptureStore
 from app.job_capture import CaptureJobManager
 from app.persistence import SQLiteJobRepository
 from app.routers import sources as routes
-from app.source_capture import CorpusCaptureService
-from app.source_identity import CaptureOptions
+from app.source.source_capture import CorpusCaptureService
+from app.source.source_identity import CaptureOptions
 from fastapi import HTTPException
 from pydantic import ValidationError
 

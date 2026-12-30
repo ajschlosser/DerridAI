@@ -32,9 +32,9 @@ from ..celf_queries.access import AccessContext, NotFound
 from ..corpus_builder import pdf_corpus_builds, pdf_corpus_repository
 from ..http_auth import request_user, require_admin
 from ..services import capture_jobs, capture_service, capture_store
-from ..source_identity import CaptureError, CaptureErrorCode, CaptureOptions
-from ..source_provider import ProviderHttp
-from ..source_registry import list_sources
+from ..source.source_identity import CaptureError, CaptureErrorCode, CaptureOptions
+from ..source.source_provider import ProviderHttp
+from ..source.source_registry import list_sources
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["corpus-sources"])
@@ -71,7 +71,7 @@ def _not_found(what: str) -> HTTPException:
 def source_providers() -> dict[str, Any]:
     """Provider capabilities; the Wikisource project list is discovered, never hard-coded in the browser."""
     from ..gutenberg_catalogue import gutenberg_offline
-    from ..source_wikisource import discover_projects
+    from ..source.source_wikisource import discover_projects
 
     status = gutenberg_offline.status()
     projects = discover_projects()
@@ -95,7 +95,7 @@ def source_providers() -> dict[str, Any]:
 @router.get("/api/corpus/authors/search")
 def search_authors(q: str = Query(min_length=1, max_length=200), language: str = Query(default="en", pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$"), limit: int = Query(default=10, ge=1, le=20)) -> dict[str, Any]:
     from ..gutenberg_catalogue import gutenberg_offline
-    from ..source_wikidata import search_authors as wikidata_search
+    from ..source.source_wikidata import search_authors as wikidata_search
 
     # A local Gutenberg hit is enough to resolve an author without any provider
     # network. Only fall back to Wikidata when the local catalogue has no match.
@@ -126,7 +126,7 @@ def _get_capture(capture_id: str) -> dict[str, Any]:
 @router.post("/api/corpus/captures")
 def create_capture(body: CaptureCreate, request: Request) -> dict[str, Any]:
     from ..gutenberg_catalogue import gutenberg_offline
-    from ..source_wikidata import resolve_author
+    from ..source.source_wikidata import resolve_author
 
     try:
         identity_id = str(body.identity_id or "")

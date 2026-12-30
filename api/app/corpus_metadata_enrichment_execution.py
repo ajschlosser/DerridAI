@@ -124,7 +124,7 @@ from .pipelines.evidence_recovery import (
     execute_evidence_recovery,
 )
 from .run_guidance import find_guidance_matches, format_group_guidance
-from .source_embeddings import SourceEmbeddingProjection
+from .source.source_embeddings import SourceEmbeddingProjection
 
 logger = logging.getLogger(__name__)
 

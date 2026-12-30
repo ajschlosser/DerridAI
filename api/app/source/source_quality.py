@@ -26,7 +26,7 @@ import unicodedata
 from collections import Counter
 from typing import Any
 
-from .text_noise import (
+from ..text_noise import (
     DEFAULT_NOISE_THRESHOLD,
     fuse_record_noise,
     score_text_noise,

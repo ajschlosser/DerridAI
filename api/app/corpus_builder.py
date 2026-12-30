@@ -156,8 +156,12 @@ from .page_markers import (
 from .semantic_content_graph import (
     build_semantic_content_graph as build_semantic_content_graph,
 )
-from .source_embeddings import SourceEmbeddingProjection as SourceEmbeddingProjection
-from .source_quality import page_source_quality_report as page_source_quality_report
+from .source.source_embeddings import (
+    SourceEmbeddingProjection as SourceEmbeddingProjection,
+)
+from .source.source_quality import (
+    page_source_quality_report as page_source_quality_report,
+)
 from .structured_json import (
     StructuredJsonTruncatedError as StructuredJsonTruncatedError,
 )

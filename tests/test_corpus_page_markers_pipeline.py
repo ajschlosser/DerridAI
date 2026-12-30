@@ -34,7 +34,6 @@ from pathlib import Path
 import pytest
 from app import corpus_build_manager as cbm
 from app import corpus_builder as cb
-from app import source_text
 from app.pipelines import manager as manager_module
 from app.pipelines import store as store_module
 from app.pipelines.corpus_page_markers import (
@@ -44,6 +43,7 @@ from app.pipelines.corpus_page_markers import (
 from app.pipelines.defaults import built_in_assignment, built_in_pipeline
 from app.pipelines.manager import pipeline_manager
 from app.pipelines.service import PipelineService, pipeline_hash
+from app.source import source_text
 
 BUILT_IN = ("corpus.page_markers.current", 1)
 REQUEST = {"provider": "ollama", "model": "primary-model"}

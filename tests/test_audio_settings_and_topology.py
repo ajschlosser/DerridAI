@@ -23,8 +23,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app import corpus_segmentation as seg  # noqa: E402
-from app import source_audio  # noqa: E402
 from app.routers import system as system_routes  # noqa: E402
+from app.source import source_audio  # noqa: E402
 from app.system_store import system_store  # noqa: E402
 
 

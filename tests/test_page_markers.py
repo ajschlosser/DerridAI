@@ -24,7 +24,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app import page_markers as pm  # noqa: E402
-from app import source_text as st  # noqa: E402
+from app.source import source_text as st  # noqa: E402
 
 PAGE = ("The philosophical text continues at length across this page, developing its argument. " * 6).strip()
 

@@ -30,7 +30,6 @@ from pathlib import Path
 
 import pytest
 from app import corpus_builder as cb
-from app import source_block_index
 from app.chroma_store import encode_metadata
 from app.field_assertions import current_assertion_by_name
 from app.metadata import metadata_exemplar_projection as projection
@@ -38,6 +37,7 @@ from app.metadata.metadata_exemplar_retrieval import ChromaMetadataExemplarIndex
 from app.metadata.metadata_exemplars import reviewed_values
 from app.persistence import SQLiteSystemRepository
 from app.reviewer_context import current_reviewer
+from app.source import source_block_index
 from test_metadata_exemplar_projection import FakeRepo, _patch_quiet
 from test_progressive_metadata_retrieval import exemplar
 from test_review_queues import install_repo, ready_record

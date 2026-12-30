@@ -23,8 +23,8 @@ import json
 import pytest
 from app import llm_tools
 from app.models import PdfAssetLanguagePatch, PdfLlmRequest
-from app.source_identity import CaptureError, CaptureOptions, ResolvedAuthor
-from app.source_text import infer_initial_metadata
+from app.source.source_identity import CaptureError, CaptureOptions, ResolvedAuthor
+from app.source.source_text import infer_initial_metadata
 from pydantic import ValidationError
 
 
@@ -105,7 +105,7 @@ def test_capture_language_defaults_only_from_one_authoritative_original_language
 
 
 def test_audio_spans_use_time_locators_without_page_semantics():
-    from app.source_audio import spans_from_transcript
+    from app.source.source_audio import spans_from_transcript
 
     blocks = spans_from_transcript(
         {
