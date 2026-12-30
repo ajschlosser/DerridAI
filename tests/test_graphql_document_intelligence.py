@@ -35,8 +35,10 @@ from app.celf_queries import document_intelligence_reads  # noqa: E402
 from app.celf_queries import source_documents as document_queries
 from app.celf_queries.access import AccessContext, AccessDenied  # noqa: E402
 from app.corpus_builder import PdfCorpusRepository  # noqa: E402
-from app.routers import corpus as corpus_routes  # noqa: E402
-from app.routers import corpus_setup  # noqa: E402
+from app.routers import (
+    corpus_semantics,  # noqa: E402
+    corpus_setup,  # noqa: E402
+)
 from app.routers import sources as source_routes  # noqa: E402
 
 USERS = {
@@ -157,7 +159,7 @@ def gql(query: str, variables: dict | None = None, *, cookie: str = "admin-cooki
 def build_intelligence(monkeypatch):
     service = BuildIntelligence()
     monkeypatch.setattr(document_intelligence_reads, "pdf_corpus_builds", service)
-    monkeypatch.setattr(corpus_routes, "pdf_corpus_builds", service)
+    monkeypatch.setattr(corpus_semantics, "pdf_corpus_builds", service)
     return service
 
 

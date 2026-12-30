@@ -48,8 +48,8 @@ from app.auth import auth_store  # noqa: E402
 from app.celf_queries import access as access_module  # noqa: E402
 from app.celf_queries import corpus_records as corpus_queries  # noqa: E402
 from app.celf_queries import vector_records as vector_queries  # noqa: E402
-from app.routers import corpus as corpus_routes  # noqa: E402
 from app.routers import (
+    corpus_build,  # noqa: E402
     corpus_common,  # noqa: E402
     corpus_metadata,  # noqa: E402
     corpus_review,  # noqa: E402
@@ -621,7 +621,7 @@ def test_resume_route_passes_only_explicit_execution_overrides(build, monkeypatc
     def resume(target, payload, *, resolve_provider):
         submitted.append((target, payload, resolve_provider))
         return {"build_id": target, "status": "queued"}
-    monkeypatch.setattr(corpus_routes.pdf_corpus_builds, "resume", resume)
+    monkeypatch.setattr(corpus_build.pdf_corpus_builds, "resume", resume)
     response = _call("POST", f"/api/pdf/corpus-builds/{build_id}/resume", json={
         "model": "replacement", "stage_limits": {"discourse_num_predict": 1234},
     })

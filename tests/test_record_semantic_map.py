@@ -692,7 +692,7 @@ def test_a_node_read_expands_only_that_nodes_row(tmp_path, monkeypatch):
 
 def test_the_rerun_endpoint_maps_projection_contention_to_unavailable(monkeypatch):
     """The rerun ends with a graph read: contention there is retryable, not missing."""
-    from app.routers import corpus as corpus_routes
+    from app.routers import corpus_semantics as corpus_routes
     from fastapi import HTTPException
 
     class ContendingBuilds:
