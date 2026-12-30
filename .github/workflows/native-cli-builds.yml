@@ -88,7 +88,9 @@ jobs:
           --manifest dist/cli/${{ matrix.target }}/onefile/binary-manifest-${{ matrix.target }}-onefile.json
 
       - name: Verify artifact checksum against its manifest
-        run: python -c "import json, sys; from pathlib import Path; sys.path.insert(0, 'api'); from app.corpus_binary_manifest import sha256_file; root = Path('dist/cli/${{ matrix.target }}/onefile'); manifest = json.loads((root / 'binary-manifest-${{ matrix.target }}-onefile.json').read_text(encoding='utf-8')); artifact = root / manifest['artifact_path']; actual = sha256_file(artifact); assert actual == manifest['sha256'], 'checksum mismatch for ' + str(artifact); print('Verified ' + manifest['artifact'] + ' ' + actual)"
+        run: >-
+          python scripts/verify_cli_artifact.py
+          --manifest dist/cli/${{ matrix.target }}/onefile/binary-manifest-${{ matrix.target }}-onefile.json
 
       - name: Upload native binary artifacts
         uses: actions/upload-artifact@v4

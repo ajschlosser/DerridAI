@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -114,3 +115,66 @@ def test_build_driver_rejects_a_target_that_mismatches_the_host():
     )
     assert completed.returncode == 2
     assert "does not match build host" in completed.stderr
+
+
+def _run_verify_cli_artifact(manifest_path: Path):
+    return subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).resolve().parents[1] / "scripts" / "verify_cli_artifact.py"),
+            "--manifest",
+            str(manifest_path),
+        ],
+        capture_output=True,
+        text=True,
+    )
+
+
+VERIFY_FIXTURE_PAYLOAD = b"verified-fixture\x00\x01"
+
+
+def _write_fixture_manifest(tmp_path: Path, sha256: str) -> Path:
+    artifact = tmp_path / "derridai-linux-x86_64"
+    artifact.write_bytes(VERIFY_FIXTURE_PAYLOAD)
+    manifest_path = tmp_path / "binary-manifest-linux-x86_64-onefile.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "artifact": artifact.name,
+                "artifact_path": artifact.name,
+                "sha256": sha256,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return manifest_path
+
+
+def test_verify_cli_artifact_accepts_a_matching_checksum(tmp_path):
+    manifest_path = _write_fixture_manifest(
+        tmp_path, hashlib.sha256(VERIFY_FIXTURE_PAYLOAD).hexdigest()
+    )
+
+    completed = _run_verify_cli_artifact(manifest_path)
+
+    assert completed.returncode == 0
+    assert "Verified" in completed.stdout
+
+
+def test_verify_cli_artifact_rejects_a_checksum_mismatch(tmp_path):
+    manifest_path = _write_fixture_manifest(tmp_path, "0" * 64)
+
+    completed = _run_verify_cli_artifact(manifest_path)
+
+    assert completed.returncode == 1
+    assert "Checksum mismatch" in completed.stderr
+
+
+def test_verify_cli_artifact_rejects_a_missing_artifact(tmp_path):
+    manifest_path = _write_fixture_manifest(tmp_path, "0" * 64)
+    (tmp_path / "derridai-linux-x86_64").unlink()
+
+    completed = _run_verify_cli_artifact(manifest_path)
+
+    assert completed.returncode == 1
+    assert "missing" in completed.stderr

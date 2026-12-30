@@ -139,6 +139,15 @@ def test_routine_ci_still_runs_the_backend_regression_suite():
     assert "pytest" in text
 
 
+def test_both_build_paths_gate_artifacts_behind_checksum_verification():
+    # One shared script verifies artifacts in both workflows, so the check
+    # cannot drift between the manual and release build paths.
+    for name in ("native-cli-builds.yml", "release-binaries.yml"):
+        steps = _load(name)["jobs"]["build"]["steps"]
+        text = "\n".join(str(step.get("run", "")) for step in steps)
+        assert "scripts/verify_cli_artifact.py" in text
+
+
 def test_installer_offers_only_supported_targets():
     text = (REPO_ROOT / "scripts" / "install-derridai.sh").read_text(encoding="utf-8")
     offered = set(re.findall(r'target="([a-z0-9-]+)"', text))
