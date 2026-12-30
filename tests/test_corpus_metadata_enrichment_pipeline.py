@@ -32,6 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from app import corpus_build_manager as cbm
 from app import corpus_builder as cb
 from app.corpus_metadata_enrichment_execution import _materialized_family_fingerprint
 from app.llm_failures import ProviderRequestError
@@ -93,7 +94,7 @@ def _provider(monkeypatch, replies: dict[str, list[object]]):
             raise reply
         return reply
 
-    monkeypatch.setattr(cb, "chat_complete", fake_chat_complete)
+    monkeypatch.setattr(cbm, "chat_complete", fake_chat_complete)
     return calls
 
 
@@ -419,7 +420,7 @@ def test_concurrent_family_calls_share_provider_and_keep_separate_run_ledgers(
         assert release.wait(5)
         return VALID
 
-    monkeypatch.setattr(cb, "chat_complete", provider)
+    monkeypatch.setattr(cbm, "chat_complete", provider)
     tasks = [("discourse", PROMPT, Answer, 512, SCHEMA)]
 
     def execute():

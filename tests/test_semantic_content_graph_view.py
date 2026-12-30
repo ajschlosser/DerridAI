@@ -16,6 +16,7 @@
 
 import time
 
+from app import corpus_build_manager as cbm
 from app.semantic_content_graph import (
     VIEW_MAX_EDGES,
     VIEW_MAX_NODES,
@@ -161,7 +162,7 @@ def test_manager_reuses_graph_until_records_change(tmp_path, monkeypatch):
     monkeypatch.setattr(manager.repo, "save_build", lambda *args, **kwargs: durable_writes.append("build"))
     calls = []
     real = cb.build_semantic_content_graph
-    monkeypatch.setattr(cb, "build_semantic_content_graph", lambda *a, **k: calls.append(1) or real(*a, **k))
+    monkeypatch.setattr(cbm, "build_semantic_content_graph", lambda *a, **k: calls.append(1) or real(*a, **k))
 
     first = manager.semantic_content_graph_view(build["build_id"], node_limit=1)
     manager.semantic_content_graph_view(build["build_id"], query="trace")

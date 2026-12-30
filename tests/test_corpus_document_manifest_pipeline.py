@@ -30,6 +30,7 @@ import json
 from pathlib import Path
 
 import pytest
+from app import corpus_build_manager as cbm
 from app import corpus_builder as cb
 from app.corpus_llm_helpers import _stage_limits
 from app.pipelines import manager as manager_module
@@ -122,7 +123,7 @@ def _provider(monkeypatch, replies: dict[str, list[object]]):
             raise reply
         return reply
 
-    monkeypatch.setattr(cb, "chat_complete", fake_chat_complete)
+    monkeypatch.setattr(cbm, "chat_complete", fake_chat_complete)
     return calls
 
 

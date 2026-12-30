@@ -86,6 +86,7 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
+from app import corpus_build_manager as cbm
 from app import corpus_builder as cb  # noqa: E402
 from app.config import APP_VERSION  # noqa: E402
 
@@ -588,7 +589,7 @@ class _Harness:
         build.pop("finished_at", None)
         self.repo.save_build(build)
         self.provider = shared_provider if shared_provider is not None else InstrumentedProvider()
-        monkeypatch.setattr(cb, "chat_complete", self.provider)
+        monkeypatch.setattr(cbm, "chat_complete", self.provider)
         self._runners: list[_PassRunner] = []
 
     def start_pass(self, request: dict[str, Any] | None = None) -> _PassRunner:
@@ -980,7 +981,7 @@ def test_shared_provider_capacity_is_authoritative_across_builds(make_harness, m
     # singleton that other tests share. Both builds resolve through it, so
     # they still see one shared capacity pool.
     fresh_coordinator = ConcurrencyCoordinator()
-    monkeypatch.setattr(cb, "capacity_coordinator", fresh_coordinator)
+    monkeypatch.setattr(cbm, "capacity_coordinator", fresh_coordinator)
     fresh_coordinator.set_limit("provider_generation", f"profile:{profile_id}", 3)
     base_request = {
         "provider": "openai-compatible",

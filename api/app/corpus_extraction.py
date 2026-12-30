@@ -282,7 +282,8 @@ def extract_source_document(
         doc.close()
 
 
-# Source-to-Record pagination helpers: how extracted content becomes pages.
+# Embed a reviewer-supplied image as a one-page PDF so it can travel through
+# the same OCR path as document pages.
 def _image_bytes_to_pdf(data: bytes, filename: str) -> bytes:
     from .source_safety import validate_image
 

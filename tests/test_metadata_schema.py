@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 
 import pytest
+from app import corpus_build_manager as cbm
 from app import metadata_schema as ms
 from app.corpus_metadata import (
     ATTRIBUTION_EVIDENCE_FIELDS,
@@ -931,7 +932,7 @@ def test_editing_or_deleting_a_saved_schema_never_changes_an_existing_build(tmp_
     system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
-    monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(cbm, "system_store", store)
     monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     # field_names() prepends the locked core fields to the schema's own fields.

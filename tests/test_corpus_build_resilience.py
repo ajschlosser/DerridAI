@@ -39,6 +39,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
+from app import corpus_build_manager as cbm
 from app.persistence_errors import PersistenceBusyError
 
 # Isolate Corpus Builder tests from optional vector-store dependencies.  The
@@ -132,7 +133,7 @@ def test_chat_json_repairs_malformed_json_before_spending_a_retry(monkeypatch, t
         calls.append(kwargs)
         return '{"boundaries": [],}'
 
-    monkeypatch.setattr(cb, "chat_complete", fake_chat_complete)
+    monkeypatch.setattr(cbm, "chat_complete", fake_chat_complete)
     manager = cb.PdfCorpusBuildManager(cb.PdfCorpusRepository(tmp_path / "repo"), max_workers=1)
     result = manager._chat_json(
         {"provider": "ollama", "model": "test"},
@@ -158,7 +159,7 @@ def test_chat_json_retries_cutoff_with_distinct_prompt_and_larger_budget(monkeyp
             )
         return '{"boundaries": []}'
 
-    monkeypatch.setattr(cb, "chat_complete", fake_chat_complete)
+    monkeypatch.setattr(cbm, "chat_complete", fake_chat_complete)
     manager = cb.PdfCorpusBuildManager(cb.PdfCorpusRepository(tmp_path / "repo"), max_workers=1)
     result = manager._chat_json(
         {"provider": "ollama", "model": "test"},
@@ -184,7 +185,7 @@ def test_chat_json_retries_malformed_output_then_validates(monkeypatch, tmp_path
             return "not json at all"
         return '{"boundaries": []}'
 
-    monkeypatch.setattr(cb, "chat_complete", fake_chat_complete)
+    monkeypatch.setattr(cbm, "chat_complete", fake_chat_complete)
     manager = cb.PdfCorpusBuildManager(cb.PdfCorpusRepository(tmp_path / "repo"), max_workers=1)
     result = manager._chat_json(
         {"provider": "ollama", "model": "test"},
@@ -214,7 +215,7 @@ def test_chat_json_records_prompt_and_keeps_live_draft_off_realtime(monkeypatch,
         on_delta("[]}")
         return '{"boundaries": []}'
 
-    monkeypatch.setattr(cb, "chat_complete", fake_chat_complete)
+    monkeypatch.setattr(cbm, "chat_complete", fake_chat_complete)
     result = manager._chat_json(
         {
             "provider": "ollama",
@@ -259,7 +260,7 @@ def test_segment_blocks_instead_of_fabricating_record_when_every_llm_response_is
     Boundaries then come only from the deterministic normalizer; the build is not blocked and has no
     failed windows or review items.
     """
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: "LLM did not return a valid JSON object.")
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: "LLM did not return a valid JSON object.")
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
     build = _build(repo)
@@ -277,7 +278,7 @@ def test_enrichment_failure_returns_reviewable_record_not_exception(monkeypatch,
     The record comes back with metadata_needs_attention, incomplete metadata, and still has citation
     strings, so a reviewer can finish it by hand.
     """
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: "<html>502 but rendered as text</html>")
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: "<html>502 but rendered as text</html>")
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
     build = _build(repo, blocks=1)
@@ -334,7 +335,7 @@ def test_run_stops_before_record_construction_when_segmentation_is_unresolved(mo
     30 blocks and a model that returns "truncated {" leave the build "awaiting_review" with
     records written (deterministic size splitting), rather than failing outright.
     """
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: "truncated {")
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: "truncated {")
     repo=cb.PdfCorpusRepository(tmp_path/"repo")
     blocks=_blocks(30)
     _install_asset(repo,blocks)
@@ -353,7 +354,7 @@ def test_long_source_with_valid_empty_boundary_arrays_is_blocked_by_topology_gua
     80 long blocks and an always-empty boundary list produce size-based boundaries only, marked
     provisional, with no blocking and no review items.
     """
-    monkeypatch.setattr(cb,"chat_complete",lambda **kwargs:'{"boundaries": []}')
+    monkeypatch.setattr(cbm, "chat_complete",lambda **kwargs:'{"boundaries": []}')
     repo=cb.PdfCorpusRepository(tmp_path/"repo")
     manager=cb.PdfCorpusBuildManager(repo,max_workers=1)
     blocks=[{**b,"text":b["text"]+(" argument"*40)} for b in _blocks(80)]
@@ -422,7 +423,7 @@ def test_cosmopolitanism_scale_empty_segmentation_cannot_collapse_to_one_record(
     that previously collapsed into one giant record when the model returned no
     validated boundaries.
     """
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: '{"boundaries": []}')
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
     blocks = []
@@ -673,7 +674,7 @@ def test_resume_executes_saved_topology_and_preserves_reviewed_text(monkeypatch,
     build["request"] = request
     repo.save_build(build)
     first = cb.PdfCorpusBuildManager(repo, max_workers=1)
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: "{}")
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: "{}")
     def stop_after_topology(*args, **kwargs):
         raise RuntimeError("Simulated interrupted enrichment")
     monkeypatch.setattr(first, "_schedule_build_enrichment", stop_after_topology)
@@ -807,7 +808,7 @@ def test_topology_is_durable_before_optional_embedding_work(monkeypatch, tmp_pat
             manager.patch_metadata(build["build_id"], target["record_id"], {"primary_text": True})
         return {"status": "ready"}
     monkeypatch.setattr(cb.SourceEmbeddingProjection, "sync", inspect_projection)
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: "{}")
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: "{}")
     manager._run(build["build_id"], {
         "provider": "ollama", "model": "test", "memory_prefill": False,
         "document_intelligence_profile": "none",
@@ -1030,7 +1031,7 @@ def test_document_intelligence_refuses_to_start_when_cancelled(monkeypatch, tmp_
     The document-intelligence stage used to start its whole-document pass even when a cancel
     request had already been acknowledged; the refusal keeps the cancel prompt and cheap.
     """
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: '{"boundaries": []}')
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     _install_asset(repo, _blocks(10))
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
@@ -1039,7 +1040,7 @@ def test_document_intelligence_refuses_to_start_when_cancelled(monkeypatch, tmp_
     repo.save_build(build)
     manager.cancel(build["build_id"])
     annotated = []
-    monkeypatch.setattr(cb, "annotate_record", lambda record, schema, *, language="": annotated.append(record) or {})
+    monkeypatch.setattr(cbm, "annotate_record", lambda record, schema, *, language="": annotated.append(record) or {})
     try:
         with pytest.raises(InterruptedError):
             manager._run_document_intelligence(build["build_id"], [{"record_id": "r1", "text": "x"}], {}, {})
@@ -1054,7 +1055,7 @@ def test_document_intelligence_cancellation_unwinds_the_build(monkeypatch, tmp_p
     The stage runs unbounded neural NLP over the whole source; without cooperative checks the
     acknowledged cancel would sit unanswered until every record had been annotated.
     """
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: '{"boundaries": []}')
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     _install_asset(repo, _blocks(30))
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
@@ -1067,7 +1068,7 @@ def test_document_intelligence_cancellation_unwinds_the_build(monkeypatch, tmp_p
         manager.cancel(build_id)
         return {"status": "ok"}
 
-    monkeypatch.setattr(cb, "annotate_record", cancel_on_first_record)
+    monkeypatch.setattr(cbm, "annotate_record", cancel_on_first_record)
     try:
         manager._run(build_id, {"provider": "ollama", "model": "test"})
     finally:
@@ -1086,7 +1087,7 @@ def test_document_intelligence_cancellation_during_whole_document_pass_propagate
     The optional-analysis error handler records provider failures as "unavailable"; it must
     not swallow a cancellation the same way.
     """
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: '{"boundaries": []}')
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     _install_asset(repo, _blocks(30))
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
@@ -1097,7 +1098,7 @@ def test_document_intelligence_cancellation_during_whole_document_pass_propagate
         manager.cancel(build_id)
         return {"status": "ok"}
 
-    monkeypatch.setattr(cb, "analyze_document", cancel_during_pass)
+    monkeypatch.setattr(cbm, "analyze_document", cancel_during_pass)
     try:
         manager._run(build_id, {"provider": "ollama", "model": "test"})
     finally:
@@ -1117,7 +1118,7 @@ def test_document_intelligence_none_profile_skips_record_annotation(monkeypatch,
     loop is the same unbounded CPU work over the source. Leaving it running meant "Off" still
     cost minutes of NLP and filled records with candidates the reviewer had turned off.
     """
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: '{"boundaries": []}')
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     _install_asset(repo, _blocks(10))
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
@@ -1132,7 +1133,7 @@ def test_document_intelligence_none_profile_skips_record_annotation(monkeypatch,
     repo.save_build(build)
     annotated = []
     monkeypatch.setattr(
-        cb, "annotate_record",
+        cbm, "annotate_record",
         lambda record, schema, *, language="": annotated.append(record["record_id"]) or {},
     )
     analyzed = []
@@ -1141,10 +1142,10 @@ def test_document_intelligence_none_profile_skips_record_annotation(monkeypatch,
         analyzed.append(len(records))
         return {"status": "skipped", "profile": "none"}
 
-    monkeypatch.setattr(cb, "analyze_document", spy_analyze)
-    monkeypatch.setattr(cb, "project_annotations_to_records", lambda records, analysis: {})
-    monkeypatch.setattr(cb, "build_semantic_content_graph", lambda records, analysis, **kwargs: {"summary": {}})
-    monkeypatch.setattr(cb, "build_registry", lambda *args, **kwargs: {})
+    monkeypatch.setattr(cbm, "analyze_document", spy_analyze)
+    monkeypatch.setattr(cbm, "project_annotations_to_records", lambda records, analysis: {})
+    monkeypatch.setattr(cbm, "build_semantic_content_graph", lambda records, analysis, **kwargs: {"summary": {}})
+    monkeypatch.setattr(cbm, "build_registry", lambda *args, **kwargs: {})
     try:
         manager._run_document_intelligence(
             build_id,
@@ -1169,7 +1170,7 @@ def test_document_intelligence_record_pass_reports_live_progress(monkeypatch, tm
     which read as a hung build. The loop now advances progress inside its 0.40-0.41 slice and
     persists an annotated-records counter the operations surface can show.
     """
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: '{"boundaries": []}')
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     _install_asset(repo, _blocks(50))
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
@@ -1191,14 +1192,14 @@ def test_document_intelligence_record_pass_reports_live_progress(monkeypatch, tm
         return real_update(bid, **changes)
 
     monkeypatch.setattr(manager, "_update", spy_update)
-    monkeypatch.setattr(cb, "annotate_record", lambda record, schema, *, language="": {"status": "ok"})
+    monkeypatch.setattr(cbm, "annotate_record", lambda record, schema, *, language="": {"status": "ok"})
     monkeypatch.setattr(
-        cb, "analyze_document",
+        cbm, "analyze_document",
         lambda records, **kwargs: {"status": "ok", "profile": "scholarly"},
     )
-    monkeypatch.setattr(cb, "project_annotations_to_records", lambda records, analysis: {})
-    monkeypatch.setattr(cb, "build_semantic_content_graph", lambda records, analysis, **kwargs: {"summary": {}})
-    monkeypatch.setattr(cb, "build_registry", lambda *args, **kwargs: {})
+    monkeypatch.setattr(cbm, "project_annotations_to_records", lambda records, analysis: {})
+    monkeypatch.setattr(cbm, "build_semantic_content_graph", lambda records, analysis, **kwargs: {"summary": {}})
+    monkeypatch.setattr(cbm, "build_registry", lambda *args, **kwargs: {})
     records = [{"record_id": f"r{i}", "text": f"text {i}"} for i in range(50)]
     try:
         manager._run_document_intelligence(build_id, records, {}, {})
@@ -1253,7 +1254,7 @@ def test_cancellation_during_source_embedding_unwinds_the_build(monkeypatch, tmp
     The projection's generic failure handler reports an unavailable index and continues the
     build; it must not swallow a cancellation the same way.
     """
-    monkeypatch.setattr(cb, "chat_complete", lambda **kwargs: '{"boundaries": []}')
+    monkeypatch.setattr(cbm, "chat_complete", lambda **kwargs: '{"boundaries": []}')
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     _install_asset(repo, _blocks(30))
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
@@ -1267,7 +1268,7 @@ def test_cancellation_during_source_embedding_unwinds_the_build(monkeypatch, tmp
         def sync(self, *args, **kwargs):
             raise InterruptedError("Corpus build cancelled")
 
-    monkeypatch.setattr(cb, "SourceEmbeddingProjection", CancelledProjection)
+    monkeypatch.setattr(cbm, "SourceEmbeddingProjection", CancelledProjection)
     try:
         manager._run(build_id, {"provider": "ollama", "model": "test"})
     finally:

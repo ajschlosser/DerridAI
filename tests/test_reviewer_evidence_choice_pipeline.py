@@ -29,6 +29,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from app import corpus_build_manager as cbm
 from app import corpus_builder as cb
 from app.corpus_models import EvidenceChoiceModel
 from app.evidence_suggestions import llm_prompt
@@ -78,7 +79,7 @@ def _provider(monkeypatch, replies: dict[str, list[object]]):
             raise reply
         return reply
 
-    monkeypatch.setattr(cb, "chat_complete", fake_chat_complete)
+    monkeypatch.setattr(cbm, "chat_complete", fake_chat_complete)
     return calls
 
 

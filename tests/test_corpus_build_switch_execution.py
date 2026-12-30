@@ -82,6 +82,7 @@ def _rag_stub_getattr(name):
 rag_stub.__getattr__ = _rag_stub_getattr
 sys.modules.setdefault("app.rag", rag_stub)
 
+from app import corpus_build_manager as cbm
 from app import corpus_builder as cb  # noqa: E402
 from app.concurrency import ConcurrencyCoordinator, bounded_as_completed  # noqa: E402
 
@@ -269,8 +270,8 @@ class _SwitchHarness:
         self.repo.save_records(self.build_id, record_rows)
         self.manager._runtime_requests[self.build_id] = dict(self.request)
         # A fresh coordinator per test keeps shared provider capacity isolated.
-        monkeypatch.setattr(cb, "capacity_coordinator", ConcurrencyCoordinator())
-        monkeypatch.setattr(cb, "chat_complete", self._fake_chat_complete)
+        monkeypatch.setattr(cbm, "capacity_coordinator", ConcurrencyCoordinator())
+        monkeypatch.setattr(cbm, "chat_complete", self._fake_chat_complete)
 
     # -- instrumentation ---------------------------------------------------
 

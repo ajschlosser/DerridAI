@@ -933,7 +933,10 @@ def _instrument_benchmark_writes(repo, monkeypatch):
         wrap(repo, name, phase)
     wrap(cb.corpus_queue_projection, "update_rows", "queue_update")
     wrap(cb.system_store, "mark_semantic_map_dirty", "semantic_invalidation")
-    wrap(cb, "note_resource_changed", "notification")
+    # The measured write path is repo.update_record, whose notification call
+    # lives in corpus_repository; wrapping the facade namespace would measure
+    # nothing.
+    wrap(cr, "note_resource_changed", "notification")
     original_connect = sqlite3.connect
 
     class MeasuredConnection(sqlite3.Connection):

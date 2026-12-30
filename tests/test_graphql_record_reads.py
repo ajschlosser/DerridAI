@@ -462,19 +462,22 @@ def test_legacy_review_snapshot_is_invalidated_without_mutating_held_snapshots(b
 
 def test_unchanged_payloads_are_not_remigrated(build, monkeypatch):
     repo, build_id = build
-    from app import corpus_builder as module
+    # The review-records read path migrates assertions through
+    # corpus_repository's namespace (the fixed-point memo lives there), so
+    # the patch has to land there to observe the read path at all.
+    from app import corpus_repository as cr
 
     repo.review_records(build_id)  # first read primes the fixed-point memo
     repo._review_records_cache.clear()
     seen = 0
-    real = module.migrate_record_assertions
+    real = cr.migrate_record_assertions
 
     def counted(*args, **kwargs):
         nonlocal seen
         seen += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(module, "migrate_record_assertions", counted)
+    monkeypatch.setattr(cr, "migrate_record_assertions", counted)
     assert len(repo.review_records(build_id)) == 12
     assert seen == 0
 

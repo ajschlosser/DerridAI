@@ -25,6 +25,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from app import corpus_build_manager as cbm
 from app import corpus_builder as cb
 from app import corpus_document_context as context
 from app import corpus_metadata_enrichment_execution as execution
@@ -38,7 +39,7 @@ from test_review_queues import install_repo, ready_record
 def prepared(tmp_path, monkeypatch):
     repo, build = install_repo(tmp_path, [ready_record("r1", "b1"), ready_record("r2", "b2")])
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
-    monkeypatch.setattr(cb, "analyze_document", fake_analysis)
+    monkeypatch.setattr(cbm, "analyze_document", fake_analysis)
     yield repo, build["build_id"], manager
     manager._executor.shutdown(wait=True)
 
@@ -208,7 +209,7 @@ def test_change_during_analysis_never_installs_a_current_annotation_projection(p
         repo.update_record(bid, current)
         return fake_analysis(records)
 
-    monkeypatch.setattr(cb, "analyze_document", racing)
+    monkeypatch.setattr(cbm, "analyze_document", racing)
     analysis = run_analysis(repo, bid, manager)
     assert analysis["stale"]
     assert analysis["warnings"]
@@ -227,7 +228,7 @@ def test_failed_rerun_cannot_reuse_a_previous_successful_checkpoint_or_graph(pre
     def fail(*args, **kwargs):
         raise RuntimeError("Analyzer failed")
 
-    monkeypatch.setattr(cb, "analyze_document", fail)
+    monkeypatch.setattr(cbm, "analyze_document", fail)
     result = run_analysis(repo, bid, manager)
     assert result["status"] == "unavailable"
     assert manager.document_intelligence(bid)["status"] == "unavailable"
@@ -267,7 +268,7 @@ def test_failure_after_the_checkpoint_save_keeps_the_saved_analysis(prepared, mo
     def fail_graph(*args, **kwargs):
         raise RuntimeError("Graph build failed")
 
-    monkeypatch.setattr(cb, "build_semantic_content_graph", fail_graph)
+    monkeypatch.setattr(cbm, "build_semantic_content_graph", fail_graph)
     result = run_analysis(repo, bid, manager)
 
     assert result["status"] == "ok"

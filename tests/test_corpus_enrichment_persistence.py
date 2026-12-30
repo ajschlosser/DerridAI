@@ -33,6 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
+from app import corpus_build_manager as cbm
 from app.field_assertions import (
     create_human_assertion,
     create_model_assertion,
@@ -121,7 +122,7 @@ def test_initial_handoff_discards_changed_documentary_context(
             return _completed(record)
 
         monkeypatch.setattr(manager, "_enrich_record", enrich)
-        monkeypatch.setattr(cb, "note_record_metadata", lambda *args: notifications.append(args))
+        monkeypatch.setattr(cbm, "note_record_metadata", lambda *args: notifications.append(args))
         result = manager._schedule_build_enrichment(build_id, {}, {}, baseline)
         assert result == [retained]
         assert not repo.get_build(build_id).get("metadata_first_settled_at")
@@ -164,7 +165,7 @@ def test_initial_handoff_serializes_external_same_record_writer(build_factory, m
         )
         writer_committed.set()
 
-    monkeypatch.setattr(cb, "_merge_enrichment_snapshot", paused_merge)
+    monkeypatch.setattr(cbm, "_merge_enrichment_snapshot", paused_merge)
     with ThreadPoolExecutor(max_workers=2) as pool:
         automatic = pool.submit(handoff_record)
         writer = pool.submit(edit)
@@ -195,7 +196,7 @@ def test_initial_handoff_rolls_back_record_and_summary_on_projection_failure(
         raise RuntimeError("Queue projection failed")
 
     monkeypatch.setattr(cb.corpus_queue_projection, "update_rows", fail_projection)
-    monkeypatch.setattr(cb, "note_record_metadata", lambda *args: notifications.append(args))
+    monkeypatch.setattr(cbm, "note_record_metadata", lambda *args: notifications.append(args))
     with pytest.raises(RuntimeError, match="Queue projection failed"):
         if handoff == "checkpoint":
             manager._persist_build_metadata_stage(
@@ -443,7 +444,7 @@ def test_queue_setup_releases_review_locks_and_recomputes_current_snapshot(
             external.save_records(build_id, [external.get_record(build_id, "r2")])
         edited.set()
 
-    monkeypatch.setattr(cb, "_metadata_family_states", paused)
+    monkeypatch.setattr(cbm, "_metadata_family_states", paused)
     with ThreadPoolExecutor(max_workers=2) as pool:
         initialization = pool.submit(manager._initialize_build_enrichment, build_id, {})
         reviewer = pool.submit(review)
@@ -478,7 +479,7 @@ def test_queue_setup_respects_cancellation_before_commit(build_factory, monkeypa
         getattr(manager, action)(build_id)
         return family_states(rows)
 
-    monkeypatch.setattr(cb, "_metadata_family_states", stopped)
+    monkeypatch.setattr(cbm, "_metadata_family_states", stopped)
     with pytest.raises(InterruptedError, match="cancelled"):
         manager._initialize_build_enrichment(build_id, {})
     assert repo.load_records(build_id) == before
@@ -495,7 +496,7 @@ def test_queue_setup_preserves_settle_request_received_during_computation(build_
         manager.settle_metadata_unresolved(build_id)
         return family_states(rows)
 
-    monkeypatch.setattr(cb, "_metadata_family_states", settle)
+    monkeypatch.setattr(cbm, "_metadata_family_states", settle)
     manager._initialize_build_enrichment(build_id, {})
     assert repo.get_build(build_id)["metadata_settle_requested"]
 
@@ -516,7 +517,7 @@ def test_queue_setup_repeated_conflicts_fail_without_committing_candidates(build
         )
         return family_states(rows)
 
-    monkeypatch.setattr(cb, "_metadata_family_states", conflicting)
+    monkeypatch.setattr(cbm, "_metadata_family_states", conflicting)
     monkeypatch.setattr(repo, "_write_reconciled_rows", lambda *args: writes.append(args))
     with pytest.raises(cb.RecordStateConflict, match="enrichment queue setup"):
         manager._initialize_build_enrichment(build_id, {})
@@ -640,7 +641,7 @@ def test_completion_is_durable_before_notification_and_after_restart(build_facto
         assert restarted.get_build(build_id)["metadata_first_settled_at"]
         raise InterruptedError("simulated stop after durable completion")
 
-    monkeypatch.setattr(cb, "note_record_metadata", interrupt_after_commit)
+    monkeypatch.setattr(cbm, "note_record_metadata", interrupt_after_commit)
     with pytest.raises(InterruptedError, match="simulated stop"):
         manager._schedule_build_enrichment(build_id, {}, {}, repo.load_records(build_id))
     restarted = cb.PdfCorpusRepository(repo.root)
@@ -661,7 +662,7 @@ def test_first_settled_milestone_is_not_reset_by_later_completions(build_factory
         seen.append(snapshot["metadata_first_settled_at"])
         assert repo.get_record(build_id, record_id)["metadata_enrichment_state"] == "complete"
 
-    monkeypatch.setattr(cb, "note_record_metadata", completed_notification)
+    monkeypatch.setattr(cbm, "note_record_metadata", completed_notification)
     manager._schedule_build_enrichment(build_id, {}, {}, repo.load_records(build_id))
     assert len(seen) == 3
     assert len(set(seen)) == 1
@@ -730,8 +731,8 @@ def test_build_submission_window_is_bounded_until_durable_completion(
         assert repo.get_record(build_id, record_id)["metadata_complete"]
         completed.append(record_id)
 
-    monkeypatch.setattr(cb, "ThreadPoolExecutor", TrackingPool)
-    monkeypatch.setattr(cb, "note_record_metadata", notification)
+    monkeypatch.setattr(cbm, "ThreadPoolExecutor", TrackingPool)
+    monkeypatch.setattr(cbm, "note_record_metadata", notification)
     result = manager._schedule_build_enrichment(
         build_id, {"max_concurrent_requests": workers}, {}, repo.load_records(build_id),
     )
@@ -757,7 +758,7 @@ def test_build_cancellation_does_not_admit_the_remaining_corpus(build_factory, m
 
     monkeypatch.setattr(manager, "_enrich_record", enrich)
     monkeypatch.setattr(manager, "_cancelled", lambda _build: stop)
-    monkeypatch.setattr(cb, "note_record_metadata", notification)
+    monkeypatch.setattr(cbm, "note_record_metadata", notification)
     with pytest.raises(InterruptedError, match="cancelled"):
         manager._schedule_build_enrichment(build_id, {"max_concurrent_requests": 1}, {}, repo.load_records(build_id))
     assert admitted == ["r1"]
