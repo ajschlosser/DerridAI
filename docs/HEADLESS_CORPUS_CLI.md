@@ -47,8 +47,10 @@ The executable must be distributable for:
 
 - Ubuntu Linux;
 - Windows 11;
-- macOS on Apple Silicon and Intel, either as separate artifacts or a validated
-  universal artifact where all native dependencies permit it.
+- macOS on Apple Silicon.
+
+Official macOS Intel binaries are discontinued: Intel Macs are not an official
+binary target, and the installers point them at source-based execution instead.
 
 ## Distribution decision
 
@@ -384,10 +386,10 @@ must be built/tested against that baseline.
 
 ### macOS architecture and signing
 
-Apple Silicon and Intel dependencies must be validated independently unless a
-universal artifact is proven end-to-end. Release packaging eventually needs
-codesigning/notarization rather than treating an unsigned CI executable as the final
-distribution.
+Only Apple Silicon dependencies need validation; official Intel Mac binaries
+are discontinued and Intel Macs run DerridAI from source. Release packaging
+eventually needs codesigning/notarization rather than treating an unsigned CI
+executable as the final distribution.
 
 ### Onefile behavior
 
