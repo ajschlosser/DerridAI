@@ -1401,15 +1401,6 @@ const cleanupDocumentTerms = computed(() =>
     .map((value) => String(value || "").trim())
     .filter(Boolean),
 );
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- SA-13: preserve legacy setup binding until its owning workflow is extracted.
-const metadataComplete = computed(
-  () =>
-    Number(currentBuild.value?.metadata_total || 0) === 0 ||
-    Number(currentBuild.value?.metadata_completed || 0) >=
-      Number(currentBuild.value?.metadata_total || 0),
-);
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- SA-13: preserve legacy setup binding until its owning workflow is extracted.
-const canPublish = computed(() => Boolean(currentBuild.value?.publication_readiness?.can_publish));
 const selectedRecordIndex = computed(() =>
   queueRows.value.findIndex((row) => row.record_id === selectedRecordId.value),
 );
