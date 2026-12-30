@@ -298,6 +298,7 @@ class _PagedLexicalCollection:
 def test_lexical_search_pages_candidates_and_decodes_only_final_results(
     monkeypatch,
 ) -> None:
+    from app import chroma_query
     from app import chroma_store as chroma_store_module
 
     collection = _PagedLexicalCollection()
@@ -311,7 +312,9 @@ def test_lexical_search_pages_candidates_and_decodes_only_final_results(
         decoded.append(metadata)
         return original_decode_metadata(metadata)
 
-    monkeypatch.setattr(chroma_store_module, "decode_metadata", tracked_decode)
+    # lexical_search lives in the query seam and resolves decode_metadata in
+    # chroma_query's namespace, so that is the patch target.
+    monkeypatch.setattr(chroma_query, "decode_metadata", tracked_decode)
 
     result = store.lexical_search(
         "corpus",

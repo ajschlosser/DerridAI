@@ -139,6 +139,7 @@ def test_research_scope_inventory_is_metadata_only_cached_and_invalidated(monkey
 
     store._collection = get_collection
 
+    from app import chroma_query
     from app import chroma_store as chroma_store_module
 
     original_decode_metadata = chroma_store_module.decode_metadata
@@ -148,7 +149,9 @@ def test_research_scope_inventory_is_metadata_only_cached_and_invalidated(monkey
         decoded_key_sets.append(set(raw))
         return original_decode_metadata(raw)
 
-    monkeypatch.setattr(chroma_store_module, "decode_metadata", selective_decode)
+    # research_scope_inventory lives in the query seam and resolves
+    # decode_metadata in chroma_query's namespace, so that is the patch target.
+    monkeypatch.setattr(chroma_query, "decode_metadata", selective_decode)
 
     first = store.research_scope_inventory(["corpus", "corpus"])
     assert first == [
