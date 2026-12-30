@@ -21,7 +21,6 @@ import { toast } from "../composables/notifications";
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { searchWorkspace } from "../domain/sharedSearchWorkspace";
-import { label as compatibilityFieldLabel } from "../domain/sharedRecordHelpers";
 import { setSearchQueryDraft, updateSearchQuery } from "../domain/sharedSearchQuery";
 import { openDatabaseCreationFromResearch } from "../domain/databaseCreationRequest";
 import { useI18nStore } from "../stores/i18n";
@@ -57,20 +56,7 @@ import type {
 } from "../types/search";
 import UiMenu from "../components/ui/UiMenu.vue";
 import UiTooltip from "../components/ui/UiTooltip.vue";
-import {
-  metadataSchemasApi,
-  type MetadataSchema,
-  type SchemaSummary,
-} from "../api/metadataSchemas";
-import {
-  chosenFilterSchemaId,
-  defaultFilterSchemaId,
-  filterOpsForKind,
-  filterValueSuggestions,
-  resolveSearchFilterFields,
-  saveFilterSchemaOverride,
-  type SearchFilterFieldOption,
-} from "../domain/searchFilterSchema";
+import { useSearchFilterSchema } from "../composables/useSearchFilterSchema";
 import { forwardVerticalWheelToDocument } from "../composables/forwardVerticalWheelToDocument";
 
 const route = useRoute();
@@ -109,9 +95,6 @@ const columnsDialog = ref<{ open: () => void; close: () => void } | null>(null);
 const viewsDialog = ref<HTMLDialogElement | null>(null);
 const saveDialog = ref<HTMLDialogElement | null>(null);
 const advancedOpen = ref(false);
-const newFilterField = ref("work");
-const newFilterOp = ref("eq");
-const newFilterValue = ref("");
 const saveViewName = ref("");
 const savedViews = ref<SavedSearchView[]>([]);
 const recentSearches = ref<RecentSearchEntry[]>([]);
@@ -188,27 +171,20 @@ function searchMethodHelp(method: SearchMethod) {
 const selectedColumnKeys = computed(
   () => snapshot.value?.columns.map((column) => column.key) || [],
 );
-const schemaSummaries = ref<SchemaSummary[]>([]);
-const schemaCache = ref<Record<string, MetadataSchema>>({});
-const filterSchemaId = ref(defaultFilterSchemaId());
-const associatedSchemaId = computed(
-  () =>
-    snapshot.value?.stores.find((item) => item.name === snapshot.value?.active_store)?.schema_id ||
-    defaultFilterSchemaId(),
-);
-const schemaFilterFields = computed<SearchFilterFieldOption[]>(() => {
-  const store = snapshot.value?.stores.find((item) => item.name === snapshot.value?.active_store);
-  const schema = schemaCache.value[filterSchemaId.value] || null;
-  return resolveSearchFilterFields({
-    schema,
-    collectionFields: store?.filter_fields || [],
-    availableFields: snapshot.value?.filter_fields.map((field) => field.key) || [],
-    labels: (key) =>
-      snapshot.value?.filter_fields.find((field) => field.key === key)?.label ||
-      compatibilityFieldLabel(key),
-    database: databaseMode.value,
-  });
-});
+const {
+  schemaSummaries,
+  filterSchemaId,
+  newFilterField,
+  newFilterOp,
+  newFilterValue,
+  associatedSchemaId,
+  schemaFilterFields,
+  syncFilterSchema,
+  changeFilterSchema,
+  filterOps,
+  onFilterFieldChange,
+  suggestionsFor,
+} = useSearchFilterSchema({ snapshot, databaseMode });
 const sortOptions = computed(() => {
   const base = [
     { key: "work", label: i18n.t("field.work") },
@@ -487,53 +463,6 @@ async function addAdvancedFilter() {
 async function removeAdvancedFilter(filter: SearchFilter) {
   searchWorkspace.removeSearchAdvancedFilter(filter.id);
   await load({ refresh: false, autoRun: false });
-}
-async function loadSchema(id: string) {
-  if (!id || schemaCache.value[id]) return schemaCache.value[id] || null;
-  try {
-    const schema = await metadataSchemasApi.get(id);
-    schemaCache.value = { ...schemaCache.value, [id]: schema };
-    return schema;
-  } catch {
-    return null;
-  }
-}
-async function syncFilterSchema(next: SearchWorkspaceSnapshot) {
-  try {
-    if (!schemaSummaries.value.length)
-      schemaSummaries.value = (await metadataSchemasApi.list()).items || [];
-  } catch {
-    schemaSummaries.value = [];
-  }
-  const store = next.stores.find((item) => item.name === next.active_store);
-  filterSchemaId.value = chosenFilterSchemaId({
-    store: next.active_store || "loaded",
-    associatedId: store?.schema_id,
-  });
-  await loadSchema(filterSchemaId.value);
-}
-async function changeFilterSchema(id: string) {
-  filterSchemaId.value = id || defaultFilterSchemaId();
-  saveFilterSchemaOverride(
-    snapshot.value?.active_store || "loaded",
-    filterSchemaId.value === defaultFilterSchemaId() ? "" : filterSchemaId.value,
-  );
-  await loadSchema(filterSchemaId.value);
-  if (!schemaFilterFields.value.some((field) => field.key === newFilterField.value))
-    newFilterField.value = schemaFilterFields.value[0]?.key || "";
-}
-function filterOps(field: string) {
-  const kind = schemaFilterFields.value.find((item) => item.key === field)?.kind || "text";
-  return filterOpsForKind(kind, { database: databaseMode.value, method: snapshot.value?.method });
-}
-function onFilterFieldChange() {
-  const ops = filterOps(newFilterField.value);
-  if (!ops.some(([value]) => value === newFilterOp.value)) newFilterOp.value = ops[0]?.[0] || "eq";
-  newFilterValue.value = "";
-}
-function suggestionsFor(field: string) {
-  const descriptor = schemaFilterFields.value.find((item) => item.key === field);
-  return filterValueSuggestions(descriptor, snapshot.value?.filter_suggestions[field] || []);
 }
 
 async function resultAction(result: SearchResult, action: string) {
