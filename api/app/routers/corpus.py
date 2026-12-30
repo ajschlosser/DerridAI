@@ -97,6 +97,7 @@ from ..models import (
     PdfSourceUrlImport,
 )
 from ..pdf_tools import extract_pdf_text
+from ..provider_engines import default_concurrency
 from ..provider_profile_options import profile_generation_options
 from ..semantic_identity_store import AliasConflict
 from ..source_media import (
@@ -574,6 +575,20 @@ def _supplied_secret(value: Any) -> str | None:
     return text or None
 
 
+def _profile_concurrency_cap(profile: dict[str, Any]) -> int:
+    """The request concurrency a stored provider profile allows.
+
+    Saved profiles carry their cap; a row that predates the field falls back to
+    its engine family's default (Ollama 1, OpenAI-compatible 32), mirroring how
+    the profile store normalizes profiles on write.
+    """
+    return provider_limit(
+        profile.get("max_concurrent_requests"),
+        default=default_concurrency(profile.get("type")),
+        maximum=64,
+    )
+
+
 def _resolve_pdf_corpus_provider(payload: dict[str, Any]) -> dict[str, Any]:
     """Resolve server-owned researcher profiles without rejecting admin profiles.
 
@@ -614,6 +629,18 @@ def _resolve_pdf_corpus_provider(payload: dict[str, Any]) -> dict[str, Any]:
                 "generation": profile_generation or None,
                 "provider_profile_id": profile_id,
             })
+            # The profile is the authority on how many requests a background job
+            # may run in parallel ("background jobs respect this cap"). An
+            # omitted concurrency adopts the profile's value instead of silently
+            # starting at one slot; an explicit value above the profile's cap is
+            # clamped down to it. Only a server-resolved profile caps anything:
+            # browser-inline provider configurations keep the supplied value.
+            profile_concurrency = _profile_concurrency_cap(profile)
+            resolved["max_concurrent_requests"] = provider_limit(
+                resolved.get("max_concurrent_requests"),
+                default=profile_concurrency,
+                maximum=profile_concurrency,
+            )
         elif not (resolved.get("provider") and (resolved.get("model") or resolved.get("base_url"))):
             raise ValueError("The selected LLM provider profile is not available.")
 
@@ -640,10 +667,62 @@ def _resolve_pdf_corpus_provider(payload: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in resolved.items() if value is not None}
 
 
+def _stored_build_concurrency(build_id: str) -> int | None:
+    """The concurrency the saved build contract already carries, if any.
+
+    Builds created before profile adoption may not carry the key at all;
+    ``None`` means "nothing stored to preserve", so the resolver's usual
+    defaults apply instead.
+    """
+    build = pdf_corpus_builds.repo.get_build(build_id)
+    request = build.get("request") if isinstance(build.get("request"), dict) else {}
+    try:
+        return int(request.get("max_concurrent_requests"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolved_build_operation_payload(build_id: str, body: PdfCorpusRecordRerun) -> dict[str, Any]:
+    """Resolve a build-continuation body, preserving the build's stored concurrency.
+
+    Confirm-manifest, manifest regenerate, and metadata retry continue or re-run
+    work on an existing build. The request model's default of 1 must not leak
+    into those operations as if the caller had asked for a single slot: when
+    the client omits ``max_concurrent_requests``, the stored build value is
+    carried into the resolved payload, so the resolver re-caps it against the
+    currently resolved profile and the worker sees the effective value. An
+    explicit value — including 1 — is honored up to the profile cap like every
+    other operation. The endpoints that run their own scoped work (record
+    rerun, enrichment rerun, autonomous run, schema preview, text touch-up)
+    keep their own conservative default and do not use this helper.
+
+    A provider switch committed between this resolution and the worker's start
+    can let the resolved value govern that operation instead of the
+    switched-to limit: the worker pins the epoch it started under, and the
+    injected value rides along as part of its request. The window is a single
+    dispatch and the consequence is bounded — the operation runs at a real
+    configured concurrency for the build, never the silent drop to one slot —
+    and every later operation resolves against the switched-to state.
+    """
+    payload = body.model_dump(exclude_none=True)
+    if "max_concurrent_requests" not in body.model_fields_set:
+        payload.pop("max_concurrent_requests", None)
+        stored = _stored_build_concurrency(build_id)
+        if stored is not None:
+            payload["max_concurrent_requests"] = stored
+    return _resolve_pdf_corpus_provider(payload)
+
+
 @router.post("/api/pdf/corpus-builds")
 def create_pdf_corpus_build(body: PdfCorpusBuildCreate) -> dict[str, Any]:
     try:
-        return pdf_corpus_builds.create(_resolve_pdf_corpus_provider(body.model_dump(exclude_none=True)))
+        payload = _resolve_pdf_corpus_provider(body.model_dump(exclude_none=True))
+        # With no server profile to adopt from, an omitted concurrency keeps the
+        # historical single-slot default. Persisting the effective value means
+        # every consumer and the UI read the build's real concurrency instead of
+        # guessing.
+        payload.setdefault("max_concurrent_requests", 1)
+        return pdf_corpus_builds.create(payload)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="PDF asset not found") from exc
     except ValueError as exc:
@@ -1094,7 +1173,7 @@ def patch_pdf_corpus_provider_profile(build_id: str, body: PdfCorpusProviderSwit
 @router.post("/api/pdf/corpus-builds/{build_id}/manifest/regenerate")
 def regenerate_pdf_corpus_manifest(build_id: str, body: PdfCorpusRecordRerun):
     try:
-        return pdf_corpus_builds.regenerate_manifest(build_id, _resolve_pdf_corpus_provider(body.model_dump(exclude_none=True)))
+        return pdf_corpus_builds.regenerate_manifest(build_id, _resolved_build_operation_payload(build_id, body))
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
     except ValueError as exc:
@@ -1151,7 +1230,7 @@ def rebuild_pdf_corpus_review_queue(build_id: str) -> dict[str, Any]:
 def confirm_pdf_corpus_manifest(build_id: str, body: PdfCorpusRecordRerun) -> dict[str, Any]:
     try:
         return pdf_corpus_builds.confirm_manifest(
-            build_id, _resolve_pdf_corpus_provider(body.model_dump(exclude_none=True))
+            build_id, _resolved_build_operation_payload(build_id, body)
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
@@ -1668,7 +1747,7 @@ def split_pdf_corpus_record(build_id: str, record_id: str, body: PdfCorpusRecord
 def retry_pdf_corpus_metadata(build_id: str, body: PdfCorpusRecordRerun) -> dict[str, Any]:
     try:
         return pdf_corpus_builds.retry_incomplete_metadata(
-            build_id, _resolve_pdf_corpus_provider(body.model_dump(exclude_none=True))
+            build_id, _resolved_build_operation_payload(build_id, body)
         )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc

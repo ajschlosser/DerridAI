@@ -44,6 +44,7 @@ from pydantic import BaseModel
 from . import experiment
 from .autonomous import Policy as AutonomousPolicy
 from .autonomous import may_accept, settle_record
+from .concurrency import provider_limit
 from .config import settings
 from .corpus_llm_helpers import (
     _is_transport_error,
@@ -179,6 +180,30 @@ class BuildLifecycleMixin:
                 resolved["_capacity_priority"] = fallback["_capacity_priority"]
             return resolved
 
+    def _effective_metadata_concurrency(
+        self, build_id: str, request: dict[str, Any], *, epoch_at_start: int | None = None,
+    ) -> int:
+        """The provider concurrency that metadata admissions should use right now.
+
+        A provider switch carries the new limit into the runtime request, so a
+        plain read follows a mid-pass switch: the scheduler window, pool
+        ceilings, and reported metric can track the new limit live while
+        in-flight requests finish on the old provider.
+
+        Retry and rerun workers pin the epoch they started under. Until a
+        switch moves that epoch, the operation's own request governs; when it
+        omits ``max_concurrent_requests``, the persisted build request supplies
+        the value instead of silently dropping to one slot. Once the epoch
+        moves, the switched-to limit governs subsequent admissions.
+        """
+        with self._lock:
+            if epoch_at_start is not None and self._provider_epoch.get(build_id, 0) == epoch_at_start:
+                value: object = request.get("max_concurrent_requests")
+                if value in (None, ""):
+                    stored = self.repo.get_build(build_id).get("request")
+                    value = stored.get("max_concurrent_requests") if isinstance(stored, dict) else None
+                return provider_limit(value)
+            return provider_limit(self._latest_runtime_request(build_id, request).get("max_concurrent_requests"))
 
     def _interactive_llm_request(self, build_id: str, override: dict[str, Any] | None = None) -> dict[str, Any]:
         """Resolve a user-triggered LLM call without replacing it with build runtime state.
@@ -204,6 +229,15 @@ class BuildLifecycleMixin:
         In-flight requests are intentionally not interrupted. The execution ledger
         records the actual provider/model for every family, so mixed-model builds
         remain auditable. Resolved credentials are kept only in memory.
+
+        Concurrency travels with the switch: the router resolves an omitted value
+        to the switched-to profile's cap (clamping an explicit value to it), and
+        the effective value is merged into the runtime request and recorded in the
+        public build request like the other provider keys. When no server profile
+        is resolved and the client omits it, the build keeps its current value.
+        A running scheduler picks the merged value up live: its pending window and
+        reported metadata_concurrency metric follow the switch without restarting
+        the build (see _effective_metadata_concurrency).
         """
         build = self.repo.get_build(build_id)
         if build.get("status") == "published":
@@ -216,7 +250,7 @@ class BuildLifecycleMixin:
             # Preserve corpus-build policy/budgets while replacing only provider
             # configuration and optional escalation provider.
             merged = dict(prior) if prior else dict(build.get("request") or {})
-            for key in ("provider", "model", "base_url", "api_key", "generation", "provider_profile_id", "review_provider_profile_id", "_review_provider"):
+            for key in ("provider", "model", "base_url", "api_key", "generation", "max_concurrent_requests", "provider_profile_id", "review_provider_profile_id", "_review_provider"):
                 if key in request:
                     merged[key] = request[key]
                 elif key in {"review_provider_profile_id", "_review_provider"} and key in merged and key not in request:
@@ -224,7 +258,7 @@ class BuildLifecycleMixin:
             self._runtime_requests[build_id] = merged
             self._provider_epoch[build_id] = self._provider_epoch.get(build_id, 0) + 1
             public = dict(build.get("request") or {})
-            for key in ("provider", "model", "base_url", "generation", "provider_profile_id", "review_provider_profile_id"):
+            for key in ("provider", "model", "base_url", "generation", "max_concurrent_requests", "provider_profile_id", "review_provider_profile_id"):
                 if key in merged:
                     public[key] = merged[key]
                 elif key in {"review_provider_profile_id"} and key in public:
