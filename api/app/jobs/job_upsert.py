@@ -28,11 +28,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from .chroma_store import ChromaStore
-from .config import settings
+from ..chroma_store import ChromaStore
+from ..config import settings
+from ..models import UpsertJobCreate
+from ..persistence import job_repository
 from .job_state import JobPayloadList, PersistentJobStateMixin, iso_now, store_job_error
-from .models import UpsertJobCreate
-from .persistence import job_repository
 
 
 class UpsertJobManager(PersistentJobStateMixin):

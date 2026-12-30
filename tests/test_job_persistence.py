@@ -19,8 +19,8 @@ from __future__ import annotations
 import copy
 import threading
 
-from app import job_state
-from app.job_state import PersistentJobStateMixin
+from app.jobs import job_state
+from app.jobs.job_state import PersistentJobStateMixin
 from app.persistence import SQLiteJobRepository
 
 
@@ -217,7 +217,7 @@ def test_clear_finished_uses_durable_count_even_when_history_is_not_resident(mon
 
 
 def test_llm_history_list_uses_compact_sqlite_summaries(monkeypatch):
-    from app.job_llm import LLMJobManager
+    from app.jobs.job_llm import LLMJobManager
 
     repository = FakeJobRepository([])
     monkeypatch.setattr(job_state, "job_repository", repository)
@@ -279,7 +279,7 @@ def test_llm_snapshot_preserves_dismissed_jobs_for_backup_and_rollback(monkeypat
     keeps hiding dismissed jobs; only the backup/rollback view must be
     complete.
     """
-    from app.job_llm import LLMJobManager
+    from app.jobs.job_llm import LLMJobManager
 
     repository = FakeJobRepository([])
     monkeypatch.setattr(job_state, "job_repository", repository)

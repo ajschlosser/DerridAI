@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from threading import Thread
 from typing import Any
 
-from .persistence import job_repository
+from ..persistence import job_repository
 
 JobPayload = dict[str, Any]
 JobPayloadList = list[JobPayload]

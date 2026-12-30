@@ -26,10 +26,10 @@ from __future__ import annotations
 
 import threading
 
-from app import job_llm, job_rag
 from app.concurrency import ConcurrencyCoordinator
-from app.job_llm import LLMJobManager
-from app.job_rag import RAGJobManager
+from app.jobs import job_llm, job_rag
+from app.jobs.job_llm import LLMJobManager
+from app.jobs.job_rag import RAGJobManager
 from app.models import LLMJobCreate, RAGRunRequest
 
 

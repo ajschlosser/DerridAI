@@ -24,16 +24,23 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from . import operation_events
-from .chroma_store import ChromaStore
-from .concurrency import (
+from .. import operation_events
+from ..chroma_store import ChromaStore
+from ..concurrency import (
     CapacityCancelled,
     CapacityPermit,
     capacity_coordinator,
     provider_capacity_key,
     provider_limit,
 )
-from .config import settings
+from ..config import settings
+from ..llm_tools import run_rag_grade
+from ..models import RAGGradeRequest, RAGRunRequest
+from ..persistence import job_repository
+from ..pipelines.store import pipeline_store
+from ..pipelines.tracing import build_research_trace
+from ..rag import extract_evidence_ids, run_rag_pipeline, strip_evidence_markers
+from ..research import research_threads
 from .job_state import (
     JobPayloadList,
     PersistentJobStateMixin,
@@ -41,13 +48,6 @@ from .job_state import (
     iso_now,
     store_job_error,
 )
-from .llm_tools import run_rag_grade
-from .models import RAGGradeRequest, RAGRunRequest
-from .persistence import job_repository
-from .pipelines.store import pipeline_store
-from .pipelines.tracing import build_research_trace
-from .rag import extract_evidence_ids, run_rag_pipeline, strip_evidence_markers
-from .research import research_threads
 
 # Research retrieval/MMR can allocate large native and Python buffers. Running
 # that work on a fresh per-job thread lets native allocators retain a new
@@ -267,7 +267,7 @@ class RAGJobManager(PersistentJobStateMixin):
         owner: str | None,
     ) -> dict[str, list[dict[str, Any]]]:
         """Persist only citation-marked sentences as conservatively derived claims."""
-        from .provenance_memory import (
+        from ..provenance_memory import (
             GeneratedClaim,
             SupportBinding,
             persist_generated_claim,
@@ -309,7 +309,7 @@ class RAGJobManager(PersistentJobStateMixin):
                 ).strip()
                 source_spans = []
                 if source_document_id:
-                    from .provenance_memory import EvidenceSpan
+                    from ..provenance_memory import EvidenceSpan
 
                     for span in record.get("source_spans") or []:
                         if not isinstance(span, dict):
@@ -677,7 +677,7 @@ class RAGJobManager(PersistentJobStateMixin):
                     # rebuildable response-cache projection.
                     response_id = str((cache_info or {}).get("record_id") or job_id)
                     try:
-                        from .system_store import system_store
+                        from ..system_store import system_store
                         system_store.put_response_memory({
                             "response_id": response_id,
                             "owner": str(self._jobs[job_id].get("owner") or "") or None,

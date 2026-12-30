@@ -37,7 +37,7 @@ from app.data_retention import (
     RetentionService,
     plan,
 )
-from app.job_state import PersistentJobStateMixin
+from app.jobs.job_state import PersistentJobStateMixin
 from app.pipelines.store import PipelineStore
 from app.routers import system as system_router
 from fastapi import HTTPException

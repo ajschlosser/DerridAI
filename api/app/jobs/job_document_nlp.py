@@ -27,7 +27,7 @@ import threading
 import uuid
 from typing import Any
 
-from . import document_nlp_packs as packs
+from .. import document_nlp_packs as packs
 from .job_state import JobPayloadList, PersistentJobStateMixin, iso_now
 
 ACTIVE = {"queued", "running", "cancelling"}

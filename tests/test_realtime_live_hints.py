@@ -38,9 +38,10 @@ import pytest
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app import job_rag, operation_events  # noqa: E402
+from app import operation_events
 from app.gutenberg_catalogue import GutenbergOfflineService  # noqa: E402
-from app.job_rag import RAGJobManager  # noqa: E402
+from app.jobs import job_rag  # noqa: E402
+from app.jobs.job_rag import RAGJobManager  # noqa: E402
 from app.metadata.metadata_schema import default_schema  # noqa: E402
 from app.models import RAGRunRequest  # noqa: E402
 from app.realtime.broker import EventBroker, Subscriber  # noqa: E402

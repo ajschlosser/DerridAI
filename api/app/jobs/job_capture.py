@@ -27,9 +27,9 @@ import threading
 import uuid
 from typing import Any
 
+from ..source.source_capture import CorpusCaptureService
+from ..source.source_identity import CaptureError
 from .job_state import JobPayloadList, PersistentJobStateMixin, iso_now
-from .source.source_capture import CorpusCaptureService
-from .source.source_identity import CaptureError
 
 ACTIVE = {"queued", "running", "cancelling"}
 KINDS = {"discover", "acquire", "retry", "refresh"}

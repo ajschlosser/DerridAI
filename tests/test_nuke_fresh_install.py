@@ -37,10 +37,11 @@ from starlette.responses import Response
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import auth, job_state
+from app import auth
 from app import chroma_store as cs
 from app import system_store as system_store_mod
 from app.auth import DEFAULT_RESEARCHER_CAPABILITIES, AuthStore
+from app.jobs import job_state
 from app.persistence import SQLiteJobRepository, SQLiteSystemRepository
 from app.system_store import SystemStore
 

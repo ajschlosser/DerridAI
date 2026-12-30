@@ -29,10 +29,10 @@ from types import SimpleNamespace
 
 import pytest
 from _capture_support import FakeProvider, FakeRegistrar, author, candidate
-from app import job_state
 from app.capture_models import CaptureCreate, CaptureSelectionPatch, SourceBulkDelete
 from app.capture_store import CaptureStore
-from app.job_capture import CaptureJobManager
+from app.jobs import job_state
+from app.jobs.job_capture import CaptureJobManager
 from app.persistence import SQLiteJobRepository
 from app.routers import sources as routes
 from app.source.source_capture import CorpusCaptureService

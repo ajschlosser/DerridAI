@@ -272,7 +272,7 @@ def test_claim_support_persistence_uses_raw_markers_before_citation_rendering(
 ):
     import app.provenance_memory as memory_module
     import app.system_store as store_module
-    from app.job_rag import RAGJobManager
+    from app.jobs.job_rag import RAGJobManager
 
     repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
     monkeypatch.setattr(store_module, "system_repository", repository)

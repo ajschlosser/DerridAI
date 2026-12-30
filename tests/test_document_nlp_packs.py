@@ -36,7 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app import document_intelligence as di  # noqa: E402
 from app import document_nlp_packs as packs  # noqa: E402
-from app import job_state  # noqa: E402
+from app.jobs import job_state  # noqa: E402
 from app.persistence import SQLiteJobRepository  # noqa: E402
 
 PAYLOADS = {"entity": b"entity-model", "coref": b"coref-model", "quote": b"quote-model"}
@@ -185,7 +185,7 @@ def test_uninstall_removes_files_and_the_route(models_dir, monkeypatch):
 
 
 def test_install_job_reports_progress(monkeypatch, tmp_path):
-    from app import job_document_nlp
+    from app.jobs import job_document_nlp
 
     packs.add_custom_pack(_entry())
     real_install = packs.install_pack

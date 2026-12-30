@@ -172,7 +172,7 @@ def test_thread_routes_are_gated_on_the_run_capability() -> None:
 
 
 def test_job_manager_binds_turn_and_syncs_on_finish(store, monkeypatch) -> None:
-    from app.job_rag import RAGJobManager
+    from app.jobs.job_rag import RAGJobManager
 
     manager = RAGJobManager(SimpleNamespace(), ollama_max_concurrent=1)
     monkeypatch.setattr(manager, "_run", lambda job_id, body: None)
@@ -260,7 +260,7 @@ def test_context_budget_failure_marks_new_turn_failed_without_starting_job(store
 
 @pytest.mark.parametrize("retry", [False, True])
 def test_run_audit_survives_workspace_deletion_and_is_not_evidence(store, monkeypatch, retry):
-    from app import job_rag
+    from app.jobs import job_rag
 
     first, _ = store.append_turn(store.create_thread("alice")["thread_id"], "alice", "Earlier?")
     store.bind_job(first["turn_id"], "alice", job_id="old-job")
@@ -347,7 +347,7 @@ def test_run_audit_rejects_cross_owner_and_stale_attempt(store):
 
 @pytest.mark.parametrize("change", [{"prompt": "Changed"}, {"thread_id": "other-thread"}])
 def test_manager_rejects_mismatched_turn_before_binding(store, change):
-    from app.job_rag import RAGJobManager
+    from app.jobs.job_rag import RAGJobManager
 
     turn, _ = store.append_turn(store.create_thread("alice")["thread_id"], "alice", "Question")
     manager = RAGJobManager(SimpleNamespace())

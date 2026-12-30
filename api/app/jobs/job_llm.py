@@ -22,18 +22,18 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from .concurrency import (
+from ..concurrency import (
     CapacityCancelled,
     CapacityPermit,
     capacity_coordinator,
     provider_capacity_key,
     provider_limit,
 )
-from .config import settings
+from ..config import settings
+from ..llm import TouchupFailure, propose_touchup
+from ..models import LLMJobCreate
+from ..persistence import job_repository
 from .job_state import JobPayloadList, PersistentJobStateMixin, iso_now, store_job_error
-from .llm import TouchupFailure, propose_touchup
-from .models import LLMJobCreate
-from .persistence import job_repository
 
 
 class LLMJobManager(PersistentJobStateMixin):

@@ -42,9 +42,9 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 from app.concurrency import CapacityCancelled, capacity_coordinator
-from app.job_llm import LLMJobManager
-from app.job_rag import RAGJobManager
-from app.job_tools import LLMToolJobManager
+from app.jobs.job_llm import LLMJobManager
+from app.jobs.job_rag import RAGJobManager
+from app.jobs.job_tools import LLMToolJobManager
 from app.models import (
     LLMJobCreate,
     LLMJobItem,
