@@ -20,7 +20,7 @@ import { DOMWrapper, mount, shallowMount } from "@vue/test-utils";
 import { flushPromises } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { describe, expect, it } from "vitest";
-import CorpusSourceIngest from "../../src/components/CorpusSourceIngest.vue";
+import CorpusSourceIngest from "../../src/components/corpus-builder/CorpusSourceIngest.vue";
 import SourceTable from "../../src/components/sources/SourceTable.vue";
 import CorpusImportShell from "../../src/components/corpus-builder/CorpusImportShell.vue";
 import CorpusCaptureDialog from "../../src/components/capture/CorpusCaptureDialog.vue";

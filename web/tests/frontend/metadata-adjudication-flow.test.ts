@@ -20,8 +20,8 @@ import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { nextTick } from "vue";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusMetadataResolutionPanel from "../../src/components/CorpusMetadataResolutionPanel.vue";
-import CorpusMetadataFieldEditor from "../../src/components/CorpusMetadataFieldEditor.vue";
+import CorpusMetadataResolutionPanel from "../../src/components/corpus-builder/CorpusMetadataResolutionPanel.vue";
+import CorpusMetadataFieldEditor from "../../src/components/corpus-builder/CorpusMetadataFieldEditor.vue";
 
 const pending = { status: "unresolved", method: "llm", confidence: 0.8 };
 function record(over: Record<string, unknown> = {}) {

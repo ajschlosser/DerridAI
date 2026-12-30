@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusModelActivity from "../../src/components/CorpusModelActivity.vue";
+import CorpusModelActivity from "../../src/components/corpus-builder/CorpusModelActivity.vue";
 
 const activity = (over = {}) => ({
   state: "loading_model" as const,

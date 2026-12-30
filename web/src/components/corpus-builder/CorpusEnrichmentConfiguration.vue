@@ -20,7 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { ref, toRefs, watch } from "vue";
 import type { ProviderProfile } from "../../api/system";
 import { useI18nStore } from "../../stores/i18n";
-import CorpusTextNoiseSettings from "../CorpusTextNoiseSettings.vue";
+import CorpusTextNoiseSettings from "./CorpusTextNoiseSettings.vue";
 import ProviderProfileSelect from "../ProviderProfileSelect.vue";
 
 type EnrichmentMode = "fast" | "deep";

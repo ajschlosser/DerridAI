@@ -26,7 +26,7 @@ vi.mock("../../src/api/corpus", async (importOriginal) => ({
   corpusBuilderApi,
 }));
 
-import CorpusRecordSizeAdvice from "../../src/components/CorpusRecordSizeAdvice.vue";
+import CorpusRecordSizeAdvice from "../../src/components/corpus-builder/CorpusRecordSizeAdvice.vue";
 
 const asset = (over: Record<string, unknown> = {}) =>
   ({

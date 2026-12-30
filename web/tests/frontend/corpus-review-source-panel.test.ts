@@ -19,8 +19,8 @@
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
 import type { CorpusRecord, SourceBlock } from "../../src/api/corpus";
-import CorpusBoundaryAdjudication from "../../src/components/CorpusBoundaryAdjudication.vue";
-import CorpusSourceSummary from "../../src/components/CorpusSourceSummary.vue";
+import CorpusBoundaryAdjudication from "../../src/components/corpus-builder/CorpusBoundaryAdjudication.vue";
+import CorpusSourceSummary from "../../src/components/corpus-builder/CorpusSourceSummary.vue";
 import CorpusReviewSourcePanel from "../../src/components/corpus-builder/CorpusReviewSourcePanel.vue";
 
 const record: CorpusRecord = {

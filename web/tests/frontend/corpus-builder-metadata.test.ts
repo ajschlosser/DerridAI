@@ -18,7 +18,7 @@
 
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
-import CorpusMetadataResolutionPanel from "../../src/components/CorpusMetadataResolutionPanel.vue";
+import CorpusMetadataResolutionPanel from "../../src/components/corpus-builder/CorpusMetadataResolutionPanel.vue";
 
 function lastEmission(wrapper: any, event: string) {
   const events = wrapper.emitted(event) || [];

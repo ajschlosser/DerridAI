@@ -19,8 +19,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 <script setup lang="ts">
 import type { AutonomousPolicy } from "../../api/corpus";
 import { useI18nStore } from "../../stores/i18n";
-import CorpusExecutionSettings from "../CorpusExecutionSettings.vue";
-import CorpusHandsFreeSettings from "../CorpusHandsFreeSettings.vue";
+import CorpusExecutionSettings from "./CorpusExecutionSettings.vue";
+import CorpusHandsFreeSettings from "./CorpusHandsFreeSettings.vue";
 
 const props = defineProps<{
   generation: Record<string, unknown>;

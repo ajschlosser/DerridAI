@@ -27,8 +27,8 @@ import {
   ref,
   watch,
 } from "vue";
-import CorpusBuildDetailsPanel from "./CorpusBuildDetailsPanel.vue";
-import CorpusBuildWarnings from "./CorpusBuildWarnings.vue";
+import CorpusBuildDetailsPanel from "./corpus-builder/CorpusBuildDetailsPanel.vue";
+import CorpusBuildWarnings from "./corpus-builder/CorpusBuildWarnings.vue";
 import CorpusRunDiagnostics from "./corpus-builder/CorpusRunDiagnostics.vue";
 import CorpusBuildDiagnostics from "./corpus-builder/CorpusBuildDiagnostics.vue";
 import CorpusBuildActivity from "./corpus-builder/CorpusBuildActivity.vue";
@@ -51,22 +51,22 @@ import SourceTranscriptionDialog from "./SourceTranscriptionDialog.vue";
 import DocumentManifestDialog from "./DocumentManifestDialog.vue";
 import DocumentManifestEditor from "./DocumentManifestEditor.vue";
 import CorpusSetupDocumentMetadata from "./corpus-builder/CorpusSetupDocumentMetadata.vue";
-import CorpusInitializationDialog from "./CorpusInitializationDialog.vue";
-import CorpusBuildReadiness from "./CorpusBuildReadiness.vue";
-import CorpusSourceIngest from "./CorpusSourceIngest.vue";
-import CorpusRecordSizingSettings from "./CorpusRecordSizingSettings.vue";
-import CorpusRecordFocusReview from "./CorpusRecordFocusReview.vue";
+import CorpusInitializationDialog from "./corpus-builder/CorpusInitializationDialog.vue";
+import CorpusBuildReadiness from "./corpus-builder/CorpusBuildReadiness.vue";
+import CorpusSourceIngest from "./corpus-builder/CorpusSourceIngest.vue";
+import CorpusRecordSizingSettings from "./corpus-builder/CorpusRecordSizingSettings.vue";
+import CorpusRecordFocusReview from "./corpus-builder/CorpusRecordFocusReview.vue";
 import type { CorpusTopologyPolicy, ReviewQueue } from "../types/corpus";
-import CorpusMetadataResolutionPanel from "./CorpusMetadataResolutionPanel.vue";
-import CorpusSourceQualityDialog from "./CorpusSourceQualityDialog.vue";
-import CorpusTextCleanupDialog from "./CorpusTextCleanupDialog.vue";
-import CorpusEditorialMemoryDialog from "./CorpusEditorialMemoryDialog.vue";
-import CorpusJsonlPreviewDialog from "./CorpusJsonlPreviewDialog.vue";
-import CorpusLlmTextTouchupDialog from "./CorpusLlmTextTouchupDialog.vue";
-import CorpusBoundarySliceDialog from "./CorpusBoundarySliceDialog.vue";
+import CorpusMetadataResolutionPanel from "./corpus-builder/CorpusMetadataResolutionPanel.vue";
+import CorpusSourceQualityDialog from "./corpus-builder/CorpusSourceQualityDialog.vue";
+import CorpusTextCleanupDialog from "./corpus-builder/CorpusTextCleanupDialog.vue";
+import CorpusEditorialMemoryDialog from "./corpus-builder/CorpusEditorialMemoryDialog.vue";
+import CorpusJsonlPreviewDialog from "./corpus-builder/CorpusJsonlPreviewDialog.vue";
+import CorpusLlmTextTouchupDialog from "./corpus-builder/CorpusLlmTextTouchupDialog.vue";
+import CorpusBoundarySliceDialog from "./corpus-builder/CorpusBoundarySliceDialog.vue";
 import CorpusEvidenceBrowserDialog from "./corpus-builder/CorpusEvidenceBrowserDialog.vue";
 import MetadataEnrichmentDialog from "./MetadataEnrichmentDialog.vue";
-import CorpusHandsFreeSettings from "./CorpusHandsFreeSettings.vue";
+import CorpusHandsFreeSettings from "./corpus-builder/CorpusHandsFreeSettings.vue";
 import MetadataSchemaEditor from "./MetadataSchemaEditor.vue";
 import {
   metadataSchemasApi,
@@ -110,7 +110,7 @@ import {
 import { useCorpusPublication } from "../features/corpus-builder/composables/useCorpusPublication";
 import UiNoticeStack, { type Notice } from "./ui/UiNoticeStack.vue";
 import CorpusBuilderWorkspaceHeader from "./corpus-builder/CorpusBuilderWorkspaceHeader.vue";
-import CorpusBuildHistoryMenu from "./CorpusBuildHistoryMenu.vue";
+import CorpusBuildHistoryMenu from "./corpus-builder/CorpusBuildHistoryMenu.vue";
 import CorpusSetupWorkspace from "./corpus-builder/CorpusSetupWorkspace.vue";
 import CorpusBuildWorkspace from "./corpus-builder/CorpusBuildWorkspace.vue";
 import CorpusReviewWorkspace from "./corpus-builder/CorpusReviewWorkspace.vue";
@@ -126,8 +126,8 @@ import { useCorpusSetupState } from "../features/corpus-builder/composables/useC
 import { useCorpusWorkspaceNavigation } from "../features/corpus-builder/composables/useCorpusWorkspaceNavigation";
 import CorpusReviewRecordQueue from "./corpus-builder/CorpusReviewRecordQueue.vue";
 import CorpusReviewEvidencePanel from "./corpus-builder/CorpusReviewEvidencePanel.vue";
-import CorpusRecordSizeAdvice from "./CorpusRecordSizeAdvice.vue";
-import CorpusUnitPolicy from "./CorpusUnitPolicy.vue";
+import CorpusRecordSizeAdvice from "./corpus-builder/CorpusRecordSizeAdvice.vue";
+import CorpusUnitPolicy from "./corpus-builder/CorpusUnitPolicy.vue";
 import CorpusTopologyPolicyControl from "./corpus-builder/CorpusTopologyPolicy.vue";
 import CorpusReviewSourcePanel from "./corpus-builder/CorpusReviewSourcePanel.vue";
 import CorpusEnrichmentConfiguration from "./corpus-builder/CorpusEnrichmentConfiguration.vue";
@@ -141,7 +141,7 @@ import {
   type MissingDocumentField,
 } from "../domain/documentFields";
 import CorpusAdvancedConfiguration from "./corpus-builder/CorpusAdvancedConfiguration.vue";
-import { type CorpusActionMenuItem } from "./CorpusActionMenu.vue";
+import { type CorpusActionMenuItem } from "./corpus-builder/CorpusActionMenu.vue";
 import CorpusRecordDecisionDock from "./corpus-builder/CorpusRecordDecisionDock.vue";
 import { RecordMutationQueue } from "../domain/recordMutationQueue";
 import { hideSourceWarnings, sourceWarningsHidden } from "../domain/sourceQuality";

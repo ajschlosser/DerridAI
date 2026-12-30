@@ -19,7 +19,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import CorpusMetadataResolutionPanel from "../../src/components/CorpusMetadataResolutionPanel.vue";
+import CorpusMetadataResolutionPanel from "../../src/components/corpus-builder/CorpusMetadataResolutionPanel.vue";
 import MetadataSchemaEditor from "../../src/components/MetadataSchemaEditor.vue";
 import MetadataEnrichmentDialog from "../../src/components/MetadataEnrichmentDialog.vue";
 import {

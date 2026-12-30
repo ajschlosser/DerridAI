@@ -19,7 +19,7 @@
 // Copyright 2026 Aaron John Schlosser, PhD.
 import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
-import CorpusBuildWarnings from "../../src/components/CorpusBuildWarnings.vue";
+import CorpusBuildWarnings from "../../src/components/corpus-builder/CorpusBuildWarnings.vue";
 import {
   groupBuildWarnings,
   currentWarningRecordIds,

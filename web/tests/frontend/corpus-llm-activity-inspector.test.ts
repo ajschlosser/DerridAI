@@ -19,7 +19,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import CorpusLlmActivityInspector from "../../src/components/CorpusLlmActivityInspector.vue";
+import CorpusLlmActivityInspector from "../../src/components/corpus-builder/CorpusLlmActivityInspector.vue";
 import { corpusBuildsApi } from "../../src/api/corpus/builds";
 import { realtime } from "../../src/realtime";
 import type { RealtimeEvent } from "../../src/realtime/protocol";

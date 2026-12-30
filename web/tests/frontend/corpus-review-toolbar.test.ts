@@ -19,8 +19,8 @@
 import { mount } from "@vue/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CorpusRecord } from "../../src/api/corpus";
-import CorpusActionMenu from "../../src/components/CorpusActionMenu.vue";
-import CorpusBulkMetadataEditor from "../../src/components/CorpusBulkMetadataEditor.vue";
+import CorpusActionMenu from "../../src/components/corpus-builder/CorpusActionMenu.vue";
+import CorpusBulkMetadataEditor from "../../src/components/corpus-builder/CorpusBulkMetadataEditor.vue";
 import CorpusReviewToolbar from "../../src/components/corpus-builder/CorpusReviewToolbar.vue";
 
 const records: CorpusRecord[] = [

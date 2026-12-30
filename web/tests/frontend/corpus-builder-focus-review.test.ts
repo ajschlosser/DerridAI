@@ -19,8 +19,8 @@
 import { mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { describe, expect, it } from "vitest";
-import CorpusRecordFocusReview from "../../src/components/CorpusRecordFocusReview.vue";
-import CorpusActionMenu from "../../src/components/CorpusActionMenu.vue";
+import CorpusRecordFocusReview from "../../src/components/corpus-builder/CorpusRecordFocusReview.vue";
+import CorpusActionMenu from "../../src/components/corpus-builder/CorpusActionMenu.vue";
 
 function buttonByText(wrapper: any, text: string) {
   const button = wrapper.findAll("button").find((node: any) => node.text().includes(text));

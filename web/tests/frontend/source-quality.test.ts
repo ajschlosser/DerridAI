@@ -25,7 +25,7 @@ import {
   recordHasSourceWarning,
 } from "../../src/domain/sourceQuality";
 import { useCorpusIngestWarning } from "../../src/composables/useCorpusIngestWarning";
-import CorpusRecordFocusReview from "../../src/components/CorpusRecordFocusReview.vue";
+import CorpusRecordFocusReview from "../../src/components/corpus-builder/CorpusRecordFocusReview.vue";
 import ProviderProfileSelect from "../../src/components/ProviderProfileSelect.vue";
 import {
   RUN_GUIDANCE_STORAGE_KEY,

@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusMetadataResolutionPanel from "../../src/components/CorpusMetadataResolutionPanel.vue";
+import CorpusMetadataResolutionPanel from "../../src/components/corpus-builder/CorpusMetadataResolutionPanel.vue";
 
 const record = (over: Record<string, unknown> = {}) => ({
   record_id: "r1",

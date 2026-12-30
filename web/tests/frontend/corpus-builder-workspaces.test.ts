@@ -21,12 +21,12 @@ import { createPinia, setActivePinia } from "pinia";
 import { ref } from "vue";
 import { beforeEach, describe, expect, it } from "vitest";
 import CorpusBuilderWorkspaceHeader from "../../src/components/corpus-builder/CorpusBuilderWorkspaceHeader.vue";
-import CorpusBuildHistoryMenu from "../../src/components/CorpusBuildHistoryMenu.vue";
+import CorpusBuildHistoryMenu from "../../src/components/corpus-builder/CorpusBuildHistoryMenu.vue";
 import CorpusPublishWorkspace from "../../src/components/corpus-builder/CorpusPublishWorkspace.vue";
 import CorpusReviewHeader from "../../src/components/corpus-builder/CorpusReviewHeader.vue";
 import CorpusReviewWorkspace from "../../src/components/corpus-builder/CorpusReviewWorkspace.vue";
 import CorpusReviewToolbar from "../../src/components/corpus-builder/CorpusReviewToolbar.vue";
-import CorpusReviewQueueTabs from "../../src/components/CorpusReviewQueueTabs.vue";
+import CorpusReviewQueueTabs from "../../src/components/corpus-builder/CorpusReviewQueueTabs.vue";
 import CorpusSetupSection from "../../src/components/corpus-builder/CorpusSetupSection.vue";
 import CorpusSetupWorkspace from "../../src/components/corpus-builder/CorpusSetupWorkspace.vue";
 import {

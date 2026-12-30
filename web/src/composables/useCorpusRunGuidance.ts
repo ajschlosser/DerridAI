@@ -19,7 +19,10 @@
 import { computed, ref, type ComputedRef, type Ref, watch } from "vue";
 import type { CorpusBuild } from "../api/pdfCorpus";
 import type { MetadataSchema } from "../api/metadataSchemas";
-import type { RunGuidanceEntry, RunGuidanceField } from "../components/CorpusRunGuidance.vue";
+import type {
+  RunGuidanceEntry,
+  RunGuidanceField,
+} from "../components/corpus-builder/CorpusRunGuidance.vue";
 import {
   browserStorageAccountScope,
   currentAccountScopedBrowserStorageKey,

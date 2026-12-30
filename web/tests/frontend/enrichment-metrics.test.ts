@@ -19,7 +19,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import CorpusEnrichmentMetrics from "../../src/components/CorpusEnrichmentMetrics.vue";
+import CorpusEnrichmentMetrics from "../../src/components/corpus-builder/CorpusEnrichmentMetrics.vue";
 import { pdfCorpusApi } from "../../src/api/pdfCorpus";
 
 const model = (over = {}) => ({

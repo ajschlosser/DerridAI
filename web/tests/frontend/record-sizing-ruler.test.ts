@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusRecordSizingSettings from "../../src/components/CorpusRecordSizingSettings.vue";
+import CorpusRecordSizingSettings from "../../src/components/corpus-builder/CorpusRecordSizingSettings.vue";
 
 const policy = {
   preferred_record_chars: 1750,

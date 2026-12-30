@@ -19,7 +19,7 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import CorpusMetadataFieldEditor from "../../src/components/CorpusMetadataFieldEditor.vue";
+import CorpusMetadataFieldEditor from "../../src/components/corpus-builder/CorpusMetadataFieldEditor.vue";
 import LlmExecutionControl from "../../src/components/LlmExecutionControl.vue";
 import UiCombobox from "../../src/components/ui/UiCombobox.vue";
 

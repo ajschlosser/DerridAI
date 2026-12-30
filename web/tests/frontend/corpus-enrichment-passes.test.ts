@@ -18,7 +18,7 @@
 
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
-import CorpusEnrichmentPassStatus from "../../src/components/CorpusEnrichmentPassStatus.vue";
+import CorpusEnrichmentPassStatus from "../../src/components/corpus-builder/CorpusEnrichmentPassStatus.vue";
 import MetadataEnrichmentDialog from "../../src/components/MetadataEnrichmentDialog.vue";
 
 const build = (operation: Record<string, unknown>): any => ({

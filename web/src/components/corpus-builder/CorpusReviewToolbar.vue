@@ -22,9 +22,9 @@ import { useDebouncedModel } from "../../composables/useDebouncedModel";
 import type { MetadataSchema } from "../../api/metadataSchemas";
 import type { ReviewQueue } from "../../types/corpus";
 import { useI18nStore } from "../../stores/i18n";
-import CorpusActionMenu, { type CorpusActionMenuItem } from "../CorpusActionMenu.vue";
-import CorpusBulkMetadataEditor from "../CorpusBulkMetadataEditor.vue";
-import CorpusReviewQueueTabs from "../CorpusReviewQueueTabs.vue";
+import CorpusActionMenu, { type CorpusActionMenuItem } from "./CorpusActionMenu.vue";
+import CorpusBulkMetadataEditor from "./CorpusBulkMetadataEditor.vue";
+import CorpusReviewQueueTabs from "./CorpusReviewQueueTabs.vue";
 import UiButton from "../ui/UiButton.vue";
 import UiDialog from "../ui/UiDialog.vue";
 
