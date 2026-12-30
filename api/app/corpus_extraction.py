@@ -280,3 +280,51 @@ def extract_source_document(
         }
     finally:
         doc.close()
+
+
+# Source-to-Record pagination helpers: how extracted content becomes pages.
+def _image_bytes_to_pdf(data: bytes, filename: str) -> bytes:
+    from .source_safety import validate_image
+
+    validate_image(data)
+    filetype = "png" if data.startswith(b"\x89PNG") or str(filename).lower().endswith(".png") else "jpeg"
+    try:
+        image = fitz.open(stream=data, filetype=filetype)
+    except Exception as exc:
+        raise ValueError(f"Could not read image: {exc}") from exc
+    try:
+        return image.convert_to_pdf()
+    except Exception as exc:
+        raise ValueError(f"Could not prepare image for OCR: {exc}") from exc
+    finally:
+        image.close()
+
+def _one_record_per_estimated_page(asset: dict[str, Any]) -> bool:
+    """Word-count pages become one record each unless the reviewer turned that off."""
+    detection = asset.get("page_number_detection") if isinstance(asset.get("page_number_detection"), dict) else {}
+    if detection.get("status") != "estimated":
+        return False
+    estimate = asset.get("page_estimate") if isinstance(asset.get("page_estimate"), dict) else {}
+    if "one_record_per_page" in estimate:
+        return bool(estimate.get("one_record_per_page"))
+    return bool(detection.get("one_record_per_page", True))
+
+
+def _can_use_synthetic_record_pages(asset: dict[str, Any]) -> bool:
+    """Synthetic Record pages never replace physical or detected source pagination."""
+    media_kind = str(asset.get("media_kind") or "").lower()
+    if media_kind in {"pdf", "image", "audio"}:
+        return False
+    detection = asset.get("page_number_detection") if isinstance(asset.get("page_number_detection"), dict) else {}
+    return str(detection.get("status") or "") != "detected"
+
+
+def _apply_synthetic_record_pages(records: list[dict[str, Any]], records_per_page: int) -> None:
+    """Group Records into stable synthetic pages without rewriting source-span locators."""
+    per_page = max(1, int(records_per_page or 1))
+    for index, record in enumerate(records):
+        page = index // per_page + 1
+        record["page_start"] = page
+        record["page_end"] = page
+        record["synthetic_page"] = page
+        record["page_number_source"] = "record_grouping"

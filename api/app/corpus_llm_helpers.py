@@ -14,7 +14,8 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Pure LLM request/response helpers: generation options, budgets, JSON repair, transport errors.
+"""Pure LLM request/response helpers: generation options, budgets, JSON repair, transport errors,
+and touch-up output sanitization.
 
 Deterministic parsing and validation around a corpus-build LLM call, independent of any
 particular provider session or build state. Moved verbatim out of PdfCorpusBuildManager
@@ -24,6 +25,7 @@ on the manager.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
@@ -196,3 +198,59 @@ def _stage_timeouts(request: dict[str, Any]) -> dict[str, int]:
             defaults[key] = max(30, min(1800, value))
     return defaults
 
+
+# Text-touch-up output sanitization: strip model-added wrappers.
+_PROMPT_TAG_RE = re.compile(r"</?\s*SOURCE[_ ]?TEXT\s*/?\s*>", re.I)
+_EDGE_TAG_RE = re.compile(r"^\s*(</?\s*[A-Za-z_][\w-]{0,30}\s*/?\s*>)\s*|\s*(</?\s*[A-Za-z_][\w-]{0,30}\s*/?\s*>)\s*$")
+_EDGE_LABEL_RE = re.compile(r"^\s*(?:\[?\s*(?:SOURCE[_ ]TEXT|TOUCHED[- _]?UP(?: TEXT)?|CORRECTED(?: TEXT)?|OUTPUT|RESULT)\s*\]?\s*:)\s*", re.I)
+
+
+def _strip_added_markup(proposed: str, source: str) -> str:
+    """Trim tags and labels a model echoed from the prompt around its answer.
+
+    The test is the one a person would use: material at the very start or end of the answer that is not at the
+    start or end of the source was added by the model. So a tag or label is removed only when the source does not
+    itself begin or end with it; a real "<b>" in the text is kept.
+    """
+    value = proposed
+    # The prompt's own delimiter is never text, wherever the model put it (a small model may even write it self-closing).
+    if not _PROMPT_TAG_RE.search(source):
+        value = _PROMPT_TAG_RE.sub("", value)
+    for _ in range(6):  # a tag, then a label, then another tag: peel until nothing more is added
+        before = value
+        label = _EDGE_LABEL_RE.match(value)
+        if label and not source.lstrip().lower().startswith(label.group(0).strip().lower()):
+            value = value[label.end():]
+        for match in (_EDGE_TAG_RE.search(value),):
+            if not match:
+                continue
+            tag = (match.group(1) or match.group(2) or "").strip()
+            at_start = bool(match.group(1))
+            if tag and not (source.lstrip().startswith(tag) if at_start else source.rstrip().endswith(tag)):
+                value = value[match.end():] if at_start else value[: match.start()]
+        value = value.strip()
+        if value == before:
+            break
+    return value
+
+
+def _sanitize_touchup_output(proposed: str, source: str) -> str:
+    """Remove model-added outer wrappers without touching source punctuation."""
+    value = _strip_added_markup(str(proposed or "").strip(), str(source or "").strip())
+    source_value = str(source or "").strip()
+    lines = value.splitlines()
+    source_lines = source_value.splitlines()
+    if len(lines) >= 3:
+        first, last = lines[0].strip(), lines[-1].strip()
+        source_first = source_lines[0].strip() if source_lines else ""
+        source_last = source_lines[-1].strip() if source_lines else ""
+        if first == "---" and last == "---" and not (source_first == "---" and source_last == "---"):
+            value = "\n".join(lines[1:-1]).strip()
+            lines = value.splitlines()
+        if len(lines) >= 3 and lines[0].strip().startswith("~~~") and lines[-1].strip() == "~~~":
+            if not (source_first.startswith("~~~") and source_last == "~~~"):
+                value = "\n".join(lines[1:-1]).strip()
+        if len(lines) >= 3 and lines[0].strip().startswith("```") and lines[-1].strip() == "```":
+            if not (source_first.startswith("```") and source_last == "```"):
+                value = "\n".join(lines[1:-1]).strip()
+    return value
