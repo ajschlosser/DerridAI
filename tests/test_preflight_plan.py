@@ -164,3 +164,16 @@ def test_workflow_change_exercises_all_quality_gate_shapes():
     assert plan.a11y_full
     assert plan.legacy
     assert plan.sdk
+
+
+def test_other_workflow_changes_run_the_backend_policy_suite():
+    # Workflow configuration encodes CI policy (for example which events may
+    # compile native binaries), and the tests that pin that policy live in the
+    # backend suite. A workflow edit must exercise them without dragging in
+    # every frontend gate.
+    plan = build_plan([".github/workflows/release-binaries.yml"])
+
+    assert plan.backend
+    assert not plan.frontend
+    assert not plan.contract
+    assert not plan.e2e

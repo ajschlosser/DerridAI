@@ -127,6 +127,10 @@ def build_plan(paths: list[str]) -> PreflightPlan:
         if path == ".github/workflows/frontend.yml":
             plan.backend = plan.contract = plan.format = plan.publication = True
             _mark_full_frontend(plan)
+        elif path.startswith(".github/"):
+            # CI configuration encodes repository policy; changes to it should
+            # exercise the suite that validates that policy.
+            plan.backend = True
         elif path.startswith("scripts/"):
             # Repository automation should test the automation it can affect, not every application surface.
             plan.backend = True
