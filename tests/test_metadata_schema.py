@@ -803,7 +803,7 @@ def test_the_api_lists_saves_exports_imports_and_deletes(tmp_path, monkeypatch):
         sys.modules["chromadb"] = types.SimpleNamespace()
     from app import main
     from app.auth import auth_store
-    from app.routers import corpus as corpus_routes
+    from app.routers import corpus_metadata as corpus_routes
 
     monkeypatch.setattr(corpus_routes, "metadata_schemas", SchemaStore(tmp_path))
     monkeypatch.setattr(auth_store, "user_for_session", lambda cookie: types.SimpleNamespace(id=1, role="admin", username="a"))
@@ -867,7 +867,7 @@ def test_researcher_cannot_author_metadata_schemas(tmp_path, monkeypatch):
         sys.modules["chromadb"] = types.SimpleNamespace()
     from app import main
     from app.auth import auth_store
-    from app.routers import corpus as corpus_routes
+    from app.routers import corpus_metadata as corpus_routes
 
     monkeypatch.setattr(corpus_routes, "metadata_schemas", SchemaStore(tmp_path))
     monkeypatch.setattr(

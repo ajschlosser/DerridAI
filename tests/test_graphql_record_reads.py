@@ -49,7 +49,10 @@ from app.celf_queries import access as access_module  # noqa: E402
 from app.celf_queries import corpus_records as corpus_queries  # noqa: E402
 from app.celf_queries import vector_records as vector_queries  # noqa: E402
 from app.routers import corpus as corpus_routes  # noqa: E402
-from app.routers import corpus_common  # noqa: E402
+from app.routers import (
+    corpus_common,  # noqa: E402
+    corpus_metadata,  # noqa: E402
+)
 
 USERS = {
     "admin-cookie": SimpleNamespace(id=1, username="root", role="admin", active=True),
@@ -114,6 +117,7 @@ def _record(record_id: str, **overrides) -> dict:
 def build(tmp_path, monkeypatch):
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     monkeypatch.setattr(corpus_routes, "pdf_corpus_repository", repo)
+    monkeypatch.setattr(corpus_metadata, "pdf_corpus_repository", repo)
     monkeypatch.setattr(corpus_queries, "pdf_corpus_repository", repo)
 
     asset = {
@@ -635,7 +639,7 @@ def test_metadata_cache_lookup_never_deserializes_the_corpus(build, monkeypatch)
     def no_scan(*args, **kwargs):
         pytest.fail("A field cache lookup must use the indexed Record read")
     monkeypatch.setattr(repo, "load_records", no_scan)
-    monkeypatch.setattr(corpus_routes, "adjudication_suggestions", lambda **kwargs: {})
+    monkeypatch.setattr(corpus_metadata, "adjudication_suggestions", lambda **kwargs: {})
     response = _call("GET", f"/api/pdf/corpus-builds/{build_id}/records/r1/metadata-cache", params={"field": "speaker"})
     assert response.status_code == 200
 
