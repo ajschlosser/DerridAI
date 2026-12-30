@@ -18,11 +18,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 <script setup lang="ts">
 import { toast } from "../composables/notifications";
+import { useLanguageContentPolicy } from "../composables/useLanguageContentPolicy";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import {
   systemApi,
-  type LanguageContentPolicy,
   type LanguageDictionary,
   type LanguageInfo,
   type ProviderProfile,
@@ -40,6 +40,7 @@ import LanguageFlag from "../components/LanguageFlag.vue";
 import ProviderProfileSelect from "../components/ProviderProfileSelect.vue";
 import CountryFlagPicker from "../components/languages/CountryFlagPicker.vue";
 import LanguageWorkspaceHeader from "../components/languages/LanguageWorkspaceHeader.vue";
+import LanguagePolicyCard from "../components/languages/LanguagePolicyCard.vue";
 import AppIcon from "../components/AppIcon.vue";
 import UiLoadingState from "../components/ui/UiLoadingState.vue";
 import UiTooltip from "../components/ui/UiTooltip.vue";
@@ -59,10 +60,7 @@ const installing = ref(false);
 const error = ref("");
 const readError = ref("");
 const workspaceReady = ref(false);
-const policyLoading = ref(false);
-const policyError = ref("");
 let dictionaryRequest = 0;
-let policyRequest = 0;
 let disposed = false;
 const installOpen = ref(false);
 const installCloseConfirm = ref(false);
@@ -95,14 +93,9 @@ const newKey = ref("");
 const newValue = ref("");
 const baseline = ref("");
 const installJob = ref<JobSummary | null>(null);
-const policyJob = ref<JobSummary | null>(null);
-const contentPolicy = ref<LanguageContentPolicy | null>(null);
-const newPolicyTerm = ref("");
-const savingPolicy = ref(false);
 const resumeJobId = ref("");
 const translationRiskAcknowledged = ref(false);
 let stopInstallFollow: (() => void) | undefined;
-let stopPolicyFollow: (() => void) | undefined;
 
 const selectedProvider = computed(
   () =>
@@ -262,18 +255,6 @@ const currentTimePreview = computed(() => {
 const browserLocaleInstalled = computed(() =>
   Boolean(i18n.browserLocale && !i18n.missingBrowserLocale),
 );
-const policyReady = computed(
-  () =>
-    contentPolicy.value?.status === "ready" &&
-    Boolean(
-      contentPolicy.value.blocked_terms?.length || contentPolicy.value.contextual_terms?.length,
-    ),
-);
-const policyBusy = computed(() =>
-  Boolean(
-    policyJob.value && !["completed", "failed", "cancelled"].includes(policyJob.value.status),
-  ),
-);
 
 function translationRiskForModel(model: string) {
   const id = model.trim().toLowerCase();
@@ -373,6 +354,34 @@ async function refreshLanguages() {
   if (!languages.value.some((item) => item.code === selectedCode.value))
     selectedCode.value = languages.value[0]?.code || "en-US";
 }
+
+// The policy workspace keeps its own state; the view drives locale changes into it and
+// shows its failures in the shared error banner.
+const {
+  policyLoading,
+  policyError,
+  contentPolicy,
+  newPolicyTerm,
+  savingPolicy,
+  policyReady,
+  policyBusy,
+  loadContentPolicy,
+  resetPolicy,
+  adoptJob,
+  generateContentPolicy,
+  addPolicyTerm,
+  removePolicyTerm,
+  saveContentPolicy,
+} = useLanguageContentPolicy({
+  selectedCode,
+  selectedProvider,
+  currentCode: () => current.value?.code ?? null,
+  setError: (message) => {
+    error.value = message;
+  },
+  refreshLanguages,
+});
+
 function syncRouteState() {
   void router.replace({
     name: "languages",
@@ -394,10 +403,7 @@ async function load(code = selectedCode.value, resetFilters = true) {
   if (!sameDictionary) {
     current.value = null;
     baseline.value = "";
-    contentPolicy.value = null;
-    policyError.value = "";
-    policyLoading.value = false;
-    policyRequest += 1;
+    resetPolicy();
   }
   loading.value = true;
   readError.value = "";
@@ -430,136 +436,11 @@ async function load(code = selectedCode.value, resetFilters = true) {
       [401, 403].includes(Number(exc.status))
     ) {
       current.value = null;
-      contentPolicy.value = null;
-      policyRequest += 1;
-      policyLoading.value = false;
+      resetPolicy(false);
     }
     readError.value = exc instanceof Error ? exc.message : String(exc);
   } finally {
     if (request === dictionaryRequest && !disposed) loading.value = false;
-  }
-}
-async function loadContentPolicy(code = selectedCode.value) {
-  if (disposed || code !== selectedCode.value) return;
-  const request = ++policyRequest;
-  const before = JSON.stringify(contentPolicy.value);
-  policyLoading.value = true;
-  policyError.value = "";
-  try {
-    const value = await systemApi.languageContentPolicy(code);
-    if (request !== policyRequest || code !== selectedCode.value || disposed) return;
-    if (JSON.stringify(contentPolicy.value) === before) contentPolicy.value = { ...value, code };
-  } catch (exc) {
-    if (request !== policyRequest || code !== selectedCode.value || disposed) return;
-    if (
-      exc &&
-      typeof exc === "object" &&
-      "status" in exc &&
-      [401, 403].includes(Number(exc.status))
-    )
-      contentPolicy.value = null;
-    policyError.value = exc instanceof Error ? exc.message : String(exc);
-  } finally {
-    if (request === policyRequest && !disposed) policyLoading.value = false;
-  }
-}
-/** Read the content-policy job once; true when it has settled. */
-async function checkPolicyJob(jobId: string): Promise<boolean> {
-  try {
-    const job = await jobsApi.get(jobId);
-    policyJob.value = job;
-    if (["completed", "failed", "cancelled"].includes(job.status)) {
-      if (job.status === "completed") {
-        await refreshLanguages();
-        await loadContentPolicy(String(job.result?.code || selectedCode.value));
-        toast(i18n.t("language.content_policy_generated"), { tone: "success" });
-      } else if (job.status === "failed") {
-        error.value = job.stage_detail || i18n.t("language.content_policy_missing_help");
-      }
-      return true;
-    }
-  } catch {
-    // Transient read failure: the next event or fallback poll retries.
-  }
-  return false;
-}
-function monitorPolicy(jobId: string) {
-  stopPolicyFollow?.();
-  let done = false;
-  // Realtime job events drive refreshes; REST polling only while the socket is unavailable.
-  stopPolicyFollow = followResource({
-    topic: `job:${jobId}`,
-    immediate: true,
-    isDone: () => done,
-    refresh: async () => {
-      done = await checkPolicyJob(jobId);
-    },
-  });
-}
-async function generateContentPolicy() {
-  const profile = selectedProvider.value;
-  const code = current.value?.code;
-  if (!profile || !code) {
-    error.value = i18n.t("language.provider_profile_required");
-    return;
-  }
-  const model = String(profile.model || "").trim();
-  if (!model) {
-    error.value = i18n.t("language.provider_model_required");
-    return;
-  }
-  error.value = "";
-  try {
-    const created = await systemApi.generateLanguageContentPolicy({
-      code,
-      provider: profile.type,
-      model,
-      base_url: profile.base_url || undefined,
-      // The OpenAI key lives on the browser profile. Record review sends it with
-      // the request; leaving it off makes this call go out with no credential.
-      api_key: profile.api_key || undefined,
-      generation: providerGeneration(profile),
-      provider_profile_id: profile.id,
-      max_concurrent_requests: profile.max_concurrent_requests || 1,
-    });
-    policyJob.value = created;
-    registerExternalJob(created);
-    toast(i18n.t("language.content_policy_generating"), { tone: "info" });
-    monitorPolicy(created.id);
-  } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc);
-  }
-}
-function addPolicyTerm() {
-  const term = newPolicyTerm.value.trim();
-  if (!term || !contentPolicy.value) return;
-  const blocked = [...(contentPolicy.value.blocked_terms || [])];
-  if (!blocked.includes(term)) blocked.push(term);
-  contentPolicy.value = { ...contentPolicy.value, blocked_terms: blocked };
-  newPolicyTerm.value = "";
-}
-function removePolicyTerm(term: string) {
-  if (!contentPolicy.value) return;
-  contentPolicy.value = {
-    ...contentPolicy.value,
-    blocked_terms: (contentPolicy.value.blocked_terms || []).filter((item) => item !== term),
-  };
-}
-async function saveContentPolicy() {
-  if (!current.value || !contentPolicy.value) return;
-  savingPolicy.value = true;
-  error.value = "";
-  try {
-    contentPolicy.value = await systemApi.updateLanguageContentPolicy(current.value.code, {
-      blocked_terms: contentPolicy.value.blocked_terms || [],
-      contextual_terms: contentPolicy.value.contextual_terms || [],
-    });
-    await refreshLanguages();
-    toast(i18n.t("language.content_policy_saved"), { tone: "success" });
-  } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc);
-  } finally {
-    savingPolicy.value = false;
   }
 }
 function rememberConfirmationFocus() {
@@ -863,8 +744,7 @@ async function restoreLanguageTranslationJob() {
     );
     if (policySummary) {
       const job = await jobsApi.get(policySummary.id);
-      policyJob.value = job;
-      if (!["failed", "cancelled", "completed"].includes(job.status)) monitorPolicy(job.id);
+      adoptJob(job);
     }
     if (!summary) return;
     const job = await jobsApi.get(summary.id);
@@ -1126,9 +1006,7 @@ onMounted(() => void initialize());
 onUnmounted(() => {
   disposed = true;
   dictionaryRequest += 1;
-  policyRequest += 1;
   stopInstallFollow?.();
-  stopPolicyFollow?.();
 });
 </script>
 
@@ -1405,143 +1283,25 @@ onUnmounted(() => {
             </button>
           </section>
 
-          <section
-            class="language-policy-card"
-            :aria-label="i18n.t('language.content_policy_title')"
-          >
-            <div class="language-policy-copy">
-              <p>{{ i18n.t("language.content_policy") }}</p>
-              <UiLoadingState
-                v-if="policyLoading"
-                variant="inline"
-                :label="i18n.t(contentPolicy ? 'loading.updating' : 'ui.loading')"
-              />
-              <div v-if="policyError" role="alert">
-                <p>{{ policyError }}</p>
-                <p v-if="contentPolicy">{{ i18n.t("loading.stale") }}</p>
-                <button type="button" class="btn" @click="loadContentPolicy()">
-                  {{ i18n.t("ui.retry") }}
-                </button>
-              </div>
-              <b v-if="contentPolicy">{{
-                policyReady
-                  ? i18n.t("language.content_policy_ready")
-                  : i18n.t("language.content_policy_missing")
-              }}</b>
-              <span v-if="contentPolicy">{{
-                policyReady
-                  ? i18n.tf("language.content_policy_count", {
-                      count: (contentPolicy?.blocked_terms?.length || 0).toLocaleString(
-                        i18n.locale,
-                      ),
-                    })
-                  : i18n.t("language.content_policy_missing_help")
-              }}</span>
-              <span
-                v-if="policyReady && contentPolicy?.generation_report"
-                class="language-policy-report"
-                >{{
-                  i18n.tf("language.content_policy_report", {
-                    attempts: contentPolicy.generation_report.attempts,
-                    removed: contentPolicy.generation_report.removed_as_wrong_language,
-                  })
-                }}</span
-              >
-              <span
-                v-if="policyReady && contentPolicy?.generation_report?.short_categories?.length"
-                class="language-policy-gap"
-                role="status"
-                >{{
-                  i18n.tf("language.content_policy_short", {
-                    categories: contentPolicy.generation_report.short_categories
-                      .map((id) =>
-                        i18n.t(`language.policy_category.${id}`, id.replaceAll("_", " ")),
-                      )
-                      .join(", "),
-                  })
-                }}</span
-              >
-              <small>{{ i18n.t("language.content_policy_help") }}</small>
-              <details v-if="policyReady" class="language-policy-terms">
-                <summary>
-                  {{ i18n.t("language.content_policy_show_terms") }}
-                </summary>
-                <span>{{ i18n.t("language.content_policy_blocked") }}</span>
-                <ul tabindex="0" :aria-label="i18n.t('language.content_policy_blocked')">
-                  <li v-for="term in contentPolicy?.blocked_terms || []" :key="term">
-                    <code>{{ term }}</code>
-                    <button
-                      type="button"
-                      class="language-row-remove"
-                      :aria-label="`${i18n.t('language.content_policy_remove')}: ${term}`"
-                      @click="removePolicyTerm(term)"
-                    >
-                      ×
-                    </button>
-                  </li>
-                </ul>
-                <form class="language-policy-add" @submit.prevent="addPolicyTerm">
-                  <label
-                    ><span class="sr-only">{{ i18n.t("language.content_policy_term") }}</span
-                    ><input
-                      v-model="newPolicyTerm"
-                      class="control"
-                      :placeholder="i18n.t('language.content_policy_add_placeholder')"
-                  /></label>
-                  <button class="btn small" type="submit" :disabled="!newPolicyTerm.trim()">
-                    {{ i18n.t("language.content_policy_add") }}
-                  </button>
-                  <button
-                    class="btn small"
-                    type="button"
-                    :disabled="savingPolicy"
-                    @click="saveContentPolicy"
-                  >
-                    {{
-                      savingPolicy ? i18n.t("ui.saving") : i18n.t("language.content_policy_save")
-                    }}
-                  </button>
-                </form>
-                <small
-                  v-if="contentPolicy?.contextual_terms?.length"
-                  class="language-policy-contextual"
-                  >{{ i18n.t("language.content_policy_contextual") }} ·
-                  {{ i18n.t("language.content_policy_contextual_help") }}</small
-                >
-              </details>
-            </div>
-            <div class="language-policy-actions">
-              <ProviderProfileSelect
-                v-model="selectedProviderId"
-                :profiles="providerProfiles"
-                :default-profile-id="getDefaultProviderProfileId() || ''"
-                :label="i18n.t('language.provider_profile')"
-                :help="i18n.t('language.content_policy_generate_help')"
-                :empty-title="i18n.t('language.no_provider_profiles')"
-                :empty-help="i18n.t('language.no_provider_profiles_help')"
-                :manage-label="i18n.t('language.manage_providers')"
-                :model-not-set-label="i18n.t('language.model_not_set')"
-                :default-label="i18n.t('ui.default')"
-                :concurrent-label="i18n.t('language.concurrent_requests')"
-                :context-label="i18n.t('providers.context_tokens')"
-                @manage="requestManageProviders"
-              />
-              <button
-                type="button"
-                class="btn primary"
-                :disabled="policyLoading || Boolean(policyError) || policyBusy || !selectedProvider"
-                @click="generateContentPolicy"
-              >
-                {{
-                  policyBusy
-                    ? i18n.t("language.content_policy_generating")
-                    : policyReady
-                      ? i18n.t("language.content_policy_regenerate")
-                      : i18n.t("language.content_policy_generate")
-                }}
-              </button>
-            </div>
-          </section>
+          <LanguagePolicyCard
+            v-model:new-policy-term="newPolicyTerm"
+            v-model:selected-provider-id="selectedProviderId"
+            :policy-loading="policyLoading"
+            :policy-error="policyError"
+            :content-policy="contentPolicy"
+            :policy-ready="policyReady"
+            :policy-busy="policyBusy"
+            :saving-policy="savingPolicy"
+            :provider-profiles="providerProfiles"
+            :default-provider-profile-id="getDefaultProviderProfileId() || ''"
+            :provider-selected="Boolean(selectedProvider)"
+            @retry="loadContentPolicy()"
+            @add-term="addPolicyTerm"
+            @remove-term="removePolicyTerm"
+            @save="saveContentPolicy"
+            @generate="generateContentPolicy"
+            @manage-providers="requestManageProviders"
+          />
 
           <section
             v-if="!isCanonical && trackedFallbackCount"
@@ -2170,94 +1930,6 @@ onUnmounted(() => {
 .language-policy-banner :deep(svg) {
   width: 18px;
   height: 18px;
-  color: var(--tone-warn-fg);
-}
-.language-policy-card {
-  display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(280px, 0.9fr);
-  gap: 14px;
-  align-items: start;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--card);
-}
-.language-policy-copy {
-  display: grid;
-  gap: 4px;
-}
-.language-policy-copy p {
-  margin: 0;
-  color: var(--accent-fg);
-  font-size: 0.8125rem;
-  font-weight: 850;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-}
-.language-policy-copy b {
-  font-size: 0.9375rem;
-  color: var(--text);
-}
-.language-policy-copy span,
-.language-policy-copy small {
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  color: var(--muted);
-}
-.language-policy-actions {
-  display: grid;
-  gap: 10px;
-}
-.language-policy-terms {
-  display: grid;
-  gap: 8px;
-  margin-top: 6px;
-}
-.language-policy-terms > span {
-  font-size: 0.8125rem;
-  font-weight: 750;
-  color: var(--text-2);
-}
-.language-policy-terms ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  max-height: 11rem;
-  overflow: auto;
-}
-.language-policy-terms li {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 6px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--card);
-}
-.language-policy-terms code {
-  font-size: 0.8125rem;
-  color: var(--text-2);
-}
-.language-policy-add {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-}
-.language-policy-add label {
-  flex: 1;
-  min-width: 180px;
-}
-.language-policy-gap {
-  color: var(--tone-warn-fg) !important;
-  font-weight: 650;
-}
-.language-policy-contextual {
-  margin: 0;
-  font-size: 0.8125rem;
   color: var(--tone-warn-fg);
 }
 .language-studio {
@@ -3129,12 +2801,6 @@ onUnmounted(() => {
   gap: 6px;
   flex-wrap: wrap;
 }
-.language-policy-terms > summary {
-  cursor: pointer;
-  color: var(--text-2);
-  font-size: 0.8125rem;
-  font-weight: 750;
-}
 .sr-only {
   position: absolute;
   width: 1px;
@@ -3157,9 +2823,6 @@ summary:focus-visible {
 @media (max-width: 1200px) {
   .language-studio-grid {
     grid-template-columns: 235px minmax(0, 1fr);
-  }
-  .language-policy-card {
-    grid-template-columns: 1fr;
   }
   .language-identity-card {
     grid-template-columns: 1fr 1fr;
