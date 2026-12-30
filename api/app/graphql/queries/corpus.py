@@ -23,7 +23,7 @@ from strawberry.types import Info
 
 from ...celf_queries import corpus_records as corpus_queries
 from ...celf_queries import document_intelligence_reads
-from ...corpus_review_queue import QueueFilter
+from ...corpus.corpus_review_queue import QueueFilter
 from ..errors import translate
 from ..permissions import classify, require_admin
 from ..types.corpus import CorpusQueueRow, CorpusRecord, CorpusReviewQueuePage

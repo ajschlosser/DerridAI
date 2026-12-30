@@ -37,8 +37,8 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app import corpus_builder as cb  # noqa: E402
-from app import source_media as sm  # noqa: E402
+from app.corpus import corpus_builder as cb  # noqa: E402
+from app.source import source_media as sm  # noqa: E402
 
 
 def _block_text(result: dict) -> str:

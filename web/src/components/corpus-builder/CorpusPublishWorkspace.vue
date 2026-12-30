@@ -21,8 +21,8 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { computed, ref } from "vue";
 import type { CorpusBuild } from "../../api/corpus";
 import { useI18nStore } from "../../stores/i18n";
-import CorpusFinishWorkspace from "../CorpusFinishWorkspace.vue";
-import CorpusUnreviewedPublishDialog from "../CorpusUnreviewedPublishDialog.vue";
+import CorpusFinishWorkspace from "./CorpusFinishWorkspace.vue";
+import CorpusUnreviewedPublishDialog from "./CorpusUnreviewedPublishDialog.vue";
 import UiButton from "../ui/UiButton.vue";
 
 const props = defineProps<{

@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusBoundarySliceDialog from "../../src/components/CorpusBoundarySliceDialog.vue";
+import CorpusBoundarySliceDialog from "../../src/components/corpus-builder/CorpusBoundarySliceDialog.vue";
 
 const TEXT = "Alpha beta gamma delta epsilon.";
 

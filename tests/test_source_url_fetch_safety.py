@@ -43,9 +43,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
 import httpx  # noqa: E402
-from app import source_gutenberg as sg  # noqa: E402
-from app import source_safety as ss  # noqa: E402
 from app import work_metadata_sources as wms  # noqa: E402
+from app.source import source_gutenberg as sg  # noqa: E402
+from app.source import source_safety as ss  # noqa: E402
 
 PUBLIC_IP = "93.184.216.34"
 

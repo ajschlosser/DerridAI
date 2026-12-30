@@ -19,13 +19,13 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from app.corpus_llm_helpers import StructuredOutputError
+from app.corpus.corpus_llm_helpers import StructuredOutputError
 from app.llm_failures import (
     FailureDisposition,
     ProviderRequestError,
     failure_disposition,
 )
-from app.metadata_failure_recovery import (
+from app.metadata.metadata_failure_recovery import (
     due_recovery_families,
     pending_recovery_families,
     plan_metadata_recovery,

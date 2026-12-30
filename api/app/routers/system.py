@@ -22,11 +22,11 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from ..corpus_builder import pdf_corpus_repository
+from ..corpus.corpus_builder import pdf_corpus_repository
 from ..data_retention import RetentionPolicy
 from ..http_auth import request_user, require_admin
 from ..llm import llm_status
-from ..metadata_memory import MetadataMemoryService
+from ..metadata.metadata_memory import MetadataMemoryService
 from ..models import (
     ResearcherProviderProfilesUpdate,
     ResearcherProviderStatusRequest,

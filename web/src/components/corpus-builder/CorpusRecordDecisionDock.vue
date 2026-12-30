@@ -20,7 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { computed, ref } from "vue";
 import { useI18nStore } from "../../stores/i18n";
 import AppIcon from "../AppIcon.vue";
-import CorpusActionMenu, { type CorpusActionMenuItem } from "../CorpusActionMenu.vue";
+import CorpusActionMenu, { type CorpusActionMenuItem } from "./CorpusActionMenu.vue";
 import UiTooltip from "../ui/UiTooltip.vue";
 
 /**

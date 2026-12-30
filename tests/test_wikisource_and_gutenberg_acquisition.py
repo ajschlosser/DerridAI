@@ -34,9 +34,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import source_gutenberg as sg  # noqa: E402
-from app import source_wikisource as ws  # noqa: E402
-from app.source_text import html_to_text  # noqa: E402
+from app.source import source_gutenberg as sg  # noqa: E402
+from app.source import source_wikisource as ws  # noqa: E402
+from app.source.source_text import html_to_text  # noqa: E402
 
 CONTENTS = """
 <div class="ws-noexport ws-header noprint"><a href="/wiki/Prev">←</a> The Book by An Author <a>→</a></div>
@@ -173,7 +173,7 @@ def test_gutenberg_refuses_a_redirect_to_another_edition_or_site(monkeypatch):
 
 def test_scan_gate_refuses_lookalike_and_malformed_urls(monkeypatch):
     """The gate compares hostnames through the provider's predicate, not substrings."""
-    from app.routers import corpus as corpus_router
+    from app.routers import corpus_setup as corpus_router
 
     calls: list[tuple] = []
     monkeypatch.setattr(
@@ -195,7 +195,7 @@ def test_scan_gate_refuses_lookalike_and_malformed_urls(monkeypatch):
 
 
 def test_scan_gate_passes_legitimate_hosts_and_anchors_base_to_the_url(monkeypatch):
-    from app.routers import corpus as corpus_router
+    from app.routers import corpus_setup as corpus_router
 
     calls: list[tuple] = []
     monkeypatch.setattr(

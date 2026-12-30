@@ -25,7 +25,7 @@ from app.enrichment_benchmark_result import (
     build_enrichment_benchmark_result,
     compare_enrichment_benchmark_results,
 )
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 
 REQUEST = {
     "provider": "ollama",

@@ -24,9 +24,9 @@ import pytest
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app.corpus_manifest_workflow import _validated_work_metadata  # noqa: E402
-from app.corpus_segmentation import _apply_manifest_metadata  # noqa: E402
-from app.metadata_schema import SchemaField, default_schema  # noqa: E402
+from app.corpus.corpus_manifest_workflow import _validated_work_metadata  # noqa: E402
+from app.corpus.corpus_segmentation import _apply_manifest_metadata  # noqa: E402
+from app.metadata.metadata_schema import SchemaField, default_schema  # noqa: E402
 
 
 def _schema():

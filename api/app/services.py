@@ -20,13 +20,13 @@ from .capture_store import CaptureStore
 from .chroma_store import ChromaStore
 from .config import settings
 from .data_retention import RetentionScheduler, RetentionService
-from .job_capture import CaptureJobManager
-from .job_document_nlp import DocumentNlpPackJobManager
-from .job_llm import LLMJobManager
-from .job_rag import RAGJobManager
-from .job_tools import LLMToolJobManager
-from .job_upsert import UpsertJobManager
-from .source_capture import CorpusCaptureService
+from .jobs.job_capture import CaptureJobManager
+from .jobs.job_document_nlp import DocumentNlpPackJobManager
+from .jobs.job_llm import LLMJobManager
+from .jobs.job_rag import RAGJobManager
+from .jobs.job_tools import LLMToolJobManager
+from .jobs.job_upsert import UpsertJobManager
+from .source.source_capture import CorpusCaptureService
 
 # Process-wide service objects. Keeping construction in one module makes route
 # ownership explicit while preserving the application's current singleton

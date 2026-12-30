@@ -227,7 +227,7 @@ Browser jobs share the Chromium cache while avoiding concurrent writes. Composed
 ## Common contributor traps
 
 - `web/src/runtime/runtime.js` is a compatibility layer. New feature logic belongs in typed domain/composable/component modules when an owning boundary already exists.
-- `api/app/corpus_builder.py` and `api/app/chroma_store.py` remain large compatibility/orchestration surfaces. Prefer focused `corpus_*`, `source_*`, pipeline, query, or store modules rather than adding another unrelated responsibility.
+- `api/app/corpus/corpus_builder.py` remains a large compatibility/orchestration surface, and `api/app/chroma_store.py` is the composition hub for the focused chroma seam modules (`chroma_query.py`, `chroma_writes.py`, `chroma_response_cache.py`, `chroma_backup.py`). Prefer focused `corpus_*`, `source_*`, pipeline, query, or store modules rather than adding another unrelated responsibility.
 - Chroma and browser caches are derived/rebuildable. Do not use them as a shortcut around canonical Records, revisions, FieldAssertions, review decisions, or evidence bindings.
 - GraphQL is read-only. Commands and mutations belong in REST; realtime messages notify clients to refetch and are not canonical state.
 - Generated GraphQL/SDK/site assets must be changed through their generators. A hand edit may appear correct locally and still fail the freshness gate.

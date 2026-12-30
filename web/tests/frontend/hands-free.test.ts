@@ -19,8 +19,8 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusHandsFreeSettings from "../../src/components/CorpusHandsFreeSettings.vue";
-import CorpusHandsFreeReport from "../../src/components/CorpusHandsFreeReport.vue";
+import CorpusHandsFreeSettings from "../../src/components/corpus-builder/CorpusHandsFreeSettings.vue";
+import CorpusHandsFreeReport from "../../src/components/corpus-builder/CorpusHandsFreeReport.vue";
 
 const policy = (over = {}) => ({
   enabled: false,

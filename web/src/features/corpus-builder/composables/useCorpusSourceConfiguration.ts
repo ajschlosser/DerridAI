@@ -200,24 +200,6 @@ export function useCorpusSourceConfiguration(
     }
   }
 
-  async function saveSourceMetadata(metadata: Record<string, unknown>, skipFields: string[] = []) {
-    if (!selectedAssetId.value) return;
-    busy.value = "metadata";
-    try {
-      const asset = await corpusBuilderApi.updateAssetMetadata(
-        selectedAssetId.value,
-        metadata,
-        skipFields,
-      );
-      rememberAsset(asset);
-      setMessage(i18n.t("pdf_corpus.metadata_saved"));
-    } catch (cause) {
-      setMessage(cause instanceof Error ? cause.message : String(cause), "error");
-    } finally {
-      busy.value = "";
-    }
-  }
-
   async function saveVoiceAssignments(assignments: Record<string, string>) {
     if (!selectedAssetId.value) return;
     busy.value = "voice-assignments";
@@ -496,7 +478,6 @@ export function useCorpusSourceConfiguration(
     languagePrompt,
     saveSourceLanguage,
     applyPageEstimate,
-    saveSourceMetadata,
     saveVoiceAssignments,
     refreshAssets,
     upload,

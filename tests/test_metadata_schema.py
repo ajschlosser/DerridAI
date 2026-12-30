@@ -21,13 +21,14 @@ from __future__ import annotations
 import json
 
 import pytest
-from app import metadata_schema as ms
-from app.corpus_metadata import (
+from app.corpus import corpus_build_manager as cbm
+from app.corpus.corpus_metadata import (
     ATTRIBUTION_EVIDENCE_FIELDS,
     METADATA_FAMILY_FIELDS,
     REVIEW_METADATA_FIELDS,
 )
-from app.metadata_schema import MetadataSchema, SchemaField, SchemaGroup
+from app.metadata import metadata_schema as ms
+from app.metadata.metadata_schema import MetadataSchema, SchemaField, SchemaGroup
 from app.metadata_schema_profiles import (
     BUILTIN_SCHEMA_IDS,
     FICTION_SCHEMA_ID,
@@ -389,7 +390,7 @@ def test_default_schema_assigns_curated_pos_and_ner_hints_to_every_configurable_
 
 
 def test_the_output_shape_is_generated_and_matches_the_hand_written_models():
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     schema = ms.default_schema()
     for group, legacy in (("discourse", cb.DiscourseMetadataResponseModel), ("quotation", cb.QuotationMetadataResponseModel), ("indexing", cb.IndexMetadataResponseModel)):
@@ -720,7 +721,7 @@ def test_the_hash_ignores_the_id_but_not_the_content():
 
 # ---- the store ------------------------------------------------------------------------------------------------------
 
-from app.metadata_schema_store import (  # noqa: E402
+from app.metadata.metadata_schema_store import (  # noqa: E402
     SchemaLocked,
     SchemaNotFound,
     SchemaStore,
@@ -803,7 +804,7 @@ def test_the_api_lists_saves_exports_imports_and_deletes(tmp_path, monkeypatch):
         sys.modules["chromadb"] = types.SimpleNamespace()
     from app import main
     from app.auth import auth_store
-    from app.routers import corpus as corpus_routes
+    from app.routers import corpus_metadata as corpus_routes
 
     monkeypatch.setattr(corpus_routes, "metadata_schemas", SchemaStore(tmp_path))
     monkeypatch.setattr(auth_store, "user_for_session", lambda cookie: types.SimpleNamespace(id=1, role="admin", username="a"))
@@ -867,7 +868,7 @@ def test_researcher_cannot_author_metadata_schemas(tmp_path, monkeypatch):
         sys.modules["chromadb"] = types.SimpleNamespace()
     from app import main
     from app.auth import auth_store
-    from app.routers import corpus as corpus_routes
+    from app.routers import corpus_metadata as corpus_routes
 
     monkeypatch.setattr(corpus_routes, "metadata_schemas", SchemaStore(tmp_path))
     monkeypatch.setattr(
@@ -908,7 +909,8 @@ def test_editing_or_deleting_a_saved_schema_never_changes_an_existing_build(tmp_
         sys.modules["chromadb"] = types.SimpleNamespace()
 
     import app.system_store as system_store_module
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
+    from app.corpus import corpus_repository as corpus_repository_module
     from app.persistence import SQLiteSystemRepository
 
     schemas = SchemaStore(tmp_path)
@@ -930,7 +932,8 @@ def test_editing_or_deleting_a_saved_schema_never_changes_an_existing_build(tmp_
     system_repository = SQLiteSystemRepository(tmp_path / "system.sqlite3")
     monkeypatch.setattr(system_store_module, "system_repository", system_repository)
     store = system_store_module.SystemStore()
-    monkeypatch.setattr(cb, "system_store", store)
+    monkeypatch.setattr(cbm, "system_store", store)
+    monkeypatch.setattr(corpus_repository_module, "system_store", store)
 
     # field_names() prepends the locked core fields to the schema's own fields.
     pinned_fields = [*ms.CORE_FIELDS, "mood", "ideas", "year_mentioned"]

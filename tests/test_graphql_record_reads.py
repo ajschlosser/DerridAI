@@ -42,13 +42,18 @@ sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 import httpx  # noqa: E402
-from app import corpus_builder as cb  # noqa: E402
 from app import main  # noqa: E402
 from app.auth import auth_store  # noqa: E402
 from app.celf_queries import access as access_module  # noqa: E402
 from app.celf_queries import corpus_records as corpus_queries  # noqa: E402
 from app.celf_queries import vector_records as vector_queries  # noqa: E402
-from app.routers import corpus as corpus_routes  # noqa: E402
+from app.corpus import corpus_builder as cb  # noqa: E402
+from app.routers import (
+    corpus_build,  # noqa: E402
+    corpus_common,  # noqa: E402
+    corpus_metadata,  # noqa: E402
+    corpus_review,  # noqa: E402
+)
 
 USERS = {
     "admin-cookie": SimpleNamespace(id=1, username="root", role="admin", active=True),
@@ -112,7 +117,8 @@ def _record(record_id: str, **overrides) -> dict:
 @pytest.fixture()
 def build(tmp_path, monkeypatch):
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
-    monkeypatch.setattr(corpus_routes, "pdf_corpus_repository", repo)
+    monkeypatch.setattr(corpus_review, "pdf_corpus_repository", repo)
+    monkeypatch.setattr(corpus_metadata, "pdf_corpus_repository", repo)
     monkeypatch.setattr(corpus_queries, "pdf_corpus_repository", repo)
 
     asset = {
@@ -175,7 +181,7 @@ def test_queue_read_does_not_compute_unused_facets(build, monkeypatch):
 
     # The projection module binds the facet computation at import time; patch
     # the bound name so a warm queue read that scanned facets trips the guard.
-    from app import corpus_queue_projection
+    from app.corpus import corpus_queue_projection
 
     monkeypatch.setattr(corpus_queue_projection, "_compute_observed_metadata_values", fail)
     data = gql(REVIEW_QUEUE_QUERY, {"build_id": build_id, "offset": 0, "limit": 5}).json()
@@ -456,19 +462,22 @@ def test_legacy_review_snapshot_is_invalidated_without_mutating_held_snapshots(b
 
 def test_unchanged_payloads_are_not_remigrated(build, monkeypatch):
     repo, build_id = build
-    from app import corpus_builder as module
+    # The review-records read path migrates assertions through
+    # corpus_repository's namespace (the fixed-point memo lives there), so
+    # the patch has to land there to observe the read path at all.
+    from app.corpus import corpus_repository as cr
 
     repo.review_records(build_id)  # first read primes the fixed-point memo
     repo._review_records_cache.clear()
     seen = 0
-    real = module.migrate_record_assertions
+    real = cr.migrate_record_assertions
 
     def counted(*args, **kwargs):
         nonlocal seen
         seen += 1
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(module, "migrate_record_assertions", counted)
+    monkeypatch.setattr(cr, "migrate_record_assertions", counted)
     assert len(repo.review_records(build_id)) == 12
     assert seen == 0
 
@@ -615,13 +624,13 @@ def test_resume_route_passes_only_explicit_execution_overrides(build, monkeypatc
     def resume(target, payload, *, resolve_provider):
         submitted.append((target, payload, resolve_provider))
         return {"build_id": target, "status": "queued"}
-    monkeypatch.setattr(corpus_routes.pdf_corpus_builds, "resume", resume)
+    monkeypatch.setattr(corpus_build.pdf_corpus_builds, "resume", resume)
     response = _call("POST", f"/api/pdf/corpus-builds/{build_id}/resume", json={
         "model": "replacement", "stage_limits": {"discourse_num_predict": 1234},
     })
     assert response.status_code == 200
     assert submitted[0][1] == {"model": "replacement", "stage_limits": {"discourse_num_predict": 1234}}
-    assert submitted[0][2] is corpus_routes._resolve_pdf_corpus_provider
+    assert submitted[0][2] is corpus_common._resolve_pdf_corpus_provider
     forbidden = _call("POST", f"/api/pdf/corpus-builds/{build_id}/resume", json={
         "topology_policy": {"mode": "semantic"},
     })
@@ -634,14 +643,14 @@ def test_metadata_cache_lookup_never_deserializes_the_corpus(build, monkeypatch)
     def no_scan(*args, **kwargs):
         pytest.fail("A field cache lookup must use the indexed Record read")
     monkeypatch.setattr(repo, "load_records", no_scan)
-    monkeypatch.setattr(corpus_routes, "adjudication_suggestions", lambda **kwargs: {})
+    monkeypatch.setattr(corpus_metadata, "adjudication_suggestions", lambda **kwargs: {})
     response = _call("GET", f"/api/pdf/corpus-builds/{build_id}/records/r1/metadata-cache", params={"field": "speaker"})
     assert response.status_code == 200
 
 
 @pytest.mark.parametrize("first_transport", ["rest", "graphql"])
 def test_queue_selection_is_reused_across_transports(build, monkeypatch, first_transport):
-    from app import corpus_review_queue as queue_module
+    from app.corpus import corpus_review_queue as queue_module
     repo, build_id = build
 
     def read(transport, offset):

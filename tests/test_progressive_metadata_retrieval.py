@@ -30,7 +30,7 @@ if "chromadb" not in sys.modules:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app.metadata_exemplar_retrieval import (
+from app.metadata.metadata_exemplar_retrieval import (
     ChromaMetadataExemplarIndex,
     _candidate_rows,
     _retrieval_query_text,
@@ -56,7 +56,7 @@ def test_retrieval_query_filters_function_words_without_erasing_short_queries():
 
 
 def test_lexical_overlap_handles_punctuation_without_changing_source_text():
-    from app.metadata_exemplar_retrieval import _lexical_overlap
+    from app.metadata.metadata_exemplar_retrieval import _lexical_overlap
 
     assert _lexical_overlap("responsibility", "Responsibility precedes freedom.") == 1.0
 
@@ -277,7 +277,7 @@ def test_retrieval_packet_budget_is_global_not_per_field():
 
 
 def test_cross_encoder_reranking_is_bounded_and_preserves_field_quotas(monkeypatch):
-    import app.metadata_exemplar_retrieval as retrieval
+    import app.metadata.metadata_exemplar_retrieval as retrieval
 
     calls = []
 
@@ -323,7 +323,7 @@ def test_cross_encoder_reranking_is_bounded_and_preserves_field_quotas(monkeypat
 
 
 def test_cross_encoder_failure_falls_back_with_visible_telemetry(monkeypatch):
-    import app.metadata_exemplar_retrieval as retrieval
+    import app.metadata.metadata_exemplar_retrieval as retrieval
 
     def failed_predict(pairs, *, model_name, timeout_seconds):
         return None, {

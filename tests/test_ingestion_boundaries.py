@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -41,15 +42,16 @@ try:
 except ImportError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-from app import corpus_builder as cb
-from app import source_audio as audio
-from app import source_gutenberg as gutenberg
-from app import source_safety as safety
-from app.corpus_builder import PdfCorpusRepository, _image_bytes_to_pdf
-from app.corpus_segmentation import _construct_records
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_repository as cr
+from app.corpus.corpus_builder import PdfCorpusRepository, _image_bytes_to_pdf
+from app.corpus.corpus_segmentation import _construct_records
 from app.rag import _citation_strings
-from app.source_media import detect_media_kind, extract_non_pdf
-from app.source_text import docx_to_text, rtf_to_text
+from app.source import source_audio as audio
+from app.source import source_gutenberg as gutenberg
+from app.source import source_safety as safety
+from app.source.source_media import detect_media_kind, extract_non_pdf
+from app.source.source_text import docx_to_text, rtf_to_text
 from test_human_overrides_and_reruns import install_review_build
 
 
@@ -182,7 +184,7 @@ def test_staged_source_io_does_not_reserve_canonical_writer(tmp_path, monkeypatc
 def test_source_staging_or_publication_failure_is_retryable(tmp_path, monkeypatch, failure):
     repo = PdfCorpusRepository(tmp_path / "corpus")
     original_stage = repo._stage_asset
-    original_replace = cb.os.replace
+    original_replace = os.replace
 
     def stage(staged, *args):
         original_stage(staged, *args)
@@ -196,11 +198,11 @@ def test_source_staging_or_publication_failure_is_retryable(tmp_path, monkeypatc
         return original_replace(source, target)
 
     monkeypatch.setattr(repo, "_stage_asset", stage)
-    monkeypatch.setattr(cb.os, "replace", replace)
+    monkeypatch.setattr(os, "replace", replace)
     with pytest.raises(OSError, match="injected source failure"):
         repo.save_asset(b"Durable source.", filename="durable.txt")
     assert not list((repo.root / "assets").iterdir())
-    monkeypatch.setattr(cb.os, "replace", original_replace)
+    monkeypatch.setattr(os, "replace", original_replace)
     restarted = PdfCorpusRepository(repo.root)
     asset = restarted.save_asset(b"Durable source.", filename="durable.txt")
     assert restarted.load_blocks(asset["asset_id"])[0]["text"] == "Durable source."
@@ -227,7 +229,7 @@ def test_checkpoint_io_is_build_scoped_and_deletion_cannot_resurrect(tmp_path, m
     second = repo.create_build({"asset_id": build["asset_id"]})
     writing = threading.Event()
     release = threading.Event()
-    original = cb._json_write
+    original = cr._json_write
 
     def write(path, payload):
         if path == repo.build_checkpoint_path(build["build_id"], "slow"):
@@ -235,7 +237,7 @@ def test_checkpoint_io_is_build_scoped_and_deletion_cannot_resurrect(tmp_path, m
             assert release.wait(10)
         return original(path, payload)
 
-    monkeypatch.setattr(cb, "_json_write", write)
+    monkeypatch.setattr(cr, "_json_write", write)
     with ThreadPoolExecutor(max_workers=3) as pool:
         checkpoint = pool.submit(repo.save_checkpoint, build["build_id"], "slow", {"version": 1})
         try:
@@ -261,18 +263,18 @@ def test_checkpoint_failure_releases_build_admission(tmp_path, monkeypatch):
     repo, build = install_review_build(tmp_path, {"text": "Reviewed source."})
     bid = build["build_id"]
     repo.save_checkpoint(bid, "resume", {"version": 1})
-    original = cb._json_write
+    original = cr._json_write
 
     def fail(path, payload):
         if path == repo.build_checkpoint_path(bid, "resume"):
             raise OSError("checkpoint failure")
         return original(path, payload)
 
-    monkeypatch.setattr(cb, "_json_write", fail)
+    monkeypatch.setattr(cr, "_json_write", fail)
     with pytest.raises(OSError, match="checkpoint failure"):
         repo.save_checkpoint(bid, "resume", {"version": 2})
     assert repo.load_checkpoint(bid, "resume") == {"version": 1}
-    monkeypatch.setattr(cb, "_json_write", original)
+    monkeypatch.setattr(cr, "_json_write", original)
     with ThreadPoolExecutor(max_workers=1) as pool:
         pool.submit(repo.save_checkpoint, bid, "resume", {"version": 3}).result(timeout=5)
     assert PdfCorpusRepository(repo.root).load_checkpoint(bid, "resume") == {"version": 3}
@@ -457,7 +459,7 @@ def test_rtf_ingest_versions_its_contract_and_bypasses_legacy_assets(tmp_path):
 
 @pytest.mark.parametrize("kind", ["docx", "rtf", "image"])
 def test_oversized_sources_fail_before_extractors(monkeypatch, tmp_path, kind):
-    monkeypatch.setattr(cb, "settings", replace(cb.settings, pdf_max_upload_mb=0))
+    monkeypatch.setattr(cr, "settings", replace(cb.settings, pdf_max_upload_mb=0))
     with pytest.raises(ValueError, match="size limit"):
         PdfCorpusRepository(tmp_path).save_asset(b"payload", filename=f"source.{kind}")
 
@@ -810,7 +812,7 @@ def test_transcript_cannot_silently_drop_provider_text():
 
 
 def test_png_script_metadata_is_inert_text():
-    from app.source_text import png_text_metadata
+    from app.source.source_text import png_text_metadata
     from PIL.PngImagePlugin import PngInfo
 
     metadata = PngInfo()

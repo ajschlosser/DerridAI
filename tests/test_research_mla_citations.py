@@ -18,9 +18,13 @@
 recorded Record metadata by deterministic code, never from the model."""
 from __future__ import annotations
 
-from app.corpus_citations import mla_in_text, mla_works_cited, mla_works_cited_entry
+from app.corpus.corpus_citations import (
+    mla_in_text,
+    mla_works_cited,
+    mla_works_cited_entry,
+)
 from app.rag import _annotate_mla, _bind_sources
-from app.research_thread_export import build_thread_export
+from app.research.research_thread_export import build_thread_export
 
 GRAMMATOLOGIE = {
     "record_id": "r1", "canonical_work_id": "w-gram", "work": "De la grammatologie",

@@ -21,7 +21,7 @@ from __future__ import annotations
 import threading
 from concurrent.futures import ThreadPoolExecutor as SharedPool
 
-from app import corpus_metadata_enrichment_execution as enrichment
+from app.corpus import corpus_metadata_enrichment_execution as enrichment
 
 
 class _Session:

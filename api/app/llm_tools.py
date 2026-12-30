@@ -930,7 +930,7 @@ reconstructed, questioned, criticized, or endorsed positions."""
             }
             # The durable response row carries the grade that decides whether this
             # answer may steer later Research runs.
-            from .research_memory import PROJECTION, grade_summary
+            from .research.research_memory import PROJECTION, grade_summary
             from .system_store import system_store
 
             if system_store.record_response_memory_grade(

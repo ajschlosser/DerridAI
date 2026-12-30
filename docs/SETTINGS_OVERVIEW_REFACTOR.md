@@ -18,18 +18,24 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # Settings Overview Refactor
 
-Status: Main refactor merged (PR #449, 2026-10-03); residual polish items in the tracker below
-remain open. Review note (2026-12-27 docs review): the shipped state matches the tracker —
-`SettingsOverview/Nav/Search/Section/SaveState` and the Access/Data/Services/Troubleshooting
-panels exist as extracted components; `SettingsView.vue` (~1,850 lines) still renders the
-Preferences, Research & review, and Retrieval & indexing sections inline; `SETTINGS_SECTIONS` and
-`SETTINGS_FIELDS` are still parallel structures in `web/src/domain/settings.ts` (the Phase 9
-registry-convergence item is genuinely open); no settings-refactor commits landed after #449
-except the separate global Pipeline Studio overrides feature. Phase 10's manual verification
-(screen reader, reduced motion, narrow screens, fr-CA layouts) has no recorded result; CI quality
-gates ran at merge time. Treat this document as the record of the shipped IA plus the residual
-task list, not as active in-progress work.  
-Branch: `task/settings-overview-refactor` (merged)  
+Status: Main refactor merged (PR #449, 2026-10-03). Update (2026-12-29): the residual Phase 9
+decomposition and the Phase 10 verification pass are complete on branch
+`task/architecture-improvements` (unpushed at the time of writing). The settings registry
+converged on `SETTINGS_REGISTRY`, and the Preferences, Research & review, and Retrieval &
+indexing sections now render through dedicated panel components, taking `SettingsView.vue` from
+roughly 1,850 lines to roughly 1,085. Phase 10 results are recorded in the tracker and the
+implementation notes below. The remaining `[~]` items are deliberate polish follow-ups, not open
+decomposition work.  
+Review note (2026-12-27 docs review; historical — its findings are now addressed): the shipped
+state matched the tracker — `SettingsOverview/Nav/Search/Section/SaveState` and the
+Access/Data/Services/Troubleshooting panels existed as extracted components; `SettingsView.vue`
+(~1,850 lines) still rendered the Preferences, Research & review, and Retrieval & indexing
+sections inline; `SETTINGS_SECTIONS` and `SETTINGS_FIELDS` were still parallel structures in
+`web/src/domain/settings.ts` (the Phase 9 registry-convergence item was genuinely open); no
+settings-refactor commits had landed after #449 except the separate global Pipeline Studio
+overrides feature. Phase 10's manual verification (screen reader, reduced motion, narrow screens,
+fr-CA layouts) had no recorded result; CI quality gates had run at merge time.  
+Branch: `task/settings-overview-refactor` (merged); follow-up on `task/architecture-improvements`  
 Baseline: `master@c4b30fdb310a5606ae0d40b897b74326211aa4ac`  
 Started: 2026-10-02
 
@@ -322,7 +328,7 @@ Legend: `[ ]` not started, `[~]` in progress, `[x]` complete.
 - [x] Redirect bare `/settings` to Overview while preserving/canonicalizing old section deep links.
 - [x] Convert category rail from tab semantics to ordinary navigation-link semantics.
 - [x] Make role visibility registry-driven.
-- [~] Unify category/search metadata completely; field-level search still has its own registry alongside category metadata.
+- [x] Unify category/search metadata completely (2026-12-29): `SETTINGS_REGISTRY` is the canonical structure; `SETTINGS_SECTIONS` and `SETTINGS_FIELDS` remain exported only as derived projections so existing consumers and tests are unchanged.
 - [x] Add exact route/anchor handling for search results, including automatic opening of advanced retrieval.
 - [x] Update routing/settings-domain test definitions for the new routes and aliases.
 
@@ -379,24 +385,24 @@ Legend: `[ ]` not started, `[~]` in progress, `[x]` complete.
 
 ### Phase 9 — Decomposition and cleanup
 
-- [~] Decompose `SettingsView.vue`; Overview, navigation/search/section framing, Access, Data & storage, Troubleshooting, and AI & language services are now extracted components. Preferences, Research & review, and Retrieval & indexing still remain in the route view.
-- [ ] Remove remaining duplicated field/search metadata by converging on one registry contract.
-- [~] Keep domain/persistence logic separate from presentation; registry/domain work is separated, but category state/actions still live in `SettingsView.vue`.
+- [x] Decompose `SettingsView.vue` (completed 2026-12-29): Overview, navigation/search/section framing, Access, Data & storage, Troubleshooting, AI & language services, Preferences, Research & review, and Retrieval & indexing are all extracted components; the route view keeps the shell, search, rail, and confirm dialog (~1,085 lines).
+- [x] Remove remaining duplicated field/search metadata by converging on one registry contract (completed 2026-12-29): `SETTINGS_REGISTRY` is canonical and `SETTINGS_SECTIONS`/`SETTINGS_FIELDS` are derived projections.
+- [x] Keep domain/persistence logic separate from presentation (completed 2026-12-29): the registry and draft types live in `web/src/domain/settings.ts`; each panel owns presentation (i18n lookups and status helpers) while the route view uniformly owns drafts, save orchestration, and validation for every panel.
 - [x] Point Help coverage/canonical Settings route at Overview.
 - [x] Update the User Guide for the new hierarchy and workspace ownership model.
 
 ### Phase 10 — Verification
 
-- [ ] Run frontend unit tests.
-- [ ] Run Settings E2E.
-- [ ] Run keyboard/focus checks.
-- [ ] Run axe/WCAG scans.
-- [ ] Verify light/dark/high-contrast/forced-colors.
-- [ ] Verify reduced motion.
-- [ ] Verify mobile/narrow-screen/reflow.
-- [ ] Verify fr-CA and long-string coverage.
-- [ ] Run full relevant CI.
-- [~] Final design/implementation audit against this document is in progress.
+- [x] Run frontend unit tests (2026-12-29): full Vitest suite green in three consecutive runs (353 files, 2,270 tests), including the settings domain and view tests.
+- [x] Run Settings E2E (2026-12-29): `tests/e2e/settings.spec.ts` — 8 passed (seven axe story scans and the keyboard/focus test), re-run against the final build.
+- [x] Run keyboard/focus checks (2026-12-29): the committed settings E2E keyboard test (contents rail uses ordinary links with visible focus) passes.
+- [x] Run axe/WCAG scans (2026-12-29): the story scans above, plus app-level `.settings-pane` scans of all three extracted sections in the admin role with WCAG 2.0/2.1/2.2 A+AA tags — zero violations in every scan.
+- [x] Verify light/dark/high-contrast/forced-colors (2026-12-29): screenshots reviewed for the light scheme, the dark scheme, the blue theme, and increased contrast; forced colors emulated (`page.emulateMedia({ forcedColors: "active" })`) in the dark scheme with screenshots reviewed for the Retrieval and Preferences sections.
+- [x] Verify reduced motion (2026-12-29): button transition duration asserted `0s` under `reducedMotion: "reduce"`; because scoped styles do not cross component boundaries, each of the three newly extracted panels now carries its own reduced-motion block. The four previously extracted panels never had this coverage; that pre-existing gap is a noted follow-up rather than part of this tranche.
+- [x] Verify mobile/narrow-screen/reflow (2026-12-29): at a 390×844 viewport the grids collapse to a single column, the contents rail hides behind its toggle, and screenshots were reviewed for the extracted sections.
+- [~] Verify fr-CA and long-string coverage: fr-CA rendering was verified against the real server dictionary (the 332 `settings.*` keys from `api/app/locales/fr_ca.py`, injected into the E2E mock because the committed mock returns an empty dictionary) — French headings and copy asserted, `html[lang]` switches to `fr-CA`, and the Preferences screenshot was reviewed. A dedicated long-string stress test was not performed.
+- [x] Run full relevant CI (2026-12-29): the local preflight obligations for the changed paths — Prettier on changed files, web-wide ESLint (`--max-warnings 0`), application and test typechecks, the full unit suite (a superset of the related-test selection), and the production app build — all pass. Per `scripts/preflight.sh` policy the browser-side suites (Storybook, Playwright, a11y) belong to CI; they were additionally run locally for this tranche (Storybook build, the settings E2E spec, and the app-level axe/visual pass recorded above).
+- [x] Final design/implementation audit against this document (2026-12-29): the 2026-12-27 review's findings — registry convergence, the three remaining panel extractions, and the Phase 10 verification pass — are implemented and verified. The remaining `[~]` items in Phases 3, 4, 7, and 8 are deliberate polish follow-ups, not open audit findings.
 
 ## Implementation notes
 
@@ -409,3 +415,8 @@ Record material deviations from this plan here rather than silently changing dir
 - 2026-10-02: The permanent/canonical retention boundary is now visible without opening a disclosure so destructive operational-retention controls cannot visually flatten canonical research state into disposable system history.
 - 2026-10-02: AI & language services now render through `SettingsServicesPanel.vue`, removing duplicated provider/audio/NLP presentation from `SettingsView.vue` and reducing the route view from roughly 1,900 to roughly 1,775 lines. Category-level extraction remains ongoing.
 - 2026-10-02: No local test suite has been executed from the GitHub connector environment. Phase 10 remains explicitly unverified until CI or a runnable checkout is available.
+- 2026-12-29: The registry converged on `SETTINGS_REGISTRY` in `web/src/domain/settings.ts`: categories own their fields, and `SETTINGS_SECTIONS`/`SETTINGS_FIELDS` remain only as derived projections so existing consumers and tests are unchanged. Flat search order is now category-grouped — a deliberate improvement; the search tests are query-based and unaffected.
+- 2026-12-29: The three remaining sections were extracted into `SettingsPreferencesPanel.vue`, `SettingsResearchPanel.vue`, and `SettingsRetrievalPanel.vue` following the contract the earlier panels established: plain-data props flow down, events flow up, and each panel owns its i18n store and presentation helpers. The route view keeps drafts, save orchestration, and validation for every panel. Research-shaped edits travel as `RagDraftPatch` patches the view merges, which preserves the number-parse-or-raw semantics of the k input; appearance, review, and embedding edits replace their full drafts (the `SettingsServicesPanel` precedent). Wrapper divs keep the `settings-section-*` ids that search focus and rail scrolling depend on. `SettingsView.vue` is now roughly 1,085 lines: shell, search, rail, overview mount, panel mounts, and the confirm dialog.
+- 2026-12-29: Scoped styles do not cross component boundaries, so the route view's blanket reduced-motion rule stopped reaching panel content once the sections were extracted. Each of the three new panels now carries the same rule; extending it to the four older panels is a noted follow-up.
+- 2026-12-29: Verification used a throwaway app-level Playwright spec against the real built app (`vite preview` plus the mock backend): seven tests, sixteen screenshots reviewed by hand, then deleted before commit. It covered admin rendering and axe cleanliness for all three extracted sections; appearance controls driving theme attributes and dirty state; retrieval edits validating, keeping the draft on failure, and clearing on success; the researcher role seeing only the read-only Research workspace summary; forced-colors, reduced-motion, and narrow-viewport states; and fr-CA copy from the real server dictionary.
+- 2026-12-29: Known pre-existing issues noted rather than fixed here: the auto-grade checkbox's label and help text run together (the global `.check-item` CSS predates the extraction and renders identically before and after it); a vestigial `advancedOpen` ref and dead `.providers-summary`/`.settings-advanced` styles in the route view; and the older four panels' missing reduced-motion block (above).

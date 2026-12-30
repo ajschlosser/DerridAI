@@ -35,12 +35,12 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app import research_memory as rm  # noqa: E402
 from app.chroma_store import ChromaStore  # noqa: E402
 from app.persistence import SQLiteSystemRepository  # noqa: E402
 from app.pipelines.defaults import built_in_assignment, built_in_pipeline  # noqa: E402
 from app.pipelines.memory import compile_memory_pipeline  # noqa: E402
 from app.pipelines.service import pipeline_hash  # noqa: E402
+from app.research import research_memory as rm  # noqa: E402
 
 
 def _pipeline_resolver(feature: str):

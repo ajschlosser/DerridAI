@@ -38,7 +38,7 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
-from app import corpus_builder as cb
+from app.corpus import corpus_builder as cb
 
 
 def test_document_layout_derives_two_up_pages_regions_and_threads(tmp_path: Path):
@@ -116,7 +116,7 @@ def test_margin_region_is_a_separate_thread_and_does_not_break_the_main_text(tmp
     The left band is notes on thread B. The body stays thread A and is emitted
     first, for every page, before the margin sequence. A polygon is refused.
     """
-    from app.corpus_segmentation import (
+    from app.corpus.corpus_segmentation import (
         _candidate_route,
         _deterministic_boundary_candidates,
     )

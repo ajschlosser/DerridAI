@@ -35,7 +35,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-from app.corpus_builder import PdfCorpusRepository, corpus_root  # noqa: E402
+from app.corpus.corpus_builder import PdfCorpusRepository, corpus_root  # noqa: E402
 from app.main_text_start import infer_main_text_start  # noqa: E402
 
 

@@ -27,7 +27,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from .research_semantics import source_author, source_work_label
+from .research.research_semantics import source_author, source_work_label
 
 
 def cosine_similarity(left: Any, right: Any) -> float:

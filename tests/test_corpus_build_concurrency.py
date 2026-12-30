@@ -41,14 +41,14 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import corpus_builder as cb  # noqa: E402
 from app.config import APP_VERSION  # noqa: E402
+from app.corpus import corpus_builder as cb  # noqa: E402
 from app.models import PdfCorpusBuildCreate, PdfCorpusProviderSwitch  # noqa: E402
-from app.routers.corpus import (  # noqa: E402
-    _resolve_pdf_corpus_provider,
+from app.routers.corpus_build import (  # noqa: E402
     create_pdf_corpus_build,
     patch_pdf_corpus_provider_profile,
 )
+from app.routers.corpus_common import _resolve_pdf_corpus_provider  # noqa: E402
 
 
 def _stored_profile(monkeypatch, *, profile_id: str = "openai-1", **profile) -> None:
@@ -58,13 +58,13 @@ def _stored_profile(monkeypatch, *, profile_id: str = "openai-1", **profile) -> 
         "base_url": "https://stored.example/v1", "api_key": "sk-stored", **profile,
     }
     monkeypatch.setattr(
-        "app.routers.corpus.system_store.researcher_profile", lambda _profile_id: dict(stored)
+        "app.routers.corpus_common.system_store.researcher_profile", lambda _profile_id: dict(stored)
     )
 
 
 def _missing_profile(monkeypatch) -> None:
     """The named profile is browser-stored (or removed): the server resolves nothing."""
-    monkeypatch.setattr("app.routers.corpus.system_store.researcher_profile", lambda _profile_id: None)
+    monkeypatch.setattr("app.routers.corpus_common.system_store.researcher_profile", lambda _profile_id: None)
 
 
 def _repo(tmp_path: Path) -> cb.PdfCorpusRepository:
@@ -166,7 +166,7 @@ def test_create_persists_the_adopted_concurrency_in_the_public_request(monkeypat
     _stored_profile(monkeypatch, max_concurrent_requests=8)
     repo = _repo(tmp_path)
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_build.pdf_corpus_builds", manager)
 
     build = create_pdf_corpus_build(PdfCorpusBuildCreate(asset_id="pdf-test", provider_profile_id="openai-1"))
 
@@ -179,7 +179,7 @@ def test_create_keeps_an_explicit_concurrency_within_the_profile_cap(monkeypatch
     _stored_profile(monkeypatch, max_concurrent_requests=8)
     repo = _repo(tmp_path)
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_build.pdf_corpus_builds", manager)
 
     build = create_pdf_corpus_build(
         PdfCorpusBuildCreate(asset_id="pdf-test", provider_profile_id="openai-1", max_concurrent_requests=4)
@@ -192,7 +192,7 @@ def test_create_clamps_an_explicit_concurrency_to_the_profile_cap(monkeypatch, t
     _stored_profile(monkeypatch, max_concurrent_requests=8)
     repo = _repo(tmp_path)
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_build.pdf_corpus_builds", manager)
 
     build = create_pdf_corpus_build(
         PdfCorpusBuildCreate(asset_id="pdf-test", provider_profile_id="openai-1", max_concurrent_requests=16)
@@ -205,7 +205,7 @@ def test_create_without_a_server_profile_keeps_the_supplied_concurrency(monkeypa
     _missing_profile(monkeypatch)
     repo = _repo(tmp_path)
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_build.pdf_corpus_builds", manager)
 
     build = create_pdf_corpus_build(PdfCorpusBuildCreate(
         asset_id="pdf-test", provider_profile_id="openai-1", provider="openai",
@@ -221,7 +221,7 @@ def test_create_without_a_server_profile_or_value_persists_the_single_slot_defau
     _missing_profile(monkeypatch)
     repo = _repo(tmp_path)
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_build.pdf_corpus_builds", manager)
 
     build = create_pdf_corpus_build(
         PdfCorpusBuildCreate(asset_id="pdf-test", provider="ollama", model="llama3", base_url="http://localhost:11434")
@@ -235,7 +235,7 @@ def test_ollama_profile_default_concurrency_stays_single_slot(monkeypatch, tmp_p
     _stored_profile(monkeypatch, profile_id="ollama-1", type="ollama", base_url="http://localhost:11434")
     repo = _repo(tmp_path)
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_build.pdf_corpus_builds", manager)
 
     build = create_pdf_corpus_build(
         PdfCorpusBuildCreate(asset_id="pdf-test", provider_profile_id="ollama-1", max_concurrent_requests=8)
@@ -260,7 +260,7 @@ def test_switch_provider_profile_adopts_the_new_profiles_concurrency(monkeypatch
         "max_concurrent_requests": 1,
     }
     _stored_profile(monkeypatch, profile_id="openai-1", max_concurrent_requests=8)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_build.pdf_corpus_builds", manager)
 
     updated = patch_pdf_corpus_provider_profile(
         build["build_id"], PdfCorpusProviderSwitch(provider_profile_id="openai-1")
@@ -279,7 +279,7 @@ def test_switch_provider_profile_honours_an_explicit_concurrency_clamped_to_the_
     })
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
     _stored_profile(monkeypatch, profile_id="openai-1", max_concurrent_requests=8)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_build.pdf_corpus_builds", manager)
 
     above = patch_pdf_corpus_provider_profile(build["build_id"], PdfCorpusProviderSwitch(
         provider_profile_id="openai-1", max_concurrent_requests=16,
@@ -304,7 +304,7 @@ def test_switch_without_a_server_profile_keeps_the_current_concurrency(monkeypat
         "provider": "ollama", "model": "old-model", "max_concurrent_requests": 5,
     }
     _missing_profile(monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_build.pdf_corpus_builds", manager)
 
     kept = patch_pdf_corpus_provider_profile(build["build_id"], PdfCorpusProviderSwitch(
         provider_profile_id="browser-1", provider="openai", model="browser-model",

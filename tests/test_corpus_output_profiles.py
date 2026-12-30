@@ -25,7 +25,7 @@ from app.corpus_output_profiles import (
     project_research_record,
     write_research_jsonl_zst,
 )
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 
 
 def _record() -> dict:

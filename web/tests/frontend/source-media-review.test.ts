@@ -18,8 +18,8 @@
 
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
-import CorpusSourceSummary from "../../src/components/CorpusSourceSummary.vue";
-import CorpusBuildReadiness from "../../src/components/CorpusBuildReadiness.vue";
+import CorpusSourceSummary from "../../src/components/corpus-builder/CorpusSourceSummary.vue";
+import CorpusBuildReadiness from "../../src/components/corpus-builder/CorpusBuildReadiness.vue";
 const blocks = [
   {
     block_id: "a1",

@@ -40,8 +40,8 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import corpus_builder as cb
-from app import corpus_review_actions as review_actions
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_review_actions as review_actions
 
 pytestmark = pytest.mark.usefixtures("isolated_metadata_projection")
 
@@ -98,7 +98,7 @@ def test_stale_accept_is_a_422_not_a_500(tmp_path, monkeypatch):
     surfaced as a 422 the UI can act on.
     """
     from app.models import PdfCorpusRecordAccept
-    from app.routers import corpus as corpus_routes
+    from app.routers import corpus_review as corpus_routes
     from fastapi import HTTPException
 
     repo, build = install_repo(tmp_path, [rec("r1", "b1")])

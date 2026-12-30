@@ -34,14 +34,14 @@ from pydantic import ValidationError
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app.corpus_models import (
+from app.corpus.corpus_models import (
     CORPUS_PROFILES,
     PROFILE_VERSION,
     SCHOLARLY_SEGMENTATION_DIMENSIONS,
     BatchBoundaryDecisionModel,
     segmentation_dimensions_for_profile,
 )
-from app.corpus_segmentation_execution import _boundary_dimension_prompt_phrase
+from app.corpus.corpus_segmentation_execution import _boundary_dimension_prompt_phrase
 
 
 def test_default_profile_explicitly_owns_segmentation_dimensions():

@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusTextNoiseSettings from "../../src/components/CorpusTextNoiseSettings.vue";
+import CorpusTextNoiseSettings from "../../src/components/corpus-builder/CorpusTextNoiseSettings.vue";
 
 describe("text noise settings", () => {
   beforeEach(() => setActivePinia(createPinia()));

@@ -21,7 +21,7 @@ import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import type { CorpusBuild } from "../../src/api/pdfCorpus";
 import { corpusRecordCounts, metadataTaskProgress } from "../../src/domain/corpusBuildPresentation";
-import CorpusMetadataLiveStatus from "../../src/components/CorpusMetadataLiveStatus.vue";
+import CorpusMetadataLiveStatus from "../../src/components/corpus-builder/CorpusMetadataLiveStatus.vue";
 
 const tasks = {
   metadata_tasks_total: 1110,

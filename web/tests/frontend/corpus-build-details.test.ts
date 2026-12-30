@@ -20,7 +20,7 @@
 import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import { defineComponent, h, ref } from "vue";
-import CorpusBuildDetailsPanel from "../../src/components/CorpusBuildDetailsPanel.vue";
+import CorpusBuildDetailsPanel from "../../src/components/corpus-builder/CorpusBuildDetailsPanel.vue";
 
 function panel() {
   return mount(CorpusBuildDetailsPanel, {

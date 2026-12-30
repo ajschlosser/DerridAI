@@ -30,19 +30,19 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app import source_text as st  # noqa: E402
-from app import source_wikisource as ws  # noqa: E402
-from app.corpus_segmentation import (  # noqa: E402
+from app.corpus.corpus_segmentation import (  # noqa: E402
     _construct_records,
     page_record_boundaries,
 )
-from app.source_provider import ProviderPolicy  # noqa: E402
+from app.source import source_text as st  # noqa: E402
+from app.source import source_wikisource as ws  # noqa: E402
+from app.source.source_provider import ProviderPolicy  # noqa: E402
 
 PARA = ("The argument continues across this estimated page. " * 20).strip()
 
 
 def test_word_count_groups_whole_paragraphs_and_can_be_retargeted(tmp_path):
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     paragraphs = ["alpha " * 80] * 4  # 80 words each
     text = "\n\n".join(paragraph.strip() for paragraph in paragraphs)
@@ -230,7 +230,7 @@ def test_wikisource_scan_targets_are_saved_as_jpeg_pages(tmp_path):
     scans, warnings = ws.fetch_wikisource_scans(Http(), "https://en.wikisource.org", targets)
     assert warnings == [] and len(scans) == 2 and scans[0]["data"].startswith(b"\xff\xd8")
 
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     asset = repo.save_asset(b"A short note without page marks.\n\nAnother paragraph.", filename="work.html")
@@ -241,7 +241,7 @@ def test_wikisource_scan_targets_are_saved_as_jpeg_pages(tmp_path):
 
 
 def test_a_word_estimate_cannot_replace_printed_page_numbers(tmp_path):
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     text = "\n\n".join(["Preface. " * 30, "[31]", PARA, "[32]", PARA, "[33]", PARA])
     repo = cb.PdfCorpusRepository(tmp_path / "repo")

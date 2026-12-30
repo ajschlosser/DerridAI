@@ -15,7 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import pytest
-from app.corpus_builder import _sanitize_touchup_output as clean
+from app.corpus.corpus_builder import _sanitize_touchup_output as clean
 
 SRC = "It was the best of times, it was the worst of times."
 

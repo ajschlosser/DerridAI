@@ -423,7 +423,7 @@ def test_comparison_source_projection_uses_chroma_store(monkeypatch) -> None:
 
     monkeypatch.setattr(comparison_module, "store", DummyStore(), raising=False)
     monkeypatch.setattr("app.services.store", DummyStore())
-    monkeypatch.setattr("app.source_embeddings.SourceEmbeddingProjection", DummyProjection)
+    monkeypatch.setattr("app.source.source_embeddings.SourceEmbeddingProjection", DummyProjection)
     projection = comparison_module.comparison_source_projection()
     assert isinstance(projection, DummyProjection)
     assert captured["store"] is not None

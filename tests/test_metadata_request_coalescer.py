@@ -22,7 +22,7 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from app.metadata_request_coalescer import MetadataRequestCoalescer
+from app.metadata.metadata_request_coalescer import MetadataRequestCoalescer
 
 
 def join_pair(monkeypatch, operation, *, reusable=lambda _: True):

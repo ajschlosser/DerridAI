@@ -21,12 +21,12 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { computed, reactive } from "vue";
 import type { CorpusBuild } from "../../api/corpus";
 import { useI18nStore } from "../../stores/i18n";
-import CorpusBuildTelemetry from "../CorpusBuildTelemetry.vue";
-import CorpusBuildTimeline from "../CorpusBuildTimeline.vue";
-import CorpusDocumentIntelligenceStatus from "../CorpusDocumentIntelligenceStatus.vue";
-import CorpusLlmActivityInspector from "../CorpusLlmActivityInspector.vue";
-import CorpusModelActivity from "../CorpusModelActivity.vue";
-import CorpusQualitySummary from "../CorpusQualitySummary.vue";
+import CorpusBuildTelemetry from "./CorpusBuildTelemetry.vue";
+import CorpusBuildTimeline from "./CorpusBuildTimeline.vue";
+import CorpusDocumentIntelligenceStatus from "./CorpusDocumentIntelligenceStatus.vue";
+import CorpusLlmActivityInspector from "./CorpusLlmActivityInspector.vue";
+import CorpusModelActivity from "./CorpusModelActivity.vue";
+import CorpusQualitySummary from "./CorpusQualitySummary.vue";
 
 interface GuidanceItem {
   field: string;

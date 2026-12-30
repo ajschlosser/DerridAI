@@ -33,6 +33,7 @@ from app.auth import auth_store
 from app.response_filters import hide_pending_second_opinions, scrub_second_opinions
 from app.reviewer_context import current_reviewer
 from app.routers import corpus as corpus_routes
+from app.routers import corpus_review
 from starlette.responses import JSONResponse
 
 
@@ -88,7 +89,7 @@ def test_through_the_real_app_an_accept_response_hides_the_first_answer(monkeypa
 
     user = types.SimpleNamespace(id=2, role="admin", username="b")
     monkeypatch.setattr(auth_store, "user_for_session", lambda cookie: user)
-    monkeypatch.setattr(corpus_routes.pdf_corpus_builds, "accept_record", lambda *a, **k: record())
+    monkeypatch.setattr(corpus_review.pdf_corpus_builds, "accept_record", lambda *a, **k: record())
 
     async def call():
         transport = httpx.ASGITransport(app=main.app)
@@ -104,8 +105,8 @@ def test_through_the_real_app_an_accept_response_hides_the_first_answer(monkeypa
 
 from pathlib import Path  # noqa: E402
 
-from app import corpus_builder as cb  # noqa: E402
 from app.config import APP_VERSION  # noqa: E402
+from app.corpus import corpus_builder as cb  # noqa: E402
 
 
 def _manager(tmp_path: Path):
@@ -328,16 +329,34 @@ BUILD_LEVEL = {
 }
 
 
+def _corpus_build_route_entries():
+    """Yield (method, path) for every Corpus Builder endpoint the corpus router
+    exposes.
+
+    The decomposition moves handlers into per-workspace modules composed
+    behind the corpus façade with ``include_router``, and current FastAPI
+    keeps those as lazy wrappers rather than copying routes into the parent.
+    Recursing through ``original_router`` reads the table the same way
+    whether routes are defined directly on the router or composed into it.
+    """
+
+    def walk(routes):
+        for route in routes:
+            composed = getattr(route, "original_router", None)
+            if composed is not None:
+                yield from walk(composed.routes)
+            elif getattr(route, "path", "").startswith("/api/pdf/corpus-builds"):
+                for method in getattr(route, "methods", set()) - {"HEAD", "OPTIONS"}:
+                    yield method, route.path
+
+    yield from walk(corpus_routes.router.routes)
+
+
 def test_every_corpus_build_route_has_been_considered_for_second_opinion_leaks():
     # Corpus Builder now owns these endpoints through its APIRouter. Inventory
     # that canonical route table directly; the earlier HTTP test verifies the
     # router is mounted into the assembled FastAPI application.
-    seen = {
-        (method, route.path)
-        for route in corpus_routes.router.routes
-        if getattr(route, "path", "").startswith("/api/pdf/corpus-builds")
-        for method in getattr(route, "methods", set()) - {"HEAD", "OPTIONS"}
-    }
+    seen = set(_corpus_build_route_entries())
     assert len(seen) > 25  # the Corpus Builder route table was actually read
     unreviewed = sorted(seen - CARRIES_RECORDS - BUILD_LEVEL)
     assert not unreviewed, (

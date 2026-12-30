@@ -60,19 +60,18 @@ import {
   useUpsertProgressStore,
 } from "../stores/workspace";
 import { corpusState } from "../state/workspaceState";
-import LanguageFlag from "../components/LanguageFlag.vue";
 import UiButton from "../components/ui/UiButton.vue";
 import UiDialog from "../components/ui/UiDialog.vue";
-import UiField from "../components/ui/UiField.vue";
 import SettingsAccessPanel from "../components/settings/SettingsAccessPanel.vue";
 import SettingsDataPanel from "../components/settings/SettingsDataPanel.vue";
 import SettingsNav from "../components/settings/SettingsNav.vue";
 import SettingsOverview from "../components/settings/SettingsOverview.vue";
+import SettingsPreferencesPanel from "../components/settings/SettingsPreferencesPanel.vue";
+import SettingsResearchPanel from "../components/settings/SettingsResearchPanel.vue";
+import SettingsRetrievalPanel from "../components/settings/SettingsRetrievalPanel.vue";
 import SettingsServicesPanel from "../components/settings/SettingsServicesPanel.vue";
 import SettingsTroubleshootingPanel from "../components/settings/SettingsTroubleshootingPanel.vue";
 import SettingsSearch, { type SettingsSearchHit } from "../components/settings/SettingsSearch.vue";
-import SettingsSection from "../components/settings/SettingsSection.vue";
-import PipelineConfigOverridesEditor from "../components/pipelines/PipelineConfigOverridesEditor.vue";
 import UiPageHeader from "../components/ui/UiPageHeader.vue";
 import AppBuildInfo from "../components/AppBuildInfo.vue";
 import {
@@ -90,6 +89,7 @@ import {
   validateRag,
   type AppearanceSettingsDraft,
   type EmbeddingSettingsDraft,
+  type RagDraftPatch,
   type RagSettingsDraft,
   type ReviewSettingsDraft,
   type SaveStatus,
@@ -164,7 +164,6 @@ const profiles = computed(() => (getProviderProfilesForUi() || []) as ProviderPr
 const defaultProfileId = computed(() =>
   String(getDefaultProviderProfileId() || reviewDraft.value.default_provider_profile),
 );
-const localeInfo = computed(() => i18n.languages.find((item) => item.code === i18n.locale));
 const visibleSections = computed(() =>
   SETTINGS_SECTIONS.filter((item) => !item.adminOnly || isAdmin.value).map((item) => ({
     id: item.id,
@@ -410,20 +409,6 @@ const backupCounts = computed(() => ({
   jobs: jobs.activeJobs.length,
 }));
 
-function persistKind(kind: "browser" | "readonly" | "link" | "backend") {
-  if (kind === "readonly") return i18n.t("settings.persist.readonly");
-  if (kind === "link") return i18n.t("settings.persist.link");
-  if (kind === "backend") return i18n.t("settings.persist.backend");
-  return i18n.t("settings.persist.browser");
-}
-function statusLabel(status: SaveStatus) {
-  if (status === "dirty") return i18n.t("settings.status.unsaved");
-  if (status === "saving") return i18n.t("settings.status.saving");
-  if (status === "success") return i18n.t("settings.status.saved_ok");
-  if (status === "failed") return i18n.t("settings.status.save_failed");
-  if (status === "readonly") return i18n.t("settings.status.readonly");
-  return i18n.t("settings.status.saved");
-}
 function announce(message: string) {
   liveMessage.value = message;
 }
@@ -485,6 +470,13 @@ function saveReview() {
     reviewSaved.value = cloneJson(reviewDraft.value);
   });
 }
+/** The review section's save button is a compound action: persist the review
+ * defaults, then persist the retrieval draft too when the auto-grade
+ * checkbox made it dirty. */
+function saveReviewWithRag() {
+  saveReview();
+  if (ragDirty.value) saveRag();
+}
 function saveEmbedding() {
   void saveGroup("embedding", async () => {
     embeddingDraft.value = normalizeEmbedding(embeddingDraft.value);
@@ -501,6 +493,9 @@ function saveEmbedding() {
     embeddingSaved.value = cloneJson(normalized);
     void testEmbedding();
   });
+}
+function applyRagDraftPatch(patch: RagDraftPatch) {
+  ragDraft.value = { ...ragDraft.value, ...patch } as RagSettingsDraft;
 }
 function saveRag() {
   ragDraft.value = normalizeRag(ragDraft.value);
@@ -589,6 +584,10 @@ function go(path: string, view?: string) {
 }
 function providerReady(profile: ProviderProfile) {
   return Boolean(providerStatuses.value[profile.id]?.available);
+}
+function setNotifications(on: boolean) {
+  notificationsOn.value = on;
+  void saveNotifications();
 }
 async function saveNotifications() {
   config.appConfig.desktop_notifications = notificationsOn.value;
@@ -857,345 +856,35 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
           </template>
         </SettingsOverview>
 
-        <div v-show="section === 'preferences'" id="settings-section-workspace">
-          <SettingsSection
-            section-id="workspace"
-            :title="i18n.t('settings.appearance')"
-            :description="i18n.t('settings.appearance_help')"
-            :persistence="persistKind('browser')"
-            :status="groupStatus.appearance"
-            :status-label="statusLabel(groupStatus.appearance)"
-          >
-            <fieldset v-if="canAppearance" class="theme-choice-grid" :disabled="!canAppearance">
-              <legend>{{ i18n.t("settings.color_theme") }}</legend>
-              <label
-                v-for="theme in ['green', 'blue', 'slate'] as const"
-                :key="theme"
-                class="theme-choice"
-                :class="{ selected: appearanceDraft.ui_color_theme === theme }"
-              >
-                <input
-                  type="radio"
-                  name="settingsTheme"
-                  :value="theme"
-                  v-model="appearanceDraft.ui_color_theme"
-                />
-                <span class="theme-swatch" :class="`theme-swatch-${theme}`" aria-hidden="true"
-                  ><i></i><i></i><i></i
-                ></span>
-                <span
-                  ><b>{{ i18n.t(`settings.theme_${theme}`, theme) }}</b
-                  ><small>{{
-                    theme === "green"
-                      ? i18n.t("settings.theme_green_help")
-                      : theme === "blue"
-                        ? i18n.t("settings.theme_blue_help")
-                        : i18n.t("settings.theme_slate_help")
-                  }}</small></span
-                >
-              </label>
-            </fieldset>
-            <p v-else class="note">{{ i18n.t("settings.appearance_unavailable") }}</p>
-            <div class="config-grid">
-              <UiField
-                :label="i18n.t('settings.color_scheme')"
-                :hint="i18n.t('settings.color_scheme_help')"
-                :persistence="persistKind('browser')"
-              >
-                <select
-                  id="settings-field-scheme"
-                  class="control"
-                  v-model="appearanceDraft.ui_color_scheme"
-                >
-                  <option value="system">{{ i18n.t("settings.scheme_system") }}</option>
-                  <option value="light">{{ i18n.t("settings.scheme_light") }}</option>
-                  <option value="dark">{{ i18n.t("settings.scheme_dark") }}</option>
-                </select>
-              </UiField>
-            </div>
-            <template #actions>
-              <UiButton
-                variant="primary"
-                icon="check"
-                :label="i18n.t('settings.save_appearance')"
-                :disabled="!canAppearance || groupStatus.appearance === 'saving'"
-                @click="saveAppearance"
-              />
-              <UiButton
-                :label="i18n.t('settings.reset_appearance')"
-                :disabled="!canAppearance"
-                @click="resetAppearance"
-              />
-            </template>
-          </SettingsSection>
-        </div>
+        <SettingsPreferencesPanel
+          v-if="section === 'preferences'"
+          :appearance-draft="appearanceDraft"
+          :notifications-on="notificationsOn"
+          :can-appearance="canAppearance"
+          :is-admin="isAdmin"
+          :group-status="groupStatus"
+          @update-appearance-draft="appearanceDraft = $event"
+          @set-locale="setLocale"
+          @set-notifications="setNotifications"
+          @request-notifications="requestNotifications"
+          @save-appearance="saveAppearance"
+          @reset-appearance="resetAppearance"
+          @navigate="go"
+        />
 
-        <div v-show="section === 'preferences'" id="settings-section-language">
-          <SettingsSection
-            section-id="language"
-            :title="i18n.t('settings.language_title')"
-            :description="i18n.t('settings.language_help')"
-            :persistence="persistKind('browser')"
-            :status="groupStatus.appearance"
-            :status-label="statusLabel(groupStatus.appearance)"
-          >
-            <UiField
-              :label="i18n.t('settings.interface_language')"
-              :hint="i18n.t('settings.interface_language_help')"
-            >
-              <div class="settings-locale-row">
-                <LanguageFlag
-                  :code="i18n.locale"
-                  :symbol="localeInfo?.flag"
-                  :label="localeInfo?.name"
-                  size="small"
-                />
-                <select
-                  id="settings-field-locale"
-                  class="control"
-                  :value="i18n.locale"
-                  :disabled="i18n.loading"
-                  :aria-busy="i18n.loading"
-                  @change="setLocale(($event.target as HTMLSelectElement).value)"
-                >
-                  <option
-                    v-for="language in i18n.languages"
-                    :key="language.code"
-                    :value="language.code"
-                  >
-                    {{ language.name }}
-                  </option>
-                </select>
-              </div>
-            </UiField>
-            <UiField :label="i18n.t('settings.contrast')" :hint="i18n.t('settings.contrast_help')">
-              <select
-                id="settings-field-contrast"
-                class="control"
-                v-model="appearanceDraft.ui_contrast"
-              >
-                <option value="system">{{ i18n.t("settings.contrast_system") }}</option>
-                <option value="more">{{ i18n.t("settings.contrast_more") }}</option>
-              </select>
-            </UiField>
-            <p class="note">{{ i18n.t("settings.a11y_note") }}</p>
-            <template #actions>
-              <UiButton
-                v-if="canAppearance"
-                variant="primary"
-                icon="check"
-                :label="i18n.t('settings.save_appearance')"
-                :disabled="groupStatus.appearance === 'saving'"
-                @click="saveAppearance"
-              />
-              <UiButton
-                v-if="isAdmin"
-                icon="language"
-                :label="i18n.t('language.manage')"
-                @click="go('/locale')"
-              />
-            </template>
-          </SettingsSection>
-          <SettingsSection
-            v-if="isAdmin"
-            section-id="notifications"
-            :title="i18n.t('settings.desktop_notifications')"
-            :description="i18n.t('settings.notifications_help')"
-            :persistence="persistKind('browser')"
-          >
-            <UiField
-              :label="i18n.t('settings.desktop_notifications')"
-              :hint="i18n.t('settings.notifications_help')"
-            >
-              <select
-                id="settings-field-notifications"
-                class="control"
-                :value="notificationsOn ? 'on' : 'off'"
-                @change="
-                  notificationsOn = ($event.target as HTMLSelectElement).value === 'on';
-                  saveNotifications();
-                "
-              >
-                <option value="off">{{ i18n.t("settings.notifications_off") }}</option>
-                <option value="on">{{ i18n.t("settings.notifications_on") }}</option>
-              </select>
-            </UiField>
-            <template #actions>
-              <UiButton
-                :label="i18n.t('settings.request_notifications')"
-                @click="requestNotifications"
-              />
-            </template>
-          </SettingsSection>
-        </div>
-
-        <div v-show="section === 'research'" id="settings-section-research">
-          <SettingsSection
-            v-if="isAdmin"
-            section-id="research"
-            :title="i18n.t('settings.research_title')"
-            :description="i18n.t('settings.research_help')"
-            :persistence="persistKind('browser')"
-            :status="groupStatus.rag"
-            :status-label="statusLabel(groupStatus.rag)"
-          >
-            <UiField
-              :label="i18n.t('settings.rag_response_language')"
-              :hint="i18n.t('settings.rag_response_language_help')"
-            >
-              <select
-                id="settings-field-rag-response-language"
-                class="control"
-                v-model="ragDraft.response_language"
-              >
-                <option value="auto">{{ i18n.t("settings.lang_auto") }}</option>
-                <option value="en">{{ i18n.t("settings.lang_en") }}</option>
-                <option value="fr">{{ i18n.t("settings.lang_fr") }}</option>
-              </select>
-            </UiField>
-            <template #actions>
-              <UiButton
-                variant="primary"
-                :label="i18n.t('settings.save_research')"
-                @click="saveRag"
-              />
-              <UiButton icon="spark" :label="i18n.t('nav.rag')" @click="go('/rag', 'rag')" />
-            </template>
-          </SettingsSection>
-          <SettingsSection
-            v-else
-            section-id="research"
-            :title="i18n.t('settings.researcher_workspace')"
-            :description="i18n.t('settings.researcher_workspace_help')"
-            :persistence="persistKind('readonly')"
-            status="readonly"
-            :status-label="statusLabel('readonly')"
-          >
-            <div class="config-actions">
-              <UiButton
-                v-if="auth.can('page.dashboard')"
-                icon="dashboard"
-                :label="i18n.t('nav.home')"
-                @click="go('/', 'home')"
-              />
-              <UiButton
-                v-if="auth.can('page.annotations')"
-                icon="record"
-                :label="i18n.t('nav.annotations')"
-                @click="go('/annotations', 'annotations')"
-              />
-              <UiButton
-                v-if="auth.can('page.semantic_map')"
-                icon="map"
-                :label="i18n.t('nav.semantic_map')"
-                @click="go('/semantic-map', 'semanticmap')"
-              />
-              <UiButton
-                v-if="auth.can('page.research')"
-                icon="spark"
-                :label="i18n.t('nav.rag')"
-                @click="go('/rag', 'rag')"
-              />
-            </div>
-            <p
-              v-if="
-                !auth.can('page.dashboard') &&
-                !auth.can('page.annotations') &&
-                !auth.can('page.research')
-              "
-              class="note"
-            >
-              {{ i18n.t("permissions.no_workspace_shortcuts") }}
-            </p>
-          </SettingsSection>
-        </div>
-
-        <div v-if="isAdmin" v-show="section === 'research'" id="settings-section-review">
-          <SettingsSection
-            section-id="review"
-            :title="i18n.t('settings.review_title')"
-            :description="i18n.t('settings.review_help')"
-            :persistence="persistKind('browser')"
-            :status="groupStatus.review"
-            :status-label="statusLabel(groupStatus.review)"
-          >
-            <div class="config-grid">
-              <div class="settings-group-label field-full">
-                <h3>{{ i18n.t("settings.review_execution_title") }}</h3>
-                <p>{{ i18n.t("settings.review_execution_help") }}</p>
-              </div>
-              <UiField
-                :label="i18n.t('settings.default_provider')"
-                :hint="i18n.t('settings.default_provider_help')"
-              >
-                <select
-                  id="settings-field-review-provider"
-                  class="control"
-                  v-model="reviewDraft.default_provider_profile"
-                >
-                  <option v-if="!profiles.length" value="">
-                    {{ i18n.t("settings.not_configured") }}
-                  </option>
-                  <option v-for="profile in profiles" :key="profile.id" :value="profile.id">
-                    {{ profile.name || profile.id }} ·
-                    {{
-                      profile.type === "ollama" ? "Ollama" : i18n.t("settings.openai_compatible")
-                    }}
-                  </option>
-                </select>
-              </UiField>
-              <UiField :label="i18n.t('settings.review_preset')">
-                <select
-                  id="settings-field-review-preset"
-                  class="control"
-                  v-model="reviewDraft.default_review_preset"
-                >
-                  <option value="text">{{ i18n.t("settings.preset_text") }}</option>
-                  <option value="attribution">{{ i18n.t("settings.preset_attribution") }}</option>
-                  <option value="semantic">{{ i18n.t("settings.preset_semantic") }}</option>
-                </select>
-              </UiField>
-              <UiField
-                :label="i18n.t('settings.run_mode')"
-                :hint="i18n.t('settings.run_mode_help')"
-              >
-                <select
-                  id="settings-field-review-mode"
-                  class="control"
-                  v-model="reviewDraft.default_llm_run_mode"
-                >
-                  <option value="foreground">{{ i18n.t("settings.run_foreground") }}</option>
-                  <option value="background">{{ i18n.t("settings.run_background") }}</option>
-                </select>
-              </UiField>
-              <div class="settings-group-label field-full">
-                <h3>{{ i18n.t("settings.evaluation_defaults_title") }}</h3>
-                <p>{{ i18n.t("settings.evaluation_defaults_help") }}</p>
-              </div>
-              <label class="check-item field-full"
-                ><input
-                  id="settings-field-rag-auto-grade"
-                  type="checkbox"
-                  v-model="ragDraft.auto_grade"
-                /><span
-                  >{{ i18n.t("settings.rag_auto_grade")
-                  }}<small>{{ i18n.t("settings.rag_auto_grade_help") }}</small></span
-                ></label
-              >
-            </div>
-            <template #actions>
-              <UiButton
-                variant="primary"
-                icon="check"
-                :label="i18n.t('settings.save_review')"
-                @click="
-                  saveReview();
-                  if (ragDirty) saveRag();
-                "
-              />
-            </template>
-          </SettingsSection>
-        </div>
+        <SettingsResearchPanel
+          v-if="section === 'research'"
+          :review-draft="reviewDraft"
+          :rag-draft="ragDraft"
+          :profiles="profiles"
+          :is-admin="isAdmin"
+          :group-status="groupStatus"
+          @update-review-draft="reviewDraft = $event"
+          @update-rag-draft="applyRagDraftPatch"
+          @save-rag="saveRag"
+          @save-review="saveReviewWithRag"
+          @navigate="go"
+        />
 
         <SettingsServicesPanel
           v-if="isAdmin && section === 'services'"
@@ -1214,350 +903,34 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
           @navigate="go"
         />
 
-        <div v-if="isAdmin" v-show="section === 'retrieval'" id="settings-section-retrieval">
-          <SettingsSection
-            section-id="retrieval"
-            :title="i18n.t('settings.vector_title')"
-            :description="i18n.t('settings.vector_help')"
-            :persistence="persistKind('backend')"
-            :status="groupStatus.embedding"
-            :status-label="statusLabel(groupStatus.embedding)"
-          >
-            <div class="config-grid">
-              <UiField :label="i18n.t('settings.embedding_provider')">
-                <select
-                  id="settings-field-embedding-provider"
-                  class="control"
-                  v-model="embeddingDraft.embedding_provider"
-                  @change="syncEmbeddingModelForProvider"
-                >
-                  <option value="ollama">{{ i18n.t("settings.provider_ollama") }}</option>
-                  <option value="chroma">{{ i18n.t("vector.provider_chroma") }}</option>
-                  <option value="precomputed">{{ i18n.t("vector.provider_precomputed") }}</option>
-                  <option
-                    v-for="profile in profiles"
-                    :key="`embedding-${profile.id}`"
-                    :value="`profile:${profile.id}`"
-                  >
-                    {{ profile.name || profile.id }} ·
-                    {{ profile.model || i18n.t("language.model_not_set") }}
-                  </option>
-                </select>
-              </UiField>
-              <UiField :label="i18n.t('settings.embedding_model')">
-                <input
-                  id="settings-field-embedding-model"
-                  class="control"
-                  v-model="embeddingDraft.embedding_model"
-                  :disabled="
-                    embeddingDraft.embedding_provider === 'chroma' ||
-                    embeddingDraft.embedding_provider === 'precomputed'
-                  "
-                />
-              </UiField>
-              <UiField
-                wide
-                :label="i18n.t('settings.chroma_path')"
-                :hint="i18n.t('settings.chroma_path_help')"
-                :persistence="persistKind('readonly')"
-              >
-                <input
-                  id="settings-field-chroma-path"
-                  class="control"
-                  :value="chromaPath"
-                  readonly
-                />
-              </UiField>
-            </div>
-            <div
-              v-if="isAdmin"
-              class="embedding-probe"
-              :data-state="
-                embeddingProbing ? 'checking' : embeddingProbe?.reachable ? 'ok' : 'failed'
-              "
-              role="status"
-              aria-live="polite"
-            >
-              <strong v-if="embeddingProbing">{{ i18n.t("settings.embedding_checking") }}</strong>
-              <template v-else-if="embeddingProbe?.reachable">
-                <strong>{{ i18n.t("settings.embedding_reachable") }}</strong>
-                <span>{{
-                  i18n.tf("settings.embedding_reachable_detail", {
-                    provider: embeddingProbe.provider,
-                    model: embeddingProbe.model || "—",
-                    dimension: embeddingProbe.dimension ?? "—",
-                    ms: embeddingProbe.latency_ms ?? "—",
-                  })
-                }}</span>
-              </template>
-              <template v-else-if="embeddingProbe">
-                <strong>{{ i18n.t("settings.embedding_unreachable") }}</strong>
-                <span>{{ embeddingProbe.error }}</span>
-                <span v-if="embeddingProbe.hint">{{ embeddingProbe.hint }}</span>
-              </template>
-              <span v-else>{{ i18n.t("settings.embedding_untested") }}</span>
-              <span class="embedding-probe-scope">{{
-                i18n.t("settings.embedding_probe_scope")
-              }}</span>
-            </div>
-            <template #actions>
-              <UiButton
-                v-if="isAdmin"
-                :disabled="embeddingProbing"
-                :label="i18n.t('settings.embedding_test')"
-                @click="testEmbedding"
-              />
-              <UiButton
-                variant="primary"
-                :label="i18n.t('settings.save_embedding', 'Save embedding defaults')"
-                @click="saveEmbedding"
-              />
-              <UiButton
-                icon="database"
-                :label="i18n.t('nav.vector', 'Corpus Data')"
-                @click="go('/databases', 'vector')"
-              />
-            </template>
-          </SettingsSection>
-          <SettingsSection
-            section-id="rag"
-            :title="i18n.t('settings.rag_title')"
-            :description="i18n.t('settings.rag_help')"
-            :persistence="persistKind('browser')"
-            :status="groupStatus.rag"
-            :status-label="statusLabel(groupStatus.rag)"
-          >
-            <p v-if="Object.keys(ragErrors).length" class="info error" role="alert">
-              {{ i18n.t("settings.validation_summary") }}
-            </p>
-
-            <div
-              id="settings-field-pipeline-overrides"
-              class="settings-pipeline-overrides"
-              aria-labelledby="settings-pipeline-overrides-title"
-            >
-              <div class="settings-group-label">
-                <h3 id="settings-pipeline-overrides-title">
-                  {{ i18n.t("settings.pipeline_overrides_title", "Global pipeline overrides") }}
-                </h3>
-                <p>
-                  {{
-                    i18n.t(
-                      "settings.pipeline_overrides_help",
-                      "Pipeline Studio defines the baseline configuration. Values enabled here override the named stage setting for this exact pipeline version. Research run overrides take precedence over these Settings values.",
-                    )
-                  }}
-                </p>
-              </div>
-
-              <div v-if="researchPipelineError" class="info error" role="alert">
-                {{ researchPipelineError }}
-              </div>
-              <template v-else-if="researchPipelineOptions">
-                <UiField
-                  :label="i18n.t('settings.pipeline_to_override', 'Pipeline to override')"
-                  :hint="
-                    i18n.t(
-                      'settings.pipeline_to_override_help',
-                      'Choose which immutable Research pipeline version these global overrides belong to. This does not change the Pipeline Studio assignment.',
-                    )
-                  "
-                  wide
-                >
-                  <select
-                    id="settings-field-pipeline-override-target"
-                    v-model="settingsOverridePipelineKey"
-                    class="control"
-                  >
-                    <option value="">
-                      {{
-                        settingsAssignedPipeline
-                          ? `${i18n.t("settings.pipeline_system_assignment", "System assignment")} · ${settingsAssignedPipeline.name} v${settingsAssignedPipeline.version}`
-                          : i18n.t("settings.pipeline_system_assignment", "System assignment")
-                      }}
-                    </option>
-                    <option
-                      v-for="pipeline in researchPipelineOptions.pipelines"
-                      :key="`${pipeline.pipeline_id}@${pipeline.version}`"
-                      :value="`${pipeline.pipeline_id}@${pipeline.version}`"
-                    >
-                      {{ pipeline.name }} · v{{ pipeline.version }}
-                    </option>
-                  </select>
-                </UiField>
-
-                <p v-if="settingsOverridePipeline" class="pipeline-override-identity">
-                  <span>{{
-                    i18n.t("settings.pipeline_baseline", "Pipeline Studio baseline")
-                  }}</span>
-                  <code>
-                    {{ settingsOverridePipeline.pipeline_id }}@{{
-                      settingsOverridePipeline.version
-                    }}
-                  </code>
-                </p>
-
-                <PipelineConfigOverridesEditor
-                  v-model="settingsPipelineOverrideDraft"
-                  :pipeline="settingsOverridePipeline"
-                  :strategies="researchPipelineOptions.strategies"
-                  layer="settings"
-                />
-
-                <UiButton
-                  icon="compare"
-                  :label="i18n.t('settings.open_pipeline_studio', 'Open Pipeline Studio')"
-                  @click="go('/pipelines', 'pipelines')"
-                />
-              </template>
-              <p v-else class="note" role="status">
-                {{ i18n.t("settings.pipeline_overrides_loading", "Loading Research pipelines…") }}
-              </p>
-            </div>
-
-            <div class="config-grid settings-request-defaults">
-              <div class="settings-group-label field-full">
-                <h3>
-                  {{
-                    i18n.t("settings.research_request_defaults_title", "Research request defaults")
-                  }}
-                </h3>
-                <p>
-                  {{
-                    i18n.t(
-                      "settings.research_request_defaults_help",
-                      "These are run inputs rather than Pipeline Studio stage configuration. They become the starting values for Research and may be changed for one run without altering Settings.",
-                    )
-                  }}
-                </p>
-              </div>
-              <UiField
-                :label="i18n.t('settings.rag_k')"
-                :tooltip="i18n.t('help.glossary.top_k.definition')"
-                :error="ragErrors.k"
-              >
-                <input
-                  id="settings-field-rag-k"
-                  v-model.number="ragDraft.k"
-                  class="control"
-                  type="number"
-                  min="1"
-                  max="500"
-                  :aria-invalid="Boolean(ragErrors.k)"
-                />
-              </UiField>
-              <UiField
-                :label="i18n.t('settings.rag_automatic_sizing', 'Automatic sizing')"
-                :hint="
-                  i18n.t(
-                    'settings.rag_automatic_sizing_help',
-                    'Adapt retrieval depth to Record size without changing Pipeline Studio stage configuration.',
-                  )
-                "
-              >
-                <label class="language-checks">
-                  <input
-                    id="settings-field-rag-automatic-sizing"
-                    v-model="ragDraft.automatic_sizing"
-                    type="checkbox"
-                  />
-                  <span>{{
-                    i18n.t(
-                      "settings.rag_automatic_sizing_control",
-                      "Adjust retrieval to Record size",
-                    )
-                  }}</span>
-                </label>
-              </UiField>
-              <fieldset id="settings-field-rag-locales" class="field field-full">
-                <legend>{{ i18n.t("settings.rag_locales") }}</legend>
-                <div class="language-checks">
-                  <label>
-                    <input
-                      id="settings-field-rag-locale-en"
-                      type="checkbox"
-                      value="en"
-                      :checked="ragDraft.locales.includes('en')"
-                      @change="
-                        ragDraft.locales = ($event.target as HTMLInputElement).checked
-                          ? [...new Set([...ragDraft.locales, 'en'])]
-                          : ragDraft.locales.filter((code) => code !== 'en')
-                      "
-                    />
-                    <span>{{ i18n.t("settings.lang_en") }}</span>
-                  </label>
-                  <label>
-                    <input
-                      id="settings-field-rag-locale-fr"
-                      type="checkbox"
-                      value="fr"
-                      :checked="ragDraft.locales.includes('fr')"
-                      @change="
-                        ragDraft.locales = ($event.target as HTMLInputElement).checked
-                          ? [...new Set([...ragDraft.locales, 'fr'])]
-                          : ragDraft.locales.filter((code) => code !== 'fr')
-                      "
-                    />
-                    <span>{{ i18n.t("settings.lang_fr") }}</span>
-                  </label>
-                </div>
-                <p v-if="ragErrors.locales" class="ui-field-error" role="alert">
-                  {{ ragErrors.locales }}
-                </p>
-              </fieldset>
-              <fieldset id="settings-field-rag-routes" class="field field-full">
-                <legend>{{ i18n.t("settings.rag_routes") }}</legend>
-                <div class="language-checks">
-                  <label>
-                    <input
-                      type="checkbox"
-                      :checked="ragDraft.search_types.includes('similarity')"
-                      @change="
-                        ragDraft.search_types = ($event.target as HTMLInputElement).checked
-                          ? [...new Set([...ragDraft.search_types, 'similarity' as const])]
-                          : ragDraft.search_types.filter((item) => item !== 'similarity')
-                      "
-                    />
-                    <span>{{ i18n.t("research.similarity") }}</span>
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      :checked="ragDraft.search_types.includes('lexical')"
-                      @change="
-                        ragDraft.search_types = ($event.target as HTMLInputElement).checked
-                          ? [...new Set([...ragDraft.search_types, 'lexical' as const])]
-                          : ragDraft.search_types.filter((item) => item !== 'lexical')
-                      "
-                    />
-                    <span>{{ i18n.t("settings.route_lexical") }}</span>
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      :checked="ragDraft.search_types.includes('mmr')"
-                      @change="
-                        ragDraft.search_types = ($event.target as HTMLInputElement).checked
-                          ? [...new Set([...ragDraft.search_types, 'mmr' as const])]
-                          : ragDraft.search_types.filter((item) => item !== 'mmr')
-                      "
-                    />
-                    <span>{{ i18n.t("settings.route_mmr") }}</span>
-                  </label>
-                </div>
-                <p v-if="ragErrors.search_types" class="ui-field-error" role="alert">
-                  {{ ragErrors.search_types }}
-                </p>
-              </fieldset>
-            </div>
-
-            <template #actions>
-              <UiButton variant="primary" :label="i18n.t('settings.save_rag')" @click="saveRag" />
-              <UiButton :label="i18n.t('settings.reset_rag')" @click="resetRag" />
-              <UiButton icon="spark" :label="i18n.t('nav.rag')" @click="go('/rag', 'rag')" />
-            </template>
-          </SettingsSection>
-        </div>
+        <SettingsRetrievalPanel
+          v-if="isAdmin && section === 'retrieval'"
+          :embedding-draft="embeddingDraft"
+          :rag-draft="ragDraft"
+          :rag-errors="ragErrors"
+          :chroma-path="chromaPath"
+          :profiles="profiles"
+          :group-status="groupStatus"
+          :is-admin="isAdmin"
+          :research-pipeline-options="researchPipelineOptions"
+          :research-pipeline-error="researchPipelineError"
+          :override-pipeline-key="settingsOverridePipelineKey"
+          :override-pipeline="settingsOverridePipeline"
+          :assigned-pipeline="settingsAssignedPipeline"
+          :override-draft="settingsPipelineOverrideDraft"
+          :embedding-probe="embeddingProbe"
+          :embedding-probing="embeddingProbing"
+          @update-embedding-draft="embeddingDraft = $event"
+          @sync-embedding-model="syncEmbeddingModelForProvider"
+          @test-embedding="testEmbedding"
+          @save-embedding="saveEmbedding"
+          @update-rag-draft="applyRagDraftPatch"
+          @save-rag="saveRag"
+          @reset-rag="resetRag"
+          @update-override-pipeline-key="settingsOverridePipelineKey = $event"
+          @update-override-draft="settingsPipelineOverrideDraft = $event"
+          @navigate="go"
+        />
 
         <SettingsAccessPanel v-if="isAdmin && section === 'access'" @navigate="go" />
 
@@ -1653,59 +1026,6 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
   margin: 0;
   font-size: 0.875rem;
 }
-.settings-locale-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.settings-locale-row .control {
-  flex: 1;
-}
-.theme-choice-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.theme-choice-grid legend {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-}
-.theme-choice {
-  display: grid;
-  grid-template-columns: 54px minmax(0, 1fr);
-  gap: 9px;
-  align-items: center;
-  min-height: 44px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel);
-  cursor: pointer;
-}
-.theme-choice.selected {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-}
-.theme-choice input {
-  position: absolute;
-  opacity: 0;
-}
-.theme-choice b {
-  display: block;
-  font-size: 0.8125rem;
-}
-.theme-choice small {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
 .providers-summary {
   list-style: none;
   margin: 0;
@@ -1726,31 +1046,6 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
   color: var(--muted);
   font-size: 0.8125rem;
 }
-.settings-pipeline-overrides {
-  display: grid;
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
-  padding: var(--space-4);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-card);
-  background: var(--panel-2);
-}
-.pipeline-override-identity {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2);
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-.pipeline-override-identity code {
-  color: var(--text-primary);
-}
-.settings-request-defaults {
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--line);
-}
 .settings-advanced {
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1767,37 +1062,6 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
 .settings-advanced .config-grid {
   margin-top: 10px;
 }
-.field-full {
-  grid-column: 1/-1;
-}
-.settings-group-label {
-  display: grid;
-  gap: 4px;
-  padding-top: 8px;
-}
-.settings-group-label:not(:first-child) {
-  margin-top: 8px;
-  padding-top: 16px;
-  border-top: 1px solid var(--line);
-}
-.settings-group-label h3,
-.settings-group-label p {
-  margin: 0;
-}
-.settings-group-label h3 {
-  font-size: 0.9375rem;
-}
-.settings-group-label p {
-  max-width: 68ch;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  line-height: 1.5;
-}
-.ui-field-error {
-  color: var(--danger);
-  font-size: 0.8125rem;
-  font-weight: 700;
-}
 @media (max-width: 900px) {
   .settings-layout {
     grid-template-columns: 1fr;
@@ -1812,39 +1076,10 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
   .settings-contents-toggle {
     display: inline-flex;
   }
-  .theme-choice-grid {
-    grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 640px) {
-  .config-grid {
-    grid-template-columns: 1fr;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   .settings-page * {
     transition: none !important;
   }
-}
-.embedding-probe {
-  display: grid;
-  gap: 4px;
-  margin-top: 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--soft);
-  font-size: 0.875rem;
-  overflow-wrap: anywhere;
-}
-.embedding-probe[data-state="ok"] {
-  border-color: var(--tone-ok-fg, var(--line));
-}
-.embedding-probe[data-state="failed"] {
-  border-color: var(--tone-warn-fg, var(--line));
-}
-.embedding-probe-scope {
-  color: var(--muted);
-  font-size: 0.8125rem;
 }
 </style>

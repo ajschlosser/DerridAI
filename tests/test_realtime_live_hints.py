@@ -38,10 +38,11 @@ import pytest
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app import job_rag, operation_events  # noqa: E402
+from app import operation_events
 from app.gutenberg_catalogue import GutenbergOfflineService  # noqa: E402
-from app.job_rag import RAGJobManager  # noqa: E402
-from app.metadata_schema import default_schema  # noqa: E402
+from app.jobs import job_rag  # noqa: E402
+from app.jobs.job_rag import RAGJobManager  # noqa: E402
+from app.metadata.metadata_schema import default_schema  # noqa: E402
 from app.models import RAGRunRequest  # noqa: E402
 from app.realtime.broker import EventBroker, Subscriber  # noqa: E402
 from app.realtime.coalescing import OutgoingQueue  # noqa: E402
@@ -595,7 +596,7 @@ def test_rag_job_generation_deltas_are_noted_with_the_jobs_owner(monkeypatch):
 
 
 def test_with_progress_notes_calls_the_wrapped_callback_and_notes_field_progress():
-    from app.corpus_metadata_enrichment_execution import (
+    from app.corpus.corpus_metadata_enrichment_execution import (
         MetadataEnrichmentExecutionMixin,
     )
 
@@ -630,7 +631,7 @@ def test_with_progress_notes_calls_the_wrapped_callback_and_notes_field_progress
 
 
 def test_with_progress_notes_skips_the_note_for_a_state_outside_the_closed_vocabulary():
-    from app.corpus_metadata_enrichment_execution import (
+    from app.corpus.corpus_metadata_enrichment_execution import (
         MetadataEnrichmentExecutionMixin,
     )
 

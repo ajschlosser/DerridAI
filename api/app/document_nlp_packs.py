@@ -530,6 +530,6 @@ def _extract_spacy_model(wheel: Path, target: Path, *, cancelled: Callable[[], b
 
 
 def _now() -> str:
-    from .job_state import iso_now
+    from .jobs.job_state import iso_now
 
     return iso_now()

@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
 from app.models import GutenbergImport, PdfSourceUrlImport  # noqa: E402
-from app.routers import corpus as routes  # noqa: E402
+from app.routers import corpus_setup as routes  # noqa: E402
 from fastapi import HTTPException  # noqa: E402
 
 BROWSER_PROFILE = {
@@ -50,7 +50,7 @@ BROWSER_PROFILE = {
 @pytest.fixture
 def captured(monkeypatch):
     seen: dict[str, object] = {}
-    monkeypatch.setattr("app.routers.corpus.system_store.researcher_profile", lambda profile_id: None)
+    monkeypatch.setattr("app.routers.corpus_common.system_store.researcher_profile", lambda profile_id: None)
     monkeypatch.setattr(
         routes.pdf_corpus_builds, "page_marker_chooser", lambda request: seen.setdefault("request", request)
     )

@@ -17,7 +17,7 @@
 from __future__ import annotations
 
 from app.derridai_model import normative_model
-from app.research_object_graph import build_record_graph
+from app.research.research_object_graph import build_record_graph
 
 
 def _neighbors(graph: dict, node_id: str) -> set[str]:

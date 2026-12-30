@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusEnrichmentChanges from "../../src/components/CorpusEnrichmentChanges.vue";
+import CorpusEnrichmentChanges from "../../src/components/corpus-builder/CorpusEnrichmentChanges.vue";
 
 const record = (over: Record<string, unknown> = {}) => ({
   needs_review: true,

@@ -30,17 +30,17 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .config import APP_VERSION
+from .corpus.corpus_run_config import (
+    CorpusRunConfig,
+    CorpusRunConfigV2,
+    migrate_v1_config,
+)
 from .corpus_output_profiles import (
     atomic_copy,
     write_research_jsonl_zst,
     write_run_manifest,
 )
-from .corpus_run_config import (
-    CorpusRunConfig,
-    CorpusRunConfigV2,
-    migrate_v1_config,
-)
-from .metadata_schema import MetadataSchema
+from .metadata.metadata_schema import MetadataSchema
 
 RunProfile = Literal["research", "celf"]
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -162,7 +162,7 @@ class HeadlessCorpusRunner:
     def _engine(self) -> tuple[Any, Any]:
         if self._repository is not None and self._manager is not None:
             return self._repository, self._manager
-        from .corpus_builder import PdfCorpusBuildManager, PdfCorpusRepository
+        from .corpus.corpus_builder import PdfCorpusBuildManager, PdfCorpusRepository
 
         repository = PdfCorpusRepository(self.workspace)
         manager = PdfCorpusBuildManager(repository, max_workers=1)
@@ -361,7 +361,7 @@ class HeadlessCorpusRunner:
                     publication.get("celf_conformant")
                 )
             else:
-                from .corpus_publication import publishable_records
+                from .corpus.corpus_publication import publishable_records
 
                 build = repository.get_build(build_id)
                 schema = MetadataSchema.model_validate(build["schema"])

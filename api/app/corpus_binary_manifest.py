@@ -27,7 +27,6 @@ BinaryTarget = Literal[
     "linux-x86_64",
     "windows-x86_64",
     "macos-arm64",
-    "macos-x86_64",
 ]
 
 
@@ -42,7 +41,15 @@ def normalize_architecture(machine: str) -> Literal["x86_64", "arm64"]:
 
 
 def target_key(*, system: str | None = None, machine: str | None = None) -> BinaryTarget:
-    """Return the release artifact target key for one supported native platform."""
+    """Return the release artifact target key for the running platform.
+
+    This classifies the platform the process runs on, not the hardware under
+    it: an Apple Silicon Mac executing an emulated x86_64 Python reports
+    x86_64 and is rejected here, because a native binary cannot be built
+    from an emulated runtime. The installers detect the real hardware
+    separately (Rosetta included), so Apple Silicon users are never told
+    their Mac is unsupported.
+    """
     system_name = str(system or platform.system()).strip().casefold()
     arch = normalize_architecture(machine or platform.machine())
 
@@ -55,7 +62,16 @@ def target_key(*, system: str | None = None, machine: str | None = None) -> Bina
             raise ValueError("The initial Windows binary target is x86_64 only")
         return "windows-x86_64"
     if system_name == "darwin":
-        return "macos-arm64" if arch == "arm64" else "macos-x86_64"
+        if arch == "arm64":
+            return "macos-arm64"
+        raise ValueError(
+            "macOS native binaries are Apple Silicon only; official Intel "
+            "(x86_64) binaries are discontinued, and running DerridAI from "
+            "source on Intel Macs remains supported. If this process runs "
+            "under Rosetta on Apple Silicon, the hardware is supported: "
+            "build with a native arm64 Python, or use "
+            "scripts/install-derridai.sh, which detects the real hardware."
+        )
     raise ValueError(f"Unsupported CLI operating system: {system or platform.system()!r}")
 
 

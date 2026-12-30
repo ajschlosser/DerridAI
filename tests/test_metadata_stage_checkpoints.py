@@ -27,6 +27,7 @@ LLM reply per family. Other helpers in this module are reused by later test file
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -39,7 +40,7 @@ except ModuleNotFoundError:
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'api'))
 
-from app import corpus_builder as cb
+from app.corpus import corpus_builder as cb
 
 
 def test_metadata_stage_timeouts_are_configurable_and_reasonable():
@@ -191,7 +192,7 @@ def test_stale_terminal_checkpoint_clears_matching_active_task(tmp_path):
     the operational active-task projection must also retire that exact run and
     restore its family to the queued counter.
     """
-    from app.corpus_review_mutations import requeue_record_metadata
+    from app.corpus.corpus_review_mutations import requeue_record_metadata
 
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     build = _install_minimal_build(repo)
@@ -351,7 +352,7 @@ def test_metadata_families_checkpoint_independently_and_record_execution_ledger(
     assert record['metadata_execution_ledger']['discourse']['timeout_seconds']==90
     assert record['metadata_execution_ledger']['discourse']['input_chars']>0
     assert 'metadata_stage_results' not in record
-    from app.corpus_metadata_enrichment_execution import (
+    from app.corpus.corpus_metadata_enrichment_execution import (
         _materialized_family_fingerprint,
     )
 
@@ -393,11 +394,11 @@ def test_settle_metadata_unresolved_is_explicit_build_state(tmp_path):
 
 
 def test_atomic_json_write_retries_windows_sharing_conflicts(tmp_path, monkeypatch):
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     path = tmp_path / "record.json"
     path.write_text('{"old":true}', encoding="utf-8")
-    replace = cb.os.replace
+    replace = os.replace
     attempts = []
 
     def transient(source, target):
@@ -410,7 +411,7 @@ def test_atomic_json_write_retries_windows_sharing_conflicts(tmp_path, monkeypat
             raise error
         replace(source, target)
 
-    monkeypatch.setattr(cb.os, "replace", transient)
+    monkeypatch.setattr(os, "replace", transient)
     cb._json_write(path, {"new": True})
     assert len(attempts) == 3
     assert json.loads(path.read_text(encoding="utf-8")) == {"new": True}
@@ -419,12 +420,12 @@ def test_atomic_json_write_retries_windows_sharing_conflicts(tmp_path, monkeypat
 
 def test_atomic_json_write_preserves_previous_file_when_conflict_persists(tmp_path, monkeypatch):
     import pytest
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     path = tmp_path / "record.json"
     previous = '{"old":true}'
     path.write_text(previous, encoding="utf-8")
-    replace = cb.os.replace
+    replace = os.replace
     attempts = []
 
     def denied(source, target):
@@ -435,7 +436,7 @@ def test_atomic_json_write_preserves_previous_file_when_conflict_persists(tmp_pa
         error.winerror = 5
         raise error
 
-    monkeypatch.setattr(cb.os, "replace", denied)
+    monkeypatch.setattr(os, "replace", denied)
     with pytest.raises(PermissionError, match="Still shared"):
         cb._json_write(path, {"new": True})
     assert len(attempts) == 5
@@ -451,7 +452,7 @@ def test_record_store_concurrent_writes_remain_valid_jsonl(tmp_path):
     """
     import threading
 
-    from app.corpus_builder import PdfCorpusRepository
+    from app.corpus.corpus_builder import PdfCorpusRepository
 
     repo = PdfCorpusRepository(root=tmp_path / "pdf-corpus")
     build_id = "build-race"

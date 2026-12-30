@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusMetadataFieldEditor from "../../src/components/CorpusMetadataFieldEditor.vue";
+import CorpusMetadataFieldEditor from "../../src/components/corpus-builder/CorpusMetadataFieldEditor.vue";
 
 const base = {
   field: "discourse_role",

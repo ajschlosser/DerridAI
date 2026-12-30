@@ -34,10 +34,11 @@ from test_review_queues import cb, install_repo, ready_record
 
 # isort: split
 # The fixture module sets api on sys.path before importing the application.
-from app import corpus_queue_projection
-from app import corpus_review_queue as queue
-from app.corpus_reviewer_helpers import _present_for_reviewer
-from app.metadata_schema import default_schema
+from app.corpus import corpus_queue_projection
+from app.corpus import corpus_repository as cr
+from app.corpus import corpus_review_queue as queue
+from app.corpus.corpus_reviewer_helpers import _present_for_reviewer
+from app.metadata.metadata_schema import default_schema
 from app.reviewer_context import current_reviewer
 
 
@@ -200,7 +201,7 @@ def test_projection_refresh_rejects_external_write_and_recovers(corpus, monkeypa
     repo, build = corpus
     bid = build["build_id"]
     external = cb.PdfCorpusRepository(repo.root)
-    replace = cb.os.replace
+    replace = os.replace
     raced = False
 
     def racing_replace(source, target):
@@ -211,7 +212,7 @@ def test_projection_refresh_rejects_external_write_and_recovers(corpus, monkeypa
             record = external.get_record(bid, "r1")
             external.update_record(bid, {**record, "text": "New canonical text"})
 
-    monkeypatch.setattr(cb.os, "replace", racing_replace)
+    monkeypatch.setattr(os, "replace", racing_replace)
     with pytest.raises(cb.RecordStateConflict, match="refreshing JSONL"):
         repo.refresh_records_projection(bid)
     assert raced
@@ -226,14 +227,14 @@ def test_projection_replace_failure_remains_dirty_and_preserves_previous_file(co
     repo, build = corpus
     bid = build["build_id"]
     original_bytes = repo.build_records_path(bid).read_bytes()
-    replace = cb.os.replace
+    replace = os.replace
 
     def failing_replace(source, target):
         if Path(target) == repo.build_records_path(bid):
             raise OSError("Projection replacement failed")
         return replace(source, target)
 
-    monkeypatch.setattr(cb.os, "replace", failing_replace)
+    monkeypatch.setattr(os, "replace", failing_replace)
     with pytest.raises(OSError, match="replacement failed"):
         repo.refresh_records_projection(bid)
     assert repo.build_records_path(bid).read_bytes() == original_bytes
@@ -612,8 +613,8 @@ def test_record_payload_and_queue_version_share_a_snapshot(corpus, monkeypatch):
 
 
 def test_queue_version_is_operational_not_a_published_metadata_assertion(corpus):
-    from app.corpus_publication import serialize_public_record
-    from app.metadata_schema import SchemaField
+    from app.corpus.corpus_publication import serialize_public_record
+    from app.metadata.metadata_schema import SchemaField
 
     repo, build = corpus
     record = repo.get_records(build["build_id"], ["r1"], include_queue_version=True)[0]
@@ -636,7 +637,7 @@ def test_queue_version_is_operational_not_a_published_metadata_assertion(corpus)
 def test_projection_write_failure_rolls_back_canonical_payload(corpus, monkeypatch):
     repo, build = corpus
     bid = build["build_id"]
-    from app import corpus_queue_projection as projection
+    from app.corpus import corpus_queue_projection as projection
     before = repo.get_record(bid, "r0")
     changed = dict(before, text="must not commit")
     def fail(*args, **kwargs):
@@ -932,7 +933,10 @@ def _instrument_benchmark_writes(repo, monkeypatch):
         wrap(repo, name, phase)
     wrap(cb.corpus_queue_projection, "update_rows", "queue_update")
     wrap(cb.system_store, "mark_semantic_map_dirty", "semantic_invalidation")
-    wrap(cb, "note_resource_changed", "notification")
+    # The measured write path is repo.update_record, whose notification call
+    # lives in corpus_repository; wrapping the facade namespace would measure
+    # nothing.
+    wrap(cr, "note_resource_changed", "notification")
     original_connect = sqlite3.connect
 
     class MeasuredConnection(sqlite3.Connection):
@@ -1014,7 +1018,7 @@ def _scoped_coordination_benchmark(tmp_path, monkeypatch, scope, samples):
 
     monkeypatch.setattr(repo, "_decode_migrated", decode)
     original_stage = repo._stage_asset
-    original_json = cb._json_write
+    original_json = cr._json_write
     admitted = threading.Event()
 
     def delay():
@@ -1031,7 +1035,7 @@ def _scoped_coordination_benchmark(tmp_path, monkeypatch, scope, samples):
         return original_json(path, payload)
 
     monkeypatch.setattr(repo, "_stage_asset", stage)
-    monkeypatch.setattr(cb, "_json_write", write)
+    monkeypatch.setattr(cr, "_json_write", write)
     for mode in ("coarse_comparison", "scoped"):
         durations = []
         phase_samples = []

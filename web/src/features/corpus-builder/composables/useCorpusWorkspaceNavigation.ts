@@ -73,5 +73,5 @@ export function useCorpusWorkspaceNavigation(options: CorpusWorkspaceNavigationO
     else await router.push(location);
   }
 
-  return { requestedWorkspace, workspaceMode, defaultWorkspace, switchWorkspace };
+  return { workspaceMode, switchWorkspace };
 }

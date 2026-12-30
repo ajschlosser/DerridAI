@@ -28,7 +28,7 @@ const SRC = join(__dirname, "../../src");
 // Local clocks that make no requests.
 const INTERVAL_ALLOWED = new Set([
   "components/OperationsPanel.vue",
-  "components/CorpusModelActivity.vue",
+  "components/corpus-builder/CorpusModelActivity.vue",
 ]);
 // Pages and dialogs that still carry a manual refresh control (see docs/REALTIME.md).
 const REFRESH_CONTROL_ALLOWED = new Set([

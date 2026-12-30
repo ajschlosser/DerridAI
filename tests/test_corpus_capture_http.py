@@ -26,8 +26,8 @@ from __future__ import annotations
 import httpx
 import pytest
 from _capture_support import http_for, json_response, no_rate_gate
-from app.source_identity import CaptureError, CaptureErrorCode
-from app.source_provider import POLICIES, host_allowed
+from app.source.source_identity import CaptureError, CaptureErrorCode
+from app.source.source_provider import POLICIES, host_allowed
 
 pytestmark = pytest.mark.unit
 API = "https://en.wikisource.org/w/api.php"

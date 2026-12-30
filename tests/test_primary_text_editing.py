@@ -31,7 +31,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import corpus_builder as cb
+from app.corpus import corpus_builder as cb
 
 
 def install_repo(tmp_path: Path, record: dict):
@@ -235,7 +235,7 @@ def test_committed_record_update_notes_corpus_records_but_batch_save_does_not(tm
 
 def test_primary_text_review_completeness_rejects_malformed_boolean_values():
     """Legacy strings and numeric lookalikes do not count as resolved metadata."""
-    from app.corpus_review_state import _metadata_value_missing
+    from app.corpus.corpus_review_state import _metadata_value_missing
 
     assert _metadata_value_missing("primary_text", True) is False
     assert _metadata_value_missing("primary_text", False) is False

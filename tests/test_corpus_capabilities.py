@@ -5,13 +5,21 @@
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Native Corpus Builder capability diagnostics."""
 
 from __future__ import annotations
 
 from app import corpus_capabilities
-from app.corpus_run_config import HEADLESS_CORPUS_PIPELINE_FEATURES
+from app.corpus.corpus_run_config import HEADLESS_CORPUS_PIPELINE_FEATURES
 
 
 def test_source_preflight_probes_only_relevant_optional_helpers(monkeypatch):

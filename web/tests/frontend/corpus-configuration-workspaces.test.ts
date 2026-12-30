@@ -18,8 +18,8 @@
 
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
-import CorpusExecutionSettings from "../../src/components/CorpusExecutionSettings.vue";
-import CorpusHandsFreeSettings from "../../src/components/CorpusHandsFreeSettings.vue";
+import CorpusExecutionSettings from "../../src/components/corpus-builder/CorpusExecutionSettings.vue";
+import CorpusHandsFreeSettings from "../../src/components/corpus-builder/CorpusHandsFreeSettings.vue";
 import CorpusMetadataConfiguration from "../../src/components/corpus-builder/CorpusMetadataConfiguration.vue";
 import CorpusAdvancedConfiguration from "../../src/components/corpus-builder/CorpusAdvancedConfiguration.vue";
 

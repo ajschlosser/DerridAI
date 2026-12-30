@@ -21,8 +21,8 @@ from __future__ import annotations
 import copy
 
 import pytest
-from app import corpus_builder as cb
-from app.corpus_enrichment_helpers import _merge_preparation_snapshot
+from app.corpus import corpus_builder as cb
+from app.corpus.corpus_enrichment_helpers import _merge_preparation_snapshot
 from app.field_assertions import (
     create_human_assertion,
     create_model_assertion,
@@ -31,7 +31,12 @@ from app.field_assertions import (
     project_record_assertions,
     reset_fields_for_evaluation,
 )
-from app.metadata_schema import MetadataSchema, SchemaField, SchemaGroup, SchemaMember
+from app.metadata.metadata_schema import (
+    MetadataSchema,
+    SchemaField,
+    SchemaGroup,
+    SchemaMember,
+)
 from test_review_queues import install_repo, ready_record
 
 

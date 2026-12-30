@@ -39,10 +39,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app import main, operation_events  # noqa: E402
 from app.auth import auth_store  # noqa: E402
-from app.job_llm import LLMJobManager  # noqa: E402
-from app.job_rag import RAGJobManager  # noqa: E402
-from app.job_tools import LLMToolJobManager  # noqa: E402
-from app.job_upsert import UpsertJobManager  # noqa: E402
+from app.jobs.job_llm import LLMJobManager  # noqa: E402
+from app.jobs.job_rag import RAGJobManager  # noqa: E402
+from app.jobs.job_tools import LLMToolJobManager  # noqa: E402
+from app.jobs.job_upsert import UpsertJobManager  # noqa: E402
 from app.realtime import router as realtime_router  # noqa: E402
 from app.realtime import subscriptions  # noqa: E402
 from app.realtime.broker import EventBroker, Subscriber  # noqa: E402

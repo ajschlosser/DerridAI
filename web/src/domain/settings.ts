@@ -93,6 +93,13 @@ export interface RagSettingsDraft {
   auto_grade: boolean;
 }
 
+/** Draft mutation patch for the Settings retrieval-shaped forms. `k`
+ * deliberately accepts the raw input string mid-edit, mirroring the
+ * `v-model.number` behavior of the inline control it replaced; validation
+ * rejects non-numeric drafts on save. The Omit is required: intersecting
+ * two object types narrows shared properties instead of widening them. */
+export type RagDraftPatch = Omit<Partial<RagSettingsDraft>, "k"> & { k?: number | string };
+
 export interface AppearanceSettingsDraft {
   ui_color_theme: ColorTheme;
   ui_color_scheme: ColorScheme;
@@ -114,7 +121,24 @@ export interface SettingsSectionDefinition {
   adminOnly?: boolean;
 }
 
-export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
+/** Field-level search entries as they live inside the registry. The owning
+ * category is structural (the entry is nested under it), so entries never
+ * repeat a `section` string that could drift from the parent category. */
+export type SettingsRegistryField = Omit<SettingsFieldIndex, "section">;
+
+export interface SettingsRegistryEntry extends SettingsSectionDefinition {
+  /** Searchable field entries owned by this category, in display order. */
+  fields: SettingsRegistryField[];
+}
+
+/**
+ * The single settings registry: every category and every searchable field
+ * entry lives here, with fields nested under the category that owns them.
+ * Navigation, overview metadata, and field-level search all derive from this
+ * array, so adding a setting is a one-place edit and the category/field
+ * views cannot drift apart.
+ */
+export const SETTINGS_REGISTRY: SettingsRegistryEntry[] = [
   {
     id: "overview",
     labelKey: "settings.nav.overview",
@@ -122,6 +146,17 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
     descriptionKey: "settings.nav.overview_help",
     descriptionFallback:
       "Find settings by task, review important defaults, and jump to related workspaces.",
+    fields: [
+      {
+        id: "about",
+        labelKey: "about.title",
+        labelFallback: "About DerridAI",
+        helpKey: "about.help",
+        helpFallback:
+          "Release version of this instance. The git commit is shown for administrators and on the sign-in screen.",
+        targetId: "settings-overview-title",
+      },
+    ],
   },
   {
     id: "preferences",
@@ -130,6 +165,42 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
     descriptionKey: "settings.nav.preferences_help",
     descriptionFallback:
       "Appearance, interface language, accessibility, notifications, and viewer behavior.",
+    fields: [
+      {
+        id: "theme",
+        labelKey: "settings.color_theme",
+        labelFallback: "Color theme",
+        helpKey: "settings.appearance_help",
+        helpFallback: "Choose the interface color theme for your workspace.",
+        targetId: "settings-heading-workspace",
+      },
+      {
+        id: "scheme",
+        labelKey: "settings.color_scheme",
+        labelFallback: "Color scheme",
+        helpKey: "settings.color_scheme_help",
+        helpFallback: "Light, dark, or follow this device. Stored in this browser.",
+      },
+      {
+        id: "contrast",
+        labelKey: "settings.contrast",
+        labelFallback: "Contrast",
+        helpKey: "settings.contrast_help",
+        helpFallback: "Increase contrast for borders and muted text in this workspace.",
+      },
+      {
+        id: "locale",
+        labelKey: "settings.interface_language",
+        labelFallback: "Interface language",
+        helpKey: "settings.interface_language_help",
+        helpFallback: "Applies immediately to labels, dates, and numbers in this browser.",
+      },
+      {
+        id: "notifications",
+        labelKey: "settings.desktop_notifications",
+        labelFallback: "Desktop notifications",
+      },
+    ],
   },
   {
     id: "research",
@@ -137,6 +208,33 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
     labelFallback: "Research & review",
     descriptionKey: "settings.nav.research_review_help",
     descriptionFallback: "Defaults for research output, review execution, and evaluation behavior.",
+    fields: [
+      {
+        id: "review-provider",
+        labelKey: "settings.default_provider",
+        labelFallback: "Default provider profile",
+      },
+      {
+        id: "review-preset",
+        labelKey: "settings.review_preset",
+        labelFallback: "Default review preset",
+      },
+      {
+        id: "review-mode",
+        labelKey: "settings.run_mode",
+        labelFallback: "Default run mode",
+      },
+      {
+        id: "rag-response-language",
+        labelKey: "settings.rag_response_language",
+        labelFallback: "Response language",
+      },
+      {
+        id: "rag-auto-grade",
+        labelKey: "settings.rag_auto_grade",
+        labelFallback: "Auto-grade cached research answers",
+      },
+    ],
   },
   {
     id: "retrieval",
@@ -146,6 +244,70 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
     descriptionFallback:
       "Embedding defaults, retrieval strategy, reranking, evidence budgets, and scope.",
     adminOnly: true,
+    fields: [
+      {
+        id: "embedding-provider",
+        labelKey: "settings.embedding_provider",
+        labelFallback: "Default embedding provider",
+      },
+      {
+        id: "embedding-model",
+        labelKey: "settings.embedding_model",
+        labelFallback: "Default embedding model",
+      },
+      {
+        id: "chroma-path",
+        labelKey: "settings.chroma_path",
+        labelFallback: "Current Chroma path",
+      },
+      {
+        id: "rag-k",
+        labelKey: "settings.rag_k",
+        labelFallback: "Retrieval k",
+        helpKey: "settings.rag_k_help",
+        helpFallback: "How many passages to keep after ranking. Typical scholarly runs use 24–64.",
+      },
+      {
+        id: "rag-pipeline-overrides",
+        labelKey: "settings.pipeline_overrides_title",
+        labelFallback: "Global pipeline overrides",
+        helpKey: "settings.pipeline_overrides_help",
+        helpFallback:
+          "Override registered stage configuration from Pipeline Studio for an exact Research pipeline version.",
+        keywords: [
+          "pipeline",
+          "stage",
+          "override",
+          "fetch_k",
+          "lambda",
+          "rrf",
+          "rerank",
+          "cross encoder",
+          "evidence budget",
+          "query decomposition",
+        ],
+        targetId: "settings-field-pipeline-overrides",
+      },
+      {
+        id: "rag-automatic-sizing",
+        labelKey: "settings.rag_automatic_sizing",
+        labelFallback: "Automatic sizing",
+        helpKey: "settings.rag_automatic_sizing_help",
+        helpFallback:
+          "Adapt retrieval depth to median Record size and restore bounded same-document context without raising reranker or evidence-budget caps.",
+        keywords: ["record size", "automatic", "neighbors", "retrieval depth", "segmentation"],
+      },
+      {
+        id: "rag-locales",
+        labelKey: "settings.rag_locales",
+        labelFallback: "Document languages",
+      },
+      {
+        id: "rag-routes",
+        labelKey: "settings.rag_routes",
+        labelFallback: "Retrieval routes",
+      },
+    ],
   },
   {
     id: "services",
@@ -154,6 +316,37 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
     descriptionKey: "settings.nav.ai_language_services_help",
     descriptionFallback: "Provider health, audio transcription, and document NLP resources.",
     adminOnly: true,
+    fields: [
+      {
+        id: "providers",
+        labelKey: "settings.providers_title",
+        labelFallback: "Provider status",
+        helpKey: "settings.providers_help",
+        helpFallback:
+          "Review configured LLM provider health and open the Providers workspace to manage profiles.",
+        keywords: ["provider", "model", "ollama", "openai", "health"],
+        targetId: "settings-section-providers",
+      },
+      {
+        id: "audio",
+        labelKey: "settings.audio_title",
+        labelFallback: "Audio transcription",
+        helpKey: "settings.audio_help",
+        helpFallback:
+          "Configure and test the audio transcription service used for media ingestion.",
+        keywords: ["audio", "transcription", "speech", "api key", "model"],
+        targetId: "settings-heading-audio",
+      },
+      {
+        id: "nlp-packs",
+        labelKey: "settings.nlp_packs_title",
+        labelFallback: "Document NLP resources",
+        helpKey: "settings.nlp_packs_help",
+        helpFallback: "Install and manage language resources used for document NLP.",
+        keywords: ["nlp", "language pack", "pos", "ner", "spacy"],
+        targetId: "settings-heading-language-packs",
+      },
+    ],
   },
   {
     id: "data",
@@ -162,6 +355,34 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
     descriptionKey: "settings.nav.data_storage_help",
     descriptionFallback: "Retention, backup and restore, and links to system and corpus data.",
     adminOnly: true,
+    fields: [
+      {
+        id: "data-workspaces",
+        labelKey: "settings.data_workspaces_title",
+        labelFallback: "Data workspaces",
+        helpKey: "settings.data_workspaces_help",
+        helpFallback:
+          "Inspect operational System Data or open Corpus Data without duplicating those workspaces inside Settings.",
+        keywords: ["system data", "corpus data", "databases", "stores", "vector stores"],
+        targetId: "settings-heading-data-workspaces",
+      },
+      {
+        id: "data-retention",
+        labelKey: "settings.retention_title",
+        labelFallback: "Data retention",
+        helpKey: "settings.retention_help",
+        helpFallback:
+          "Choose how long DerridAI keeps operational history: pipeline traces, benchmark results, finished jobs, and saved Research responses.",
+        keywords: ["retention", "expire", "traces", "job history", "disk space", "gigabytes"],
+        targetId: "settings-heading-data-retention",
+      },
+      {
+        id: "backup",
+        labelKey: "settings.backup",
+        labelFallback: "Backup and restore",
+        targetId: "settings-heading-backup",
+      },
+    ],
   },
   {
     id: "access",
@@ -170,6 +391,17 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
     descriptionKey: "settings.nav.access_permissions_help",
     descriptionFallback: "Users, roles, and capability management.",
     adminOnly: true,
+    fields: [
+      {
+        id: "access",
+        labelKey: "settings.security_title",
+        labelFallback: "Users, roles, and permissions",
+        helpKey: "settings.security_help",
+        helpFallback: "Open the dedicated Users and Roles workspaces to manage access.",
+        keywords: ["users", "roles", "permissions", "capabilities", "access"],
+        targetId: "settings-heading-security",
+      },
+    ],
   },
   {
     id: "troubleshooting",
@@ -178,8 +410,41 @@ export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = [
     descriptionKey: "settings.nav.troubleshooting_help",
     descriptionFallback: "Interface recovery, local cleanup, and destructive workspace reset.",
     adminOnly: true,
+    fields: [
+      {
+        id: "nuke",
+        labelKey: "config.nuke.title",
+        labelFallback: "Start from scratch",
+      },
+      {
+        id: "interface-reset",
+        labelKey: "settings.viewer_title",
+        labelFallback: "Interface recovery",
+        helpKey: "settings.viewer_help",
+        helpFallback: "Reset local table, panel, sidebar, and update-history state.",
+        keywords: ["reset", "columns", "panels", "sidebar", "updates", "upsert"],
+        targetId: "settings-heading-viewer",
+      },
+    ],
   },
 ];
+
+/** Category metadata for navigation and overview, derived from the registry. */
+export const SETTINGS_SECTIONS: SettingsSectionDefinition[] = SETTINGS_REGISTRY.map((entry) => ({
+  id: entry.id,
+  labelKey: entry.labelKey,
+  labelFallback: entry.labelFallback,
+  descriptionKey: entry.descriptionKey,
+  descriptionFallback: entry.descriptionFallback,
+  adminOnly: entry.adminOnly,
+}));
+
+/** Flat field-level search index derived from the registry: each entry gets
+ * its owning category attached, which is what the search haystack and the
+ * result grouping read. */
+export const SETTINGS_FIELDS: SettingsFieldIndex[] = SETTINGS_REGISTRY.flatMap((entry) =>
+  entry.fields.map((field) => ({ ...field, section: entry.id })),
+);
 
 export const SETTINGS_SECTION_ALIASES: Record<LegacySettingsSectionId, SettingsSectionId> = {
   workspace: "preferences",
@@ -196,244 +461,6 @@ export function resolveSettingsSectionId(value: string): SettingsSectionId | nul
   if (SETTINGS_SECTIONS.some((section) => section.id === value)) return value as SettingsSectionId;
   return SETTINGS_SECTION_ALIASES[value as LegacySettingsSectionId] || null;
 }
-
-export const SETTINGS_FIELDS: SettingsFieldIndex[] = [
-  {
-    id: "theme",
-    section: "preferences",
-    labelKey: "settings.color_theme",
-    labelFallback: "Color theme",
-    helpKey: "settings.appearance_help",
-    helpFallback: "Choose the interface color theme for your workspace.",
-    targetId: "settings-heading-workspace",
-  },
-  {
-    id: "scheme",
-    section: "preferences",
-    labelKey: "settings.color_scheme",
-    labelFallback: "Color scheme",
-    helpKey: "settings.color_scheme_help",
-    helpFallback: "Light, dark, or follow this device. Stored in this browser.",
-  },
-  {
-    id: "contrast",
-    section: "preferences",
-    labelKey: "settings.contrast",
-    labelFallback: "Contrast",
-    helpKey: "settings.contrast_help",
-    helpFallback: "Increase contrast for borders and muted text in this workspace.",
-  },
-  {
-    id: "about",
-    section: "overview",
-    labelKey: "about.title",
-    labelFallback: "About DerridAI",
-    helpKey: "about.help",
-    helpFallback:
-      "Release version of this instance. The git commit is shown for administrators and on the sign-in screen.",
-    targetId: "settings-overview-title",
-  },
-  {
-    id: "locale",
-    section: "preferences",
-    labelKey: "settings.interface_language",
-    labelFallback: "Interface language",
-    helpKey: "settings.interface_language_help",
-    helpFallback: "Applies immediately to labels, dates, and numbers in this browser.",
-  },
-  {
-    id: "review-provider",
-    section: "research",
-    labelKey: "settings.default_provider",
-    labelFallback: "Default provider profile",
-  },
-  {
-    id: "review-preset",
-    section: "research",
-    labelKey: "settings.review_preset",
-    labelFallback: "Default review preset",
-  },
-  {
-    id: "review-mode",
-    section: "research",
-    labelKey: "settings.run_mode",
-    labelFallback: "Default run mode",
-  },
-  {
-    id: "embedding-provider",
-    section: "retrieval",
-    labelKey: "settings.embedding_provider",
-    labelFallback: "Default embedding provider",
-  },
-  {
-    id: "embedding-model",
-    section: "retrieval",
-    labelKey: "settings.embedding_model",
-    labelFallback: "Default embedding model",
-  },
-  {
-    id: "chroma-path",
-    section: "retrieval",
-    labelKey: "settings.chroma_path",
-    labelFallback: "Current Chroma path",
-  },
-  {
-    id: "rag-k",
-    section: "retrieval",
-    labelKey: "settings.rag_k",
-    labelFallback: "Retrieval k",
-    helpKey: "settings.rag_k_help",
-    helpFallback: "How many passages to keep after ranking. Typical scholarly runs use 24–64.",
-  },
-  {
-    id: "rag-pipeline-overrides",
-    section: "retrieval",
-    labelKey: "settings.pipeline_overrides_title",
-    labelFallback: "Global pipeline overrides",
-    helpKey: "settings.pipeline_overrides_help",
-    helpFallback:
-      "Override registered stage configuration from Pipeline Studio for an exact Research pipeline version.",
-    keywords: [
-      "pipeline",
-      "stage",
-      "override",
-      "fetch_k",
-      "lambda",
-      "rrf",
-      "rerank",
-      "cross encoder",
-      "evidence budget",
-      "query decomposition",
-    ],
-    targetId: "settings-field-pipeline-overrides",
-  },
-  {
-    id: "rag-response-language",
-    section: "research",
-    labelKey: "settings.rag_response_language",
-    labelFallback: "Response language",
-  },
-  {
-    id: "rag-automatic-sizing",
-    section: "retrieval",
-    labelKey: "settings.rag_automatic_sizing",
-    labelFallback: "Automatic sizing",
-    helpKey: "settings.rag_automatic_sizing_help",
-    helpFallback:
-      "Adapt retrieval depth to median Record size and restore bounded same-document context without raising reranker or evidence-budget caps.",
-    keywords: ["record size", "automatic", "neighbors", "retrieval depth", "segmentation"],
-  },
-  {
-    id: "rag-locales",
-    section: "retrieval",
-    labelKey: "settings.rag_locales",
-    labelFallback: "Document languages",
-  },
-  {
-    id: "rag-routes",
-    section: "retrieval",
-    labelKey: "settings.rag_routes",
-    labelFallback: "Retrieval routes",
-  },
-  {
-    id: "rag-auto-grade",
-    section: "research",
-    labelKey: "settings.rag_auto_grade",
-    labelFallback: "Auto-grade cached research answers",
-  },
-  {
-    id: "notifications",
-    section: "preferences",
-    labelKey: "settings.desktop_notifications",
-    labelFallback: "Desktop notifications",
-  },
-  {
-    id: "data-workspaces",
-    section: "data",
-    labelKey: "settings.data_workspaces_title",
-    labelFallback: "Data workspaces",
-    helpKey: "settings.data_workspaces_help",
-    helpFallback:
-      "Inspect operational System Data or open Corpus Data without duplicating those workspaces inside Settings.",
-    keywords: ["system data", "corpus data", "databases", "stores", "vector stores"],
-    targetId: "settings-heading-data-workspaces",
-  },
-  {
-    id: "data-retention",
-    section: "data",
-    labelKey: "settings.retention_title",
-    labelFallback: "Data retention",
-    helpKey: "settings.retention_help",
-    helpFallback:
-      "Choose how long DerridAI keeps operational history: pipeline traces, benchmark results, finished jobs, and saved Research responses.",
-    keywords: ["retention", "expire", "traces", "job history", "disk space", "gigabytes"],
-    targetId: "settings-heading-data-retention",
-  },
-  {
-    id: "backup",
-    section: "data",
-    labelKey: "settings.backup",
-    labelFallback: "Backup and restore",
-    targetId: "settings-heading-backup",
-  },
-  {
-    id: "nuke",
-    section: "troubleshooting",
-    labelKey: "config.nuke.title",
-    labelFallback: "Start from scratch",
-  },
-  {
-    id: "providers",
-    section: "services",
-    labelKey: "settings.providers_title",
-    labelFallback: "Provider status",
-    helpKey: "settings.providers_help",
-    helpFallback:
-      "Review configured LLM provider health and open the Providers workspace to manage profiles.",
-    keywords: ["provider", "model", "ollama", "openai", "health"],
-    targetId: "settings-section-providers",
-  },
-  {
-    id: "audio",
-    section: "services",
-    labelKey: "settings.audio_title",
-    labelFallback: "Audio transcription",
-    helpKey: "settings.audio_help",
-    helpFallback: "Configure and test the audio transcription service used for media ingestion.",
-    keywords: ["audio", "transcription", "speech", "api key", "model"],
-    targetId: "settings-heading-audio",
-  },
-  {
-    id: "nlp-packs",
-    section: "services",
-    labelKey: "settings.nlp_packs_title",
-    labelFallback: "Document NLP resources",
-    helpKey: "settings.nlp_packs_help",
-    helpFallback: "Install and manage language resources used for document NLP.",
-    keywords: ["nlp", "language pack", "pos", "ner", "spacy"],
-    targetId: "settings-heading-language-packs",
-  },
-  {
-    id: "access",
-    section: "access",
-    labelKey: "settings.security_title",
-    labelFallback: "Users, roles, and permissions",
-    helpKey: "settings.security_help",
-    helpFallback: "Open the dedicated Users and Roles workspaces to manage access.",
-    keywords: ["users", "roles", "permissions", "capabilities", "access"],
-    targetId: "settings-heading-security",
-  },
-  {
-    id: "interface-reset",
-    section: "troubleshooting",
-    labelKey: "settings.viewer_title",
-    labelFallback: "Interface recovery",
-    helpKey: "settings.viewer_help",
-    helpFallback: "Reset local table, panel, sidebar, and update-history state.",
-    keywords: ["reset", "columns", "panels", "sidebar", "updates", "upsert"],
-    targetId: "settings-heading-viewer",
-  },
-];
 
 export const RAG_DEFAULTS: RagSettingsDraft = {
   pipeline_config_overrides: {},

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import pytest
 from _capture_support import candidate
-from app.source_reconcile import dedupe_exact, main_title, reconcile, summarize
+from app.source.source_reconcile import dedupe_exact, main_title, reconcile, summarize
 
 pytestmark = pytest.mark.unit
 

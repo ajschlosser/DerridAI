@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from ..metadata_schema import EquivalenceProfile, MetadataSchema, SchemaGroup
+from ..metadata.metadata_schema import EquivalenceProfile, MetadataSchema, SchemaGroup
 from .common import PROFILE_FOOTER, profile_field
 
 FICTION_SCHEMA_ID = "derridai-fiction"

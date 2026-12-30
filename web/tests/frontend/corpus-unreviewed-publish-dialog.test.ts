@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusUnreviewedPublishDialog from "../../src/components/CorpusUnreviewedPublishDialog.vue";
+import CorpusUnreviewedPublishDialog from "../../src/components/corpus-builder/CorpusUnreviewedPublishDialog.vue";
 
 describe("CorpusUnreviewedPublishDialog", () => {
   beforeEach(() => setActivePinia(createPinia()));

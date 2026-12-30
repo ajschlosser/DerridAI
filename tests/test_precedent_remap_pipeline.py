@@ -19,7 +19,10 @@
 from __future__ import annotations
 
 import pytest
-from app.metadata_precedents_cache import build_precedents_cache, rank_candidates
+from app.metadata.metadata_precedents_cache import (
+    build_precedents_cache,
+    rank_candidates,
+)
 from app.pipelines import manager as manager_module
 from app.pipelines import store as store_module
 from app.pipelines.defaults import built_in_assignment, built_in_pipeline

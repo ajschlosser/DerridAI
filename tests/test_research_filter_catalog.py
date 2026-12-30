@@ -18,11 +18,11 @@ from __future__ import annotations
 
 import pytest
 from app.chroma_store import encode_metadata
-from app.research_filter_catalog import (
+from app.research.research_filter_catalog import (
     indexed_filter_inventory,
     validate_catalog_filter,
 )
-from app.research_filter_model import validate_model_proposal
+from app.research.research_filter_model import validate_model_proposal
 
 
 class MetadataCollection:
@@ -36,7 +36,7 @@ class MetadataCollection:
 
 
 def test_catalog_unions_custom_fields_across_works_collections_and_encoded_values(monkeypatch):
-    from app import research_filter_catalog as catalog
+    from app.research import research_filter_catalog as catalog
     monkeypatch.setattr(catalog, "PAGE_SIZE", 1)
     left = MetadataCollection([{"record_id": "1", "work": "A", "custom_role": "witness", "text": "SECRET"},
                                {"record_id": "2", "work": "A", "custom_role": "editor", "attested": False}])
@@ -55,7 +55,7 @@ def test_catalog_unions_custom_fields_across_works_collections_and_encoded_value
 
 
 def test_value_limit_does_not_truncate_field_discovery(monkeypatch):
-    from app import research_filter_catalog as catalog
+    from app.research import research_filter_catalog as catalog
     monkeypatch.setattr(catalog, "VALUE_LIMIT", 1)
     result = indexed_filter_inventory([MetadataCollection([{"custom": "A"}, {"custom": "B", "rare": True}])])
     fields = {item["key"]: item for item in result["fields"]}
@@ -139,6 +139,7 @@ def test_research_scope_inventory_is_metadata_only_cached_and_invalidated(monkey
 
     store._collection = get_collection
 
+    from app import chroma_query
     from app import chroma_store as chroma_store_module
 
     original_decode_metadata = chroma_store_module.decode_metadata
@@ -148,7 +149,9 @@ def test_research_scope_inventory_is_metadata_only_cached_and_invalidated(monkey
         decoded_key_sets.append(set(raw))
         return original_decode_metadata(raw)
 
-    monkeypatch.setattr(chroma_store_module, "decode_metadata", selective_decode)
+    # research_scope_inventory lives in the query seam and resolves
+    # decode_metadata in chroma_query's namespace, so that is the patch target.
+    monkeypatch.setattr(chroma_query, "decode_metadata", selective_decode)
 
     first = store.research_scope_inventory(["corpus", "corpus"])
     assert first == [
@@ -278,7 +281,8 @@ def test_inventory_cache_is_invalidated_after_success_and_partial_failure():
 def test_model_endpoint_enforces_approved_profile_and_surfaces_failures(monkeypatch):
     from types import SimpleNamespace
 
-    from app import content_filter, http_auth, research_filter_model
+    from app import content_filter, http_auth
+    from app.research import research_filter_model
     from app.routers import research_filters as routes
     from app.system_store import system_store
     from fastapi import HTTPException
@@ -343,7 +347,7 @@ def _install_scope_fake_client(monkeypatch, payloads):
             captured.append({"url": url, "headers": headers or self._init_headers, "body": json})
             return _FakeResponse(queue.pop(0) if queue else payloads[-1])
 
-    from app import research_filter_model
+    from app.research import research_filter_model
     monkeypatch.setattr(research_filter_model.httpx, "Client", _FakeClient)
     return captured
 
@@ -351,7 +355,8 @@ def _install_scope_fake_client(monkeypatch, payloads):
 def test_scope_model_openai_compatible_profile_uses_chat_completions(monkeypatch):
     import dataclasses
 
-    from app import config, research_filter_model
+    from app import config
+    from app.research import research_filter_model
     monkeypatch.setattr(
         research_filter_model,
         "settings",
@@ -386,7 +391,7 @@ def test_scope_model_openai_compatible_profile_uses_chat_completions(monkeypatch
 
 
 def test_scope_model_ollama_profile_keeps_native_chat_request(monkeypatch):
-    from app import research_filter_model
+    from app.research import research_filter_model
     proposal = '{"predicates": [], "unresolved": ["mainly early works"]}'
     captured = _install_scope_fake_client(monkeypatch, [{"message": {"content": proposal}}])
     catalog = [{"key": "role", "type": "string", "values": ["witness"]}]

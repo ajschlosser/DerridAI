@@ -32,7 +32,7 @@ from starlette.background import BackgroundTask
 
 from ..auth import SESSION_COOKIE, auth_store
 from ..config import APP_VERSION, settings
-from ..corpus_builder import pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.corpus_builder import pdf_corpus_builds, pdf_corpus_repository
 from ..services import (
     capture_jobs,
     document_nlp_pack_jobs,

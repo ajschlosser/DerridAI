@@ -25,7 +25,7 @@ import pytest
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
 from app import rag
 from app.models import RAGRunRequest
-from app.research_followup import (
+from app.research.research_followup import (
     advisory_context,
     contextual_query_prompt,
     validate_contextual_query,

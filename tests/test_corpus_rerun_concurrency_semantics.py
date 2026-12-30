@@ -49,23 +49,25 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
 import pytest  # noqa: E402
-from app import corpus_builder as cb  # noqa: E402
 from app.config import APP_VERSION  # noqa: E402
-from app.metadata_schema import default_schema  # noqa: E402
+from app.corpus import corpus_builder as cb  # noqa: E402
+from app.metadata.metadata_schema import default_schema  # noqa: E402
 from app.models import (  # noqa: E402
     MetadataSchemaPreview,
     PdfCorpusRecordRerun,
     PdfCorpusTextTouchupRequest,
 )
-from app.routers.corpus import (  # noqa: E402
-    confirm_pdf_corpus_manifest,
+from app.routers.corpus_metadata import (  # noqa: E402
     preview_metadata_schema_group,
-    regenerate_pdf_corpus_manifest,
     rerun_pdf_corpus_metadata_enrichment,
     rerun_pdf_corpus_record_metadata,
     retry_pdf_corpus_metadata,
     run_pdf_corpus_autonomous,
-    touchup_pdf_corpus_record_text,
+)
+from app.routers.corpus_review import touchup_pdf_corpus_record_text  # noqa: E402
+from app.routers.corpus_segmentation import (  # noqa: E402
+    confirm_pdf_corpus_manifest,
+    regenerate_pdf_corpus_manifest,
 )
 from pydantic import ValidationError  # noqa: E402
 
@@ -77,13 +79,13 @@ def _stored_profile(monkeypatch, *, profile_id: str = "openai-1", **profile) -> 
         "base_url": "https://stored.example/v1", "api_key": "sk-stored", **profile,
     }
     monkeypatch.setattr(
-        "app.routers.corpus.system_store.researcher_profile", lambda _profile_id: dict(stored)
+        "app.routers.corpus_common.system_store.researcher_profile", lambda _profile_id: dict(stored)
     )
 
 
 def _missing_profile(monkeypatch) -> None:
     """The named profile is browser-stored (or removed): the server resolves nothing."""
-    monkeypatch.setattr("app.routers.corpus.system_store.researcher_profile", lambda _profile_id: None)
+    monkeypatch.setattr("app.routers.corpus_common.system_store.researcher_profile", lambda _profile_id: None)
 
 
 def _repo(tmp_path: Path) -> cb.PdfCorpusRepository:
@@ -176,7 +178,7 @@ def test_confirm_manifest_omitted_concurrency_keeps_the_stored_value(monkeypatch
         manifest={"title": "Stored Manifest"},
     )
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
 
     confirm_pdf_corpus_manifest(build["build_id"], _named_profile_body())
 
@@ -193,7 +195,7 @@ def test_confirm_manifest_omitted_concurrency_is_recapped_against_the_current_pr
         manifest={"title": "Stored Manifest"},
     )
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
 
     confirm_pdf_corpus_manifest(build["build_id"], _named_profile_body())
 
@@ -210,7 +212,7 @@ def test_confirm_manifest_omitted_concurrency_without_a_server_profile_keeps_the
         manifest={"title": "Stored Manifest"},
     )
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
 
     confirm_pdf_corpus_manifest(build["build_id"], PdfCorpusRecordRerun(
         provider_profile_id="browser-1", provider="openai", model="browser-model",
@@ -230,7 +232,7 @@ def test_confirm_manifest_with_no_stored_concurrency_adopts_the_profile_default(
         manifest={"title": "Stored Manifest"},
     )
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
 
     confirm_pdf_corpus_manifest(build["build_id"], _named_profile_body())
 
@@ -247,7 +249,7 @@ def test_confirm_manifest_explicit_single_slot_stays_single_slot(monkeypatch, tm
         manifest={"title": "Stored Manifest"},
     )
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
 
     confirm_pdf_corpus_manifest(build["build_id"], _named_profile_body(max_concurrent_requests=1))
 
@@ -263,7 +265,7 @@ def test_confirm_manifest_explicit_concurrency_within_the_cap_is_honored(monkeyp
         manifest={"title": "Stored Manifest"},
     )
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
 
     confirm_pdf_corpus_manifest(build["build_id"], _named_profile_body(max_concurrent_requests=4))
 
@@ -278,7 +280,7 @@ def test_confirm_manifest_explicit_concurrency_above_the_cap_is_clamped(monkeypa
         manifest={"title": "Stored Manifest"},
     )
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
 
     confirm_pdf_corpus_manifest(build["build_id"], _named_profile_body(max_concurrent_requests=16))
 
@@ -294,7 +296,7 @@ def test_regenerate_manifest_omitted_concurrency_keeps_the_stored_value(monkeypa
     repo = _repo(tmp_path)
     build = _build(repo, request=_stored_request(8, auto_enrich_work_metadata=False))
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
     def fake_document_manifest(asset, blocks, request, build_id):
@@ -317,7 +319,7 @@ def test_regenerate_manifest_explicit_single_slot_is_honored(monkeypatch, tmp_pa
     repo = _repo(tmp_path)
     build = _build(repo, request=_stored_request(8, auto_enrich_work_metadata=False))
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
     def fake_document_manifest(asset, blocks, request, build_id):
@@ -341,7 +343,7 @@ def test_metadata_retry_omitted_concurrency_keeps_the_stored_value_end_to_end(mo
     build = _build(repo, request=_stored_request(8))
     repo.save_records(build["build_id"], [_retryable_record()])
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
 
     retry_pdf_corpus_metadata(build["build_id"], _named_profile_body())
 
@@ -355,7 +357,7 @@ def test_metadata_retry_omitted_concurrency_is_recapped_against_the_current_prof
     build = _build(repo, request=_stored_request(8))
     repo.save_records(build["build_id"], [_retryable_record()])
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
 
     retry_pdf_corpus_metadata(build["build_id"], _named_profile_body())
 
@@ -369,7 +371,7 @@ def test_metadata_retry_omitted_concurrency_without_a_server_profile_keeps_the_s
     build = _build(repo, request=_stored_request(5))
     repo.save_records(build["build_id"], [_retryable_record()])
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
 
     retry_pdf_corpus_metadata(build["build_id"], PdfCorpusRecordRerun(
         provider_profile_id="browser-1", provider="openai", model="browser-model",
@@ -386,7 +388,7 @@ def test_metadata_retry_explicit_single_slot_stays_single_slot(monkeypatch, tmp_
     build = _build(repo, request=_stored_request(8))
     repo.save_records(build["build_id"], [_retryable_record()])
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
 
     retry_pdf_corpus_metadata(build["build_id"], _named_profile_body(max_concurrent_requests=1))
 
@@ -400,7 +402,7 @@ def test_metadata_retry_explicit_concurrency_above_the_cap_is_clamped(monkeypatc
     build = _build(repo, request=_stored_request(8))
     repo.save_records(build["build_id"], [_retryable_record()])
     manager, submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
 
     retry_pdf_corpus_metadata(build["build_id"], _named_profile_body(max_concurrent_requests=16))
 
@@ -417,7 +419,7 @@ def test_record_rerun_omitted_concurrency_keeps_its_own_single_slot_default(monk
     repo = _repo(tmp_path)
     build = _build(repo, request=_stored_request(8))
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
     def fake_rerun(build_id, record_id, request):
@@ -438,7 +440,7 @@ def test_enrichment_rerun_omitted_concurrency_keeps_its_own_single_slot_default(
     repo = _repo(tmp_path)
     build = _build(repo, request=_stored_request(8))
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
     def fake_rerun(build_id, request):
@@ -459,7 +461,7 @@ def test_enrichment_rerun_explicit_concurrency_within_the_cap_is_honored(monkeyp
     repo = _repo(tmp_path)
     build = _build(repo, request=_stored_request(8))
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
     def fake_rerun(build_id, request):
@@ -478,7 +480,7 @@ def test_autonomous_run_omitted_concurrency_keeps_its_own_single_slot_default(mo
     repo = _repo(tmp_path)
     build = _build(repo, request=_stored_request(8))
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
     def fake_start(build_id, request):
@@ -495,10 +497,10 @@ def test_autonomous_run_omitted_concurrency_keeps_its_own_single_slot_default(mo
 def test_schema_preview_run_keeps_its_own_single_slot_default(monkeypatch, tmp_path):
     """The schema preview never touches a build; it keeps its own conservative default."""
     _stored_profile(monkeypatch, max_concurrent_requests=8)
-    monkeypatch.setattr("app.routers.corpus.require_admin", lambda _request: None)
+    monkeypatch.setattr("app.routers.corpus_metadata.require_admin", lambda _request: None)
     repo = _repo(tmp_path)
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
     def fake_preview(schema, group, text, request, run):
@@ -517,10 +519,10 @@ def test_schema_preview_run_keeps_its_own_single_slot_default(monkeypatch, tmp_p
 
 def test_schema_preview_without_run_skips_provider_resolution(monkeypatch, tmp_path):
     _stored_profile(monkeypatch, max_concurrent_requests=8)
-    monkeypatch.setattr("app.routers.corpus.require_admin", lambda _request: None)
+    monkeypatch.setattr("app.routers.corpus_metadata.require_admin", lambda _request: None)
     repo = _repo(tmp_path)
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_metadata.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
     def fake_preview(schema, group, text, request, run):
@@ -542,7 +544,7 @@ def test_text_touchup_omitted_concurrency_keeps_its_own_single_slot_default(monk
     repo = _repo(tmp_path)
     build = _build(repo, request=_stored_request(8))
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_review.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
     def fake_touchup(build_id, record_id, request, instructions="", text_override=None):

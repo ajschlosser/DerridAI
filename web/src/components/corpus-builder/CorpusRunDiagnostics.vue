@@ -21,13 +21,13 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { computed } from "vue";
 import type { CorpusBuild } from "../../api/corpus";
 import type { ProviderProfile } from "../../api/system";
-import CorpusProviderSwitcher from "../CorpusProviderSwitcher.vue";
-import CorpusMetadataLiveStatus from "../CorpusMetadataLiveStatus.vue";
-import CorpusEnrichmentPassStatus from "../CorpusEnrichmentPassStatus.vue";
-import CorpusHandsFreeReport from "../CorpusHandsFreeReport.vue";
-import CorpusEnrichmentMetrics from "../CorpusEnrichmentMetrics.vue";
-import CorpusTextCleanupSummary from "../CorpusTextCleanupSummary.vue";
-import CorpusLlmEffectivenessPanel from "../CorpusLlmEffectivenessPanel.vue";
+import CorpusProviderSwitcher from "./CorpusProviderSwitcher.vue";
+import CorpusMetadataLiveStatus from "./CorpusMetadataLiveStatus.vue";
+import CorpusEnrichmentPassStatus from "./CorpusEnrichmentPassStatus.vue";
+import CorpusHandsFreeReport from "./CorpusHandsFreeReport.vue";
+import CorpusEnrichmentMetrics from "./CorpusEnrichmentMetrics.vue";
+import CorpusTextCleanupSummary from "./CorpusTextCleanupSummary.vue";
+import CorpusLlmEffectivenessPanel from "./CorpusLlmEffectivenessPanel.vue";
 
 /** The detailed body of a background run: live status, passes, provider switching and metrics. */
 const props = defineProps<{

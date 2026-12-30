@@ -384,7 +384,7 @@ def test_selected_assertion_ownership_is_preserved(method):
         create_human_assertion,
         create_inherited_assertion,
     )
-    from app.metadata_schema import default_schema
+    from app.metadata.metadata_schema import default_schema
 
     row = record()
     schema = default_schema()

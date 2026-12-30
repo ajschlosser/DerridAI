@@ -37,8 +37,8 @@ except ModuleNotFoundError:
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'api'))
-from app import corpus_builder as cb
 from app.config import APP_VERSION
+from app.corpus import corpus_builder as cb
 from app.field_assertions import (
     create_human_assertion,
     create_model_assertion,

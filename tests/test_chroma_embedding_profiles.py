@@ -19,8 +19,8 @@ from __future__ import annotations
 from dataclasses import replace
 
 import pytest
-from app import chroma_store
-from app.chroma_store import Embeddings
+from app import chroma_embeddings
+from app.chroma_embeddings import Embeddings
 from app.system_store import system_store
 
 
@@ -118,7 +118,7 @@ def test_ollama_embedding_404_reports_modern_and_legacy_endpoint_failure(monkeyp
             calls.append(url)
             return MissingResponse()
 
-    monkeypatch.setattr(chroma_store.httpx, "Client", FakeClient)
+    monkeypatch.setattr(chroma_embeddings.httpx, "Client", FakeClient)
     embeddings = Embeddings()
 
     with pytest.raises(RuntimeError) as exc:
@@ -167,8 +167,8 @@ def test_ollama_embedding_batches_large_inputs_and_reports_error_detail(monkeypa
                 return Response(0, 400, '{"error":"cannot assign requested address"}')
             return Response(len(json["input"]))
 
-    monkeypatch.setattr(chroma_store.httpx, "Client", FakeClient)
-    monkeypatch.setattr(chroma_store, "settings", replace(chroma_store.settings, ollama_embed_batch_size=4))
+    monkeypatch.setattr(chroma_embeddings.httpx, "Client", FakeClient)
+    monkeypatch.setattr(chroma_embeddings, "settings", replace(chroma_embeddings.settings, ollama_embed_batch_size=4))
     embeddings = Embeddings()
 
     vectors = embeddings._ollama([f"unit {i}" for i in range(10)], model="bge-m3")

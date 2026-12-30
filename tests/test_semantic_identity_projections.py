@@ -28,7 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 from app.enrichment_ledger import ACCEPTED, UNRESOLVED
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 from app.nlp_annotations import (
     ANNOTATION_VERSION,
     _engine_version,
@@ -292,7 +292,7 @@ def test_record_terms_carry_identity_only_when_lemmas_exist():
 # --- precedent retrieval ---------------------------------------------------------------------
 
 def test_match_conditions_compare_reviewed_values_by_identity(tmp_path):
-    from app.metadata_exemplar_retrieval import match_tier
+    from app.metadata.metadata_exemplar_retrieval import match_tier
     from app.semantic_identity_store import reviewed_value_relation
 
     repo, build, _ = install(tmp_path, "speaker", "x")
@@ -307,7 +307,7 @@ def test_match_conditions_compare_reviewed_values_by_identity(tmp_path):
 
 
 def test_selection_prefers_distinct_identities_but_keeps_every_precedent():
-    from app.metadata_exemplar_retrieval import _identity_first
+    from app.metadata.metadata_exemplar_retrieval import _identity_first
 
     canonical = {
         "a": {"canonical_value_key": "person:entity_name:j p dingus"},
@@ -322,7 +322,7 @@ def test_selection_prefers_distinct_identities_but_keeps_every_precedent():
 
 
 def test_projection_metadata_carries_identity_beside_exact_values():
-    from app.metadata_exemplar_retrieval import _projection
+    from app.metadata.metadata_exemplar_retrieval import _projection
 
     row = _projection({"metadata_exemplar_id": "mex-1", "field_value": "J.P. Dingus", "canonical_value_key": "person:entity_name:j p dingus",
                        "semantic_identity_id": None, "equivalence_profile": "entity_name", "equivalence_version": 1}, "b")

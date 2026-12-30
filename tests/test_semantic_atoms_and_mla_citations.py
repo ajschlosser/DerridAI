@@ -26,8 +26,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app import corpus_builder as cb
 from app.bibliography import _mla_citation
+from app.corpus import corpus_builder as cb
 
 ROOT = Path(__file__).resolve().parents[1]
 

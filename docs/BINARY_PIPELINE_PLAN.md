@@ -20,7 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 This document is the implementation contract and progress tracker for shipping the
 headless DerridAI document-to-corpus pipeline as a native command-line executable on
-Ubuntu, Windows 11, and macOS.
+Ubuntu, Windows 11, and macOS (Apple Silicon).
 
 It complements [HEADLESS_CORPUS_CLI.md](HEADLESS_CORPUS_CLI.md). That document
 defines the headless corpus semantics and YAML contract. This document owns binary
@@ -124,17 +124,27 @@ execution parity, and compiled-binary capability reporting.
 
 ## Supported targets
 
-The first release target matrix is:
+The official native binary target matrix is:
 
 | Target              | Artifact key     | Executable     |
 | ------------------- | ---------------- | -------------- |
 | Ubuntu x86_64       | `linux-x86_64`   | `derridai`     |
 | Windows x86_64      | `windows-x86_64` | `derridai.exe` |
 | macOS Apple Silicon | `macos-arm64`    | `derridai`     |
-| macOS Intel         | `macos-x86_64`   | `derridai`     |
+
+Official macOS Intel (`macos-x86_64`) binary support was discontinued by
+maintainer decision in December 2026. Intel Macs are not an official binary
+target: the installers refuse them with guidance toward source-based
+execution, which continues to work on Intel hardware. Historical release
+notes and manifests keep their original target references — they are records
+of the states they describe.
 
 The build is target-native. We do not treat Linux-to-Windows or Linux-to-macOS
-cross-compilation as a release path.
+cross-compilation as a release path. A macOS build must run on native arm64:
+an Apple Silicon Mac executing an emulated x86_64 Python is rejected rather
+than classified as an Intel Mac. The installers detect Rosetta hardware
+separately, so Apple Silicon users under Rosetta still receive the arm64
+asset.
 
 Windows CI may use GitHub-hosted Windows Server runners for compiler/build smoke
 coverage. Release acceptance still includes a Windows 11 execution check before the
@@ -160,6 +170,12 @@ A single-file binary is desirable, not a prerequisite for the architecture. The
 hard product contract is "download an OS-native DerridAI command and run it without
 installing Python."
 
+Current state: the installers consume single-file assets, so release and manual
+compilation produce onefile artifacts; standalone compilation remains available
+(the build script's default) for dependency-closure inspection. The full
+compiled-artifact acceptance suite is still open (B9/B10) — release builds gate
+on the smoke harness, not the fixture suite.
+
 ## Distribution policy
 
 ### Preferred channel: release assets
@@ -171,11 +187,9 @@ build products rather than source. A release publishes:
 derridai-linux-x86_64
 derridai-windows-x86_64.exe
 derridai-macos-arm64
-derridai-macos-x86_64
 derridai-linux-x86_64.sha256
 derridai-windows-x86_64.exe.sha256
 derridai-macos-arm64.sha256
-derridai-macos-x86_64.sha256
 binary-manifest.json
 ```
 
@@ -495,29 +509,72 @@ Every compiled artifact has a manifest containing at least:
 }
 ```
 
-The manifest is machine-generated. Release automation aggregates target manifests
-into `binary-manifest.json`.
+The manifest is machine-generated. Release automation aggregates the per-target
+manifests into `binary-manifest.json`
+(`{"schema_version": 1, "targets": {"<target>": <manifest>}}`).
 
 ## Build pipeline
 
-Each target-native CI job:
+Routine development compiles no native binaries. Source-level CLI regression
+coverage runs in the quality-gates workflow (`frontend.yml`), whose backend job
+runs the full backend suite — including the CLI, capabilities, portable-pipeline,
+manifest, output-profile, and headless runner suites — whenever `api/`, `tests/`,
+`scripts/`, or workflow configuration changes.
 
-1. checks out the exact source commit;
+Native compilation happens in exactly two places:
+
+1. **Manual dispatch** (`native-cli-builds.yml`): compiles the selected targets
+   (default: all three), runs the compiled-binary smoke tests, verifies each
+   artifact against its manifest checksum, and uploads the artifacts for
+   inspection. It never publishes a release; use it to validate a release
+   candidate before tagging.
+2. **Version tags** (`release-binaries.yml`): a pushed `v*` tag runs the
+   source-level CLI suites first, then compiles all three targets, smoke-tests
+   each binary, verifies checksums, aggregates the per-target manifests, and
+   attaches the artifacts to the tag's GitHub release. If any build fails,
+   nothing is published.
+
+Each target-native compile job:
+
+1. checks out the exact tagged source revision;
 2. installs the pinned supported Python version;
-3. installs CLI runtime/build dependencies;
-4. runs focused Python CLI tests;
-5. compiles Nuitka standalone;
-6. smoke-tests the compiled executable;
-7. runs deterministic binary integration fixtures;
-8. reports artifact size and dependency closure;
-9. computes SHA-256;
-10. uploads the standalone artifact for inspection;
-11. if standalone is green, builds onefile;
-12. runs the same smoke/integration fixtures against onefile;
-13. uploads the candidate onefile artifact and target manifest.
+3. installs the CLI build dependencies from `api/requirements-cli-build.txt`;
+4. compiles the onefile binary with `scripts/build_cli_binary.py`;
+5. smoke-tests the compiled executable (`scripts/smoke_cli_binary.py`);
+6. verifies the artifact checksum against its manifest;
+7. uploads the binary, checksum file, and manifest.
 
-Release jobs additionally sign/notarize as appropriate, aggregate checksums, and
-attach artifacts to the GitHub release.
+The former pull-request/branch-push compilation workflow was removed: the
+quality-gates backend suite provides equivalent source coverage without spending
+runner minutes on platform binaries during routine development. One coverage
+reduction is intentional and worth recording: the old workflow also ran focused
+CLI tests on pull requests that touched only the CLI documentation
+(`docs/BINARY_PIPELINE_PLAN.md`, `docs/HEADLESS_CORPUS_CLI.md`,
+`docs/PIPELINE_CONFIGURATION_CONTRACT.md`). After the removal, docs-only edits
+run no CLI suites — prose cannot break code, and the suites run on every change
+that can.
+
+Release jobs currently attach unsigned artifacts; signing/notarization remains
+future work (B11). The installers verify SHA-256 checksums but cannot verify
+authenticity beyond that.
+
+### Repository administration after the switch
+
+The workflow changes themselves touch no remote settings, but two repository
+settings may need maintainer attention:
+
+- **Retired required checks.** If branch protection or a ruleset on `master`
+  required checks from the removed "Native corpus CLI" workflow — job
+  `standalone`, displayed as `Native corpus CLI / Standalone linux-x86_64`,
+  `Native corpus CLI / Standalone windows-x86_64`,
+  `Native corpus CLI / Standalone macos-arm64`, or
+  `Native corpus CLI / Standalone macos-x86_64` — remove them. Those checks
+  never run again; leaving them required would block every pull request.
+- **Tag pushes and token permissions.** Cutting a release needs maintainers to
+  be able to push `v*` tags (no tag ruleset may block them), and the release
+  workflow's publish job elevates `GITHUB_TOKEN` to `contents: write` for that
+  job alone. If the organization restricts token permissions, allow that
+  elevation.
 
 ## Size accounting
 
@@ -691,23 +748,23 @@ resulting publication is validated.
 
 Status values are `DONE`, `IN PROGRESS`, `TODO`, and `BLOCKED`.
 
-| Milestone                              | Status      | Deliverable                                                                                                                                                                                                                 |
-| -------------------------------------- | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| B0. Architecture                       | DONE        | Python shared-engine + Nuitka native-binary direction; standalone-first policy; four target keys; release-vs-repo binary gate.                                                                                              |
-| B1. Versioned CLI config               | IN PROGRESS | Strict v1/v2 validation, stable exit categories, secret-by-environment resolution, v1 migration, and pipeline-bound v2 envelopes are implemented; direct execution from embedded definitions remains.                       |
-| B2. Binary build spine                 | IN PROGRESS | Target identity helpers, Nuitka entry point/build script, artifact naming, manifest/checksum generation, compiled-binary smoke harness, and four-target standalone CI are implemented; onefile/release publication remains. |
-| B3. Installer spine                    | IN PROGRESS | curl/wget shell installer and Windows PowerShell installer with checksum verification and pinned/latest release resolution are implemented; they become end-to-end testable once release assets exist.                      |
-| B4. Headless runner                    | IN PROGRESS | Synchronous source-to-canonical-build application service is implemented without an HTTP dependency; actual compiled-binary end-to-end corpus acceptance remains.                                                           |
-| B5. Automatic settlement               | IN PROGRESS | The headless runner invokes the shared autonomous settlement policy and publishes unreviewed values without granting human authority; end-to-end regression coverage remains.                                               |
-| B6. Research output                    | IN PROGRESS | Explicit allow-list research projection and atomic `.jsonl.zst` writing are implemented and unit-tested; compiled-binary fixture acceptance remains.                                                                        |
-| B7. cELF output                        | IN PROGRESS | The CLI uses the canonical publication/conformance path and rejects requested cELF output that is non-conformant; compiled-binary fixture acceptance remains.                                                               |
-| B8. Capability doctor                  | IN PROGRESS | `doctor` now reports platform, writable paths, helpers, NLP resources, source-kind readiness, pipeline compatibility, and frozen headless bindings; network provider probing remains opt-in/future work.                    |
-| B9. Native standalone acceptance       | TODO        | Full deterministic compiled-artifact fixture suite on all four target keys.                                                                                                                                                 |
-| B10. Onefile acceptance                | TODO        | Onefile artifacts pass the same suite; size report determines release/repo distribution.                                                                                                                                    |
-| B11. Signing/release                   | TODO        | Checksums, manifests, signing/notarization, immutable release assets, installer release resolution.                                                                                                                         |
-| B12. Repo-binary decision              | TODO        | Use measured onefile sizes to decide whether `bin/` artifacts are committed.                                                                                                                                                |
-| B13. Documentation/release integration | TODO        | README/USER_GUIDE/ARCHITECTURE/CONTRIBUTING and release process updated after behavior is implemented.                                                                                                                      |
-| B14. Shared pipeline contract          | IN PROGRESS | Compatibility identity, frozen v2 execution, v1 migration, portable Studio/API/CLI interchange, round-trip checks, and compiled capability gates are implemented; broader execution-parity coverage remains.                |
+| Milestone                              | Status      | Deliverable                                                                                                                                                                                                                                                                                                                                                                                     |
+| -------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| B0. Architecture                       | DONE        | Python shared-engine + Nuitka native-binary direction; standalone-first policy; three target keys (macOS Intel discontinued); release-vs-repo binary gate.                                                                                                                                                                                                                                      |
+| B1. Versioned CLI config               | IN PROGRESS | Strict v1/v2 validation, stable exit categories, secret-by-environment resolution, v1 migration, and pipeline-bound v2 envelopes are implemented; direct execution from embedded definitions remains.                                                                                                                                                                                           |
+| B2. Binary build spine                 | IN PROGRESS | Target identity helpers, Nuitka entry point/build script, artifact naming, manifest/checksum generation, and the compiled-binary smoke harness are implemented. The former four-target PR/push compilation was replaced by manual-dispatch and tag-release workflows; onefile release publication is implemented in `release-binaries.yml`, with its first live run pending.                    |
+| B3. Installer spine                    | IN PROGRESS | curl/wget shell installer and Windows PowerShell installer with checksum verification and pinned/latest release resolution are implemented; platform detection covers Rosetta Apple Silicon and refuses unsupported Intel Macs with guidance, and behavior tests exercise the shell installer with stubbed system commands. End-to-end testability still waits for the first published release. |
+| B4. Headless runner                    | IN PROGRESS | Synchronous source-to-canonical-build application service is implemented without an HTTP dependency; actual compiled-binary end-to-end corpus acceptance remains.                                                                                                                                                                                                                               |
+| B5. Automatic settlement               | IN PROGRESS | The headless runner invokes the shared autonomous settlement policy and publishes unreviewed values without granting human authority; end-to-end regression coverage remains.                                                                                                                                                                                                                   |
+| B6. Research output                    | IN PROGRESS | Explicit allow-list research projection and atomic `.jsonl.zst` writing are implemented and unit-tested; compiled-binary fixture acceptance remains.                                                                                                                                                                                                                                            |
+| B7. cELF output                        | IN PROGRESS | The CLI uses the canonical publication/conformance path and rejects requested cELF output that is non-conformant; compiled-binary fixture acceptance remains.                                                                                                                                                                                                                                   |
+| B8. Capability doctor                  | IN PROGRESS | `doctor` now reports platform, writable paths, helpers, NLP resources, source-kind readiness, pipeline compatibility, and frozen headless bindings; network provider probing remains opt-in/future work.                                                                                                                                                                                        |
+| B9. Native standalone acceptance       | TODO        | Full deterministic compiled-artifact fixture suite on all three target keys.                                                                                                                                                                                                                                                                                                                    |
+| B10. Onefile acceptance                | TODO        | Onefile artifacts pass the same suite; size report determines release/repo distribution.                                                                                                                                                                                                                                                                                                        |
+| B11. Signing/release                   | TODO        | Checksums, per-target manifests, aggregation, and GitHub release asset publication are implemented in `release-binaries.yml`; signing/notarization and the immutable-asset policy remain.                                                                                                                                                                                                       |
+| B12. Repo-binary decision              | TODO        | Use measured onefile sizes to decide whether `bin/` artifacts are committed.                                                                                                                                                                                                                                                                                                                    |
+| B13. Documentation/release integration | TODO        | README/USER_GUIDE/ARCHITECTURE/CONTRIBUTING and release process updated after behavior is implemented.                                                                                                                                                                                                                                                                                          |
+| B14. Shared pipeline contract          | IN PROGRESS | Compatibility identity, frozen v2 execution, v1 migration, portable Studio/API/CLI interchange, round-trip checks, and compiled capability gates are implemented; broader execution-parity coverage remains.                                                                                                                                                                                    |
 
 ## Definition of done
 
@@ -725,8 +782,8 @@ The binary pipeline is complete when:
 7. Source/text-conservation failures remain blockers.
 8. Binary runs return stable exit categories and never expose credentials.
 9. Every release artifact has a checksum and source/build manifest.
-10. Linux, Windows, macOS arm64, and macOS x86_64 artifacts pass compiled-binary
-    corpus fixtures.
+10. Linux, Windows, and macOS arm64 artifacts pass compiled-binary corpus
+    fixtures.
 11. Installation can be performed with a small curl/wget or PowerShell bootstrap.
 12. The decision to commit binaries to the repository is based on measured final
     artifact size and reproducibility, not convenience alone.
@@ -751,4 +808,4 @@ orchestration:
    capability checks;
 8. build onefile on all targets and measure final artifact size;
 9. decide release-only versus repository-committed binaries, then finish
-   signing/notarization and release integration.
+   signing/notarization (release-asset publication is implemented).

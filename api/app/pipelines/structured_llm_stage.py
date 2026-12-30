@@ -38,7 +38,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any, NoReturn, Self
 
-from ..corpus_llm_helpers import StructuredOutputError
+from ..corpus.corpus_llm_helpers import StructuredOutputError
 from ..llm_failures import failure_disposition
 from .models import PipelineDefinition, PipelineRunTrace, PipelineStageDefinition
 from .registry import reject_unhonoured_config

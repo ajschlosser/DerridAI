@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app.metadata_exemplars import (
+from app.metadata.metadata_exemplars import (
     budget_prompt_examples,
     build_correction_exemplars,
     build_metadata_exemplar,
@@ -257,7 +257,7 @@ def test_correction_exemplar_keeps_rejected_value_as_negative_only():
 
 
 def test_editorial_memory_prefers_bound_evidence_over_whole_record_excerpt():
-    from app.corpus_editorial_memory import EditorialMemoryMixin
+    from app.corpus.corpus_editorial_memory import EditorialMemoryMixin
 
     reviewed = reviewed_record(
         text=(
@@ -377,7 +377,7 @@ def test_prompt_example_budget_round_robins_across_fields():
 
 
 def test_editorial_memory_semantic_retrieval_uses_bound_canonical_exemplars():
-    from app.corpus_editorial_memory import EditorialMemoryMixin
+    from app.corpus.corpus_editorial_memory import EditorialMemoryMixin
 
     reviewed = reviewed_record()
     current = {
@@ -504,7 +504,7 @@ def test_editorial_memory_semantic_retrieval_uses_bound_canonical_exemplars():
 
 
 def test_editorial_memory_can_disable_progressive_retrieval_for_ablation():
-    from app.corpus_editorial_memory import EditorialMemoryMixin
+    from app.corpus.corpus_editorial_memory import EditorialMemoryMixin
 
     reviewed = reviewed_record()
     current = {
@@ -556,7 +556,7 @@ def test_editorial_memory_can_disable_progressive_retrieval_for_ablation():
 
 
 def test_editorial_memory_semantic_index_can_serve_evidence_bound_quotation_field():
-    from app.corpus_editorial_memory import EditorialMemoryMixin
+    from app.corpus.corpus_editorial_memory import EditorialMemoryMixin
 
     reviewed = reviewed_record(
         quoted_speaker=["Levinas"],
@@ -643,12 +643,12 @@ def test_editorial_memory_semantic_index_can_serve_evidence_bound_quotation_fiel
 
 
 def test_metadata_prompts_receive_only_examples_for_their_family(monkeypatch):
-    import app.corpus_metadata_enrichment_execution as execution
-    from app.corpus_metadata_enrichment_execution import (
+    import app.corpus.corpus_metadata_enrichment_execution as execution
+    from app.corpus.corpus_metadata_enrichment_execution import (
         MetadataEnrichmentExecutionMixin,
     )
-    from app.corpus_models import CORPUS_PROFILES, PROFILE_VERSION
-    from app.metadata_schema import default_schema
+    from app.corpus.corpus_models import CORPUS_PROFILES, PROFILE_VERSION
+    from app.metadata.metadata_schema import default_schema
 
     monkeypatch.setattr(execution, "adjudication_suggestions", lambda **kwargs: {})
 
@@ -707,7 +707,7 @@ def test_metadata_prompts_receive_only_examples_for_their_family(monkeypatch):
 
 
 def test_editorial_memory_applies_group_retrieval_policy_to_locked_core_fields():
-    from app.corpus_editorial_memory import EditorialMemoryMixin
+    from app.corpus.corpus_editorial_memory import EditorialMemoryMixin
 
     reviewed = reviewed_record(
         discourse_role="reported_position",
@@ -785,7 +785,7 @@ def test_editorial_memory_applies_group_retrieval_policy_to_locked_core_fields()
 
 
 def test_editorial_memory_disabled_field_does_not_leak_through_lexical_fallback():
-    from app.corpus_editorial_memory import EditorialMemoryMixin
+    from app.corpus.corpus_editorial_memory import EditorialMemoryMixin
 
     reviewed = reviewed_record()
     current = {
@@ -848,7 +848,7 @@ def test_editorial_memory_disabled_field_does_not_leak_through_lexical_fallback(
 
 
 def test_editorial_memory_excludes_corrections_when_field_policy_disables_them():
-    from app.corpus_editorial_memory import EditorialMemoryMixin
+    from app.corpus.corpus_editorial_memory import EditorialMemoryMixin
 
     reviewed = reviewed_record(
         position_holder="Derrida",
@@ -940,7 +940,7 @@ def test_editorial_memory_excludes_corrections_when_field_policy_disables_them()
 
 
 def test_editorial_memory_honors_confirmed_absence_retrieval_policy():
-    from app.corpus_editorial_memory import EditorialMemoryMixin
+    from app.corpus.corpus_editorial_memory import EditorialMemoryMixin
 
     reviewed = reviewed_record(
         position_holder=None,
@@ -1017,7 +1017,7 @@ def test_editorial_memory_honors_confirmed_absence_retrieval_policy():
 
 
 def test_editorial_memory_zero_precedent_limit_disables_field_examples():
-    from app.corpus_editorial_memory import EditorialMemoryMixin
+    from app.corpus.corpus_editorial_memory import EditorialMemoryMixin
 
     reviewed = reviewed_record()
     current = {
@@ -1081,7 +1081,7 @@ def test_editorial_memory_zero_precedent_limit_disables_field_examples():
 
 def test_candidate_rows_normalizes_chroma_embeddings_without_numpy_ambiguity():
     """Chroma may wrap an ndarray-like embedding batch in a Python list."""
-    from app.metadata_exemplar_retrieval import _candidate_rows
+    from app.metadata.metadata_exemplar_retrieval import _candidate_rows
 
     class FakeNdArray:
         def __init__(self, data):

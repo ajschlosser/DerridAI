@@ -21,7 +21,7 @@ from typing import Any
 
 from fastapi import Response
 
-from .corpus_reviewer_helpers import _present_for_reviewer
+from .corpus.corpus_reviewer_helpers import _present_for_reviewer
 from .reviewer_context import current_reviewer
 
 

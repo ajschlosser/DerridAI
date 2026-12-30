@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..corpus_builder import pdf_corpus_builds
+from ..corpus.corpus_builder import pdf_corpus_builds
 from .access import AccessContext, NotFound
 
 

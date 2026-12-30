@@ -52,7 +52,7 @@ sys.path.insert(0, str(ROOT / "api"))
 from app import main  # noqa: E402
 from app.auth import SESSION_COOKIE, auth_store  # noqa: E402
 from app.config import settings  # noqa: E402
-from app.corpus_builder import pdf_corpus_repository  # noqa: E402
+from app.corpus.corpus_builder import pdf_corpus_repository  # noqa: E402
 from app.routers import admin as admin_router  # noqa: E402
 from app.services import llm_jobs, rag_jobs, store  # noqa: E402
 from app.system_store import system_store  # noqa: E402
@@ -644,7 +644,7 @@ def test_restore_invalidates_corpus_write_tokens_and_fingerprint_memos(
     exists: kept alive, they would judge a restored Record unchanged and
     serve it pre-restore derivations. The restore must drop both.
     """
-    from app.corpus_builder import pdf_corpus_builds
+    from app.corpus.corpus_builder import pdf_corpus_builds
 
     record_id = "record-backup-roundtrip"
     # Simulate the state an enrichment task leaves behind on the pre-restore

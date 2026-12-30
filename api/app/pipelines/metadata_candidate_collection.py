@@ -31,10 +31,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .. import document_intelligence, metadata_adjudication_cache, nlp_annotations
-from ..corpus_document_context import record_fingerprint
+from .. import document_intelligence, nlp_annotations
+from ..corpus.corpus_document_context import record_fingerprint
 from ..field_assertions import field_identity
-from ..metadata_schema import SEMANTIC_COMPATIBILITY_IDS, MetadataSchema
+from ..metadata import metadata_adjudication_cache
+from ..metadata.metadata_schema import SEMANTIC_COMPATIBILITY_IDS, MetadataSchema
 from ..semantic_identity import canonical_json, canonical_value_key
 from .graph_execution import StageHandler, StageResult
 from .models import ComplexitySpec, PipelineStageDefinition, PortSpec, StrategySpec

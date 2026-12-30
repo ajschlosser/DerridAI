@@ -27,14 +27,11 @@ import {
   ref,
   watch,
 } from "vue";
-import CorpusBuildDetailsPanel from "./CorpusBuildDetailsPanel.vue";
-import CorpusBuildWarnings from "./CorpusBuildWarnings.vue";
+import CorpusBuildDetailsPanel from "./corpus-builder/CorpusBuildDetailsPanel.vue";
+import CorpusBuildWarnings from "./corpus-builder/CorpusBuildWarnings.vue";
 import CorpusRunDiagnostics from "./corpus-builder/CorpusRunDiagnostics.vue";
 import CorpusBuildDiagnostics from "./corpus-builder/CorpusBuildDiagnostics.vue";
 import CorpusBuildActivity from "./corpus-builder/CorpusBuildActivity.vue";
-import { openBuildWarnings } from "../features/corpus-builder/domain/buildWarnings";
-import { currentWarningRecordIds } from "../domain/corpusBuildPresentation";
-import { corpusReviewReads } from "../features/corpus-builder/api/reviewReads";
 import { useRoute, useRouter } from "vue-router";
 import {
   corpusBuilderApi,
@@ -51,22 +48,22 @@ import SourceTranscriptionDialog from "./SourceTranscriptionDialog.vue";
 import DocumentManifestDialog from "./DocumentManifestDialog.vue";
 import DocumentManifestEditor from "./DocumentManifestEditor.vue";
 import CorpusSetupDocumentMetadata from "./corpus-builder/CorpusSetupDocumentMetadata.vue";
-import CorpusInitializationDialog from "./CorpusInitializationDialog.vue";
-import CorpusBuildReadiness from "./CorpusBuildReadiness.vue";
-import CorpusSourceIngest from "./CorpusSourceIngest.vue";
-import CorpusRecordSizingSettings from "./CorpusRecordSizingSettings.vue";
-import CorpusRecordFocusReview from "./CorpusRecordFocusReview.vue";
+import CorpusInitializationDialog from "./corpus-builder/CorpusInitializationDialog.vue";
+import CorpusBuildReadiness from "./corpus-builder/CorpusBuildReadiness.vue";
+import CorpusSourceIngest from "./corpus-builder/CorpusSourceIngest.vue";
+import CorpusRecordSizingSettings from "./corpus-builder/CorpusRecordSizingSettings.vue";
+import CorpusRecordFocusReview from "./corpus-builder/CorpusRecordFocusReview.vue";
 import type { CorpusTopologyPolicy, ReviewQueue } from "../types/corpus";
-import CorpusMetadataResolutionPanel from "./CorpusMetadataResolutionPanel.vue";
-import CorpusSourceQualityDialog from "./CorpusSourceQualityDialog.vue";
-import CorpusTextCleanupDialog from "./CorpusTextCleanupDialog.vue";
-import CorpusEditorialMemoryDialog from "./CorpusEditorialMemoryDialog.vue";
-import CorpusJsonlPreviewDialog from "./CorpusJsonlPreviewDialog.vue";
-import CorpusLlmTextTouchupDialog from "./CorpusLlmTextTouchupDialog.vue";
-import CorpusBoundarySliceDialog from "./CorpusBoundarySliceDialog.vue";
+import CorpusMetadataResolutionPanel from "./corpus-builder/CorpusMetadataResolutionPanel.vue";
+import CorpusSourceQualityDialog from "./corpus-builder/CorpusSourceQualityDialog.vue";
+import CorpusTextCleanupDialog from "./corpus-builder/CorpusTextCleanupDialog.vue";
+import CorpusEditorialMemoryDialog from "./corpus-builder/CorpusEditorialMemoryDialog.vue";
+import CorpusJsonlPreviewDialog from "./corpus-builder/CorpusJsonlPreviewDialog.vue";
+import CorpusLlmTextTouchupDialog from "./corpus-builder/CorpusLlmTextTouchupDialog.vue";
+import CorpusBoundarySliceDialog from "./corpus-builder/CorpusBoundarySliceDialog.vue";
 import CorpusEvidenceBrowserDialog from "./corpus-builder/CorpusEvidenceBrowserDialog.vue";
 import MetadataEnrichmentDialog from "./MetadataEnrichmentDialog.vue";
-import CorpusHandsFreeSettings from "./CorpusHandsFreeSettings.vue";
+import CorpusHandsFreeSettings from "./corpus-builder/CorpusHandsFreeSettings.vue";
 import MetadataSchemaEditor from "./MetadataSchemaEditor.vue";
 import {
   metadataSchemasApi,
@@ -84,8 +81,11 @@ import { useCorpusSourceConfiguration } from "../features/corpus-builder/composa
 import { useCorpusProviderConfiguration } from "../features/corpus-builder/composables/useCorpusProviderConfiguration";
 import { useCorpusBuildLifecycleController } from "../features/corpus-builder/composables/useCorpusBuildLifecycleController";
 import { useCorpusReviewNavigation } from "../features/corpus-builder/composables/useCorpusReviewNavigation";
+import { useCorpusPublicationRemediation } from "../features/corpus-builder/composables/useCorpusPublicationRemediation";
+import { useCorpusBuilderDrafts } from "../features/corpus-builder/composables/useCorpusBuilderDrafts";
+import { useCorpusSourceBlocks } from "../features/corpus-builder/composables/useCorpusSourceBlocks";
+import { useCorpusBuildWarnings } from "../features/corpus-builder/composables/useCorpusBuildWarnings";
 import { useAuthStore } from "../stores/auth";
-import { accountScopedBrowserStorageKey } from "../domain/browserStorageScope";
 import {
   useCorpusReviewRecords,
   type ReviewTarget,
@@ -104,13 +104,12 @@ import {
 } from "../features/corpus-builder/domain/workspace";
 import {
   editableRecordMetadata,
-  evidenceCandidateFieldNames,
   reviewableMetadataFieldNames,
 } from "../features/corpus-builder/domain/recordMetadata";
 import { useCorpusPublication } from "../features/corpus-builder/composables/useCorpusPublication";
 import UiNoticeStack, { type Notice } from "./ui/UiNoticeStack.vue";
 import CorpusBuilderWorkspaceHeader from "./corpus-builder/CorpusBuilderWorkspaceHeader.vue";
-import CorpusBuildHistoryMenu from "./CorpusBuildHistoryMenu.vue";
+import CorpusBuildHistoryMenu from "./corpus-builder/CorpusBuildHistoryMenu.vue";
 import CorpusSetupWorkspace from "./corpus-builder/CorpusSetupWorkspace.vue";
 import CorpusBuildWorkspace from "./corpus-builder/CorpusBuildWorkspace.vue";
 import CorpusReviewWorkspace from "./corpus-builder/CorpusReviewWorkspace.vue";
@@ -126,8 +125,8 @@ import { useCorpusSetupState } from "../features/corpus-builder/composables/useC
 import { useCorpusWorkspaceNavigation } from "../features/corpus-builder/composables/useCorpusWorkspaceNavigation";
 import CorpusReviewRecordQueue from "./corpus-builder/CorpusReviewRecordQueue.vue";
 import CorpusReviewEvidencePanel from "./corpus-builder/CorpusReviewEvidencePanel.vue";
-import CorpusRecordSizeAdvice from "./CorpusRecordSizeAdvice.vue";
-import CorpusUnitPolicy from "./CorpusUnitPolicy.vue";
+import CorpusRecordSizeAdvice from "./corpus-builder/CorpusRecordSizeAdvice.vue";
+import CorpusUnitPolicy from "./corpus-builder/CorpusUnitPolicy.vue";
 import CorpusTopologyPolicyControl from "./corpus-builder/CorpusTopologyPolicy.vue";
 import CorpusReviewSourcePanel from "./corpus-builder/CorpusReviewSourcePanel.vue";
 import CorpusEnrichmentConfiguration from "./corpus-builder/CorpusEnrichmentConfiguration.vue";
@@ -141,7 +140,7 @@ import {
   type MissingDocumentField,
 } from "../domain/documentFields";
 import CorpusAdvancedConfiguration from "./corpus-builder/CorpusAdvancedConfiguration.vue";
-import { type CorpusActionMenuItem } from "./CorpusActionMenu.vue";
+import { type CorpusActionMenuItem } from "./corpus-builder/CorpusActionMenu.vue";
 import CorpusRecordDecisionDock from "./corpus-builder/CorpusRecordDecisionDock.vue";
 import { RecordMutationQueue } from "../domain/recordMutationQueue";
 import { hideSourceWarnings, sourceWarningsHidden } from "../domain/sourceQuality";
@@ -462,6 +461,33 @@ const {
   () => selectedProviderId.value,
   (profileId) => directProfilePayload(profileId),
 );
+const { restoreBuilderDraft, persistBuilderDraft, metadataDraftKey, textDraftKey } =
+  useCorpusBuilderDrafts({
+    currentBuild,
+    schemaId,
+    selectedAssetId,
+    selectedProviderId,
+    manualProvider,
+    manualModel,
+    manualBaseUrl,
+    useProfileDefaults,
+    generationOverrides,
+    concurrencyOverride,
+    setConcurrencyOverride,
+    stageLimits,
+    stageTimeouts,
+    recordSizing,
+    enrichmentMode,
+    semanticIndexing,
+    documentIntelligenceProfile,
+    documentNlpProvider,
+    documentNlpIncludeEvents,
+    autoCleanText,
+    llmTouchupDuringEnrichment,
+    noiseUnusableThreshold,
+    llmAssessTextNoise,
+    getUser: () => auth.user,
+  });
 const syntheticRecordPagesAvailable = computed(() => {
   const asset = selectedAsset.value;
   if (!asset) return false;
@@ -881,288 +907,29 @@ watch(
   { immediate: true },
 );
 
-function normalizedEvidenceWords(value: string) {
-  return new Set(
-    value
-      .toLocaleLowerCase()
-      .split(/[^\p{L}\p{N}]+/u)
-      .map((item) => item.trim())
-      .filter((item) => item.length > 2),
-  );
-}
-
-function evidenceBlockForSelection(selectedText: string) {
-  const selected = selectedText.replace(/\s+/g, " ").trim().toLocaleLowerCase();
-  if (!selectedRecord.value || !selected) return null;
-  const allowedIds = new Set((selectedRecord.value.source_block_ids || []).map(String));
-  const candidates = sourceBlocks.value.filter((block) => allowedIds.has(String(block.block_id)));
-  const exact = candidates.find((item) =>
-    String(item.text || "")
-      .replace(/\s+/g, " ")
-      .toLocaleLowerCase()
-      .includes(selected),
-  );
-  if (exact) return exact;
-  const wanted = normalizedEvidenceWords(selected);
-  let best: (typeof candidates)[number] | null = null;
-  let score = 0;
-  for (const item of candidates) {
-    const words = normalizedEvidenceWords(String(item.text || ""));
-    const overlap = [...wanted].filter((word) => words.has(word)).length;
-    const next = wanted.size ? overlap / wanted.size : 0;
-    if (next > score) {
-      score = next;
-      best = item;
-    }
-  }
-  return score >= 0.45 ? best : null;
-}
-
-/**
- * "Save and use selected text as evidence": one optimistic save of the value together with the
- * nearest source block as its evidence. The reviewer stays on the metadata tab and the field
- * list moves on to the next value awaiting review.
- */
-async function resolveMetadataWithSelectionEvidence(
-  field: string,
-  value: unknown,
-  selectedText: string,
-) {
-  if (loadedSourceBlockContext !== sourceBlockContext.value) {
-    const context = sourceBlockContext.value;
-    try {
-      await refreshBlocks(context, ++sourceBlockRequestVersion, true);
-    } catch (exc: unknown) {
-      setMessage(exc instanceof Error ? exc.message : String(exc), "error");
-      return;
-    }
-    if (sourceBlockContext.value !== context || loadedSourceBlockContext !== context) return;
-  }
-  const block = evidenceBlockForSelection(selectedText);
-  if (!block?.block_id) {
-    // Nothing in this record matches the selection: keep the value, say why, and bind no evidence.
-    setMessage(i18n.t("pdf_corpus.selection_no_matching_block"), "error");
-    await resolveMetadataField(field, value);
-    return;
-  }
-  await resolveMetadataField(field, value, String(block.block_id));
-}
-
-/** What the reviewer came from Publication readiness to fix, so they can stay in one task. */
-interface FixContext {
-  recordId: string;
-  field: string;
-  code: string;
-  label: string;
-  reason: string;
-  queue: ReviewQueue | "";
-  initialTotal: number;
-}
-const fixContext = ref<FixContext | null>(null);
-const fixIssues = computed(() =>
-  (currentBuild.value?.validation?.validation_issues || []).filter((item) => item?.record_id),
-);
-function publicationBlockerCount(code: string) {
-  const blocker = (currentBuild.value?.publication_readiness?.blockers || []).find(
-    (item) => String(item?.code || "") === code,
-  );
-  if (blocker) return Math.max(0, Number(blocker.count || 0));
-  if (code === "review_pending") return Math.max(0, Number(pendingCount.value || 0));
-  if (code === "record_attention") return Math.max(0, Number(issueCount.value || 0));
-  if (code === "boundary_attention") return Math.max(0, Number(topologyIssueCount.value || 0));
-  if (code === "required_metadata") return Math.max(0, Number(metadataIssueCount.value || 0));
-  if (code === "metadata_validation") return fixIssues.value.length;
-  if (code === "source_quality")
-    return Math.max(
-      0,
-      Number(reviewQueueCounts.value.source ?? currentBuild.value?.source_problem_count ?? 0),
-    );
-  return 0;
-}
-function remediationLabel(code: string) {
-  return i18n.t(
-    `pdf_corpus.readiness_blocker.${code || "unknown"}`,
-    String(code || "unknown").replace(/_/g, " "),
-  );
-}
-const fixRemaining = computed(() =>
-  fixContext.value ? publicationBlockerCount(fixContext.value.code) : 0,
-);
-/** Progress is anchored to the blocker count seen when the remediation session started. */
-const fixProgress = computed(() => {
-  const current = fixContext.value;
-  if (!current || current.initialTotal <= 0) return null;
-  const total = current.initialTotal;
-  const remaining = Math.min(total, Math.max(0, fixRemaining.value));
-  return {
-    position: Math.min(total, Math.max(1, total - remaining + 1)),
-    total,
-    remaining,
-  };
+const {
+  resolveMetadataWithSelectionEvidence,
+  evidenceBlockIds,
+  evidenceCandidateFields,
+  visibleBlocks,
+  invalidateSourceBlockLoads,
+} = useCorpusSourceBlocks({
+  currentBuild,
+  selectedRecord,
+  selectedBuildId,
+  selectedAssetId,
+  selectedEvidenceField,
+  selectedSchema,
+  sourceBlocks,
+  focusView,
+  workspaceMode,
+  reviewWorkspaceMode,
+  reviewInspectorTab,
+  getUser: () => auth.user,
+  resolveMetadataField,
+  setMessage,
+  t: (key, fallback) => i18n.t(key, fallback),
 });
-function beginQueueRemediation(code: string) {
-  const total = publicationBlockerCount(code);
-  if (total <= 0) {
-    fixContext.value = null;
-    return;
-  }
-  fixContext.value = {
-    code,
-    label: remediationLabel(code),
-    recordId: selectedRecordId.value,
-    field: "",
-    reason: "",
-    queue: reviewQueue.value,
-    initialTotal: total,
-  };
-}
-/** Land on the record, on the tab that holds the problem, with the field's editor open. */
-async function fixValidationIssue(issue: {
-  code?: string;
-  record_id?: string;
-  field?: string;
-  reason?: string;
-}) {
-  const recordId = String(issue.record_id || "");
-  if (!recordId) return;
-  const field = String(issue.field || "");
-  const initialTotal =
-    fixContext.value?.code === "metadata_validation"
-      ? fixContext.value.initialTotal
-      : Math.max(1, publicationBlockerCount("metadata_validation"), fixIssues.value.length);
-  fixContext.value = {
-    recordId,
-    field,
-    code: "metadata_validation",
-    label: remediationLabel("metadata_validation"),
-    reason: String(issue.reason || ""),
-    queue: "all",
-    initialTotal,
-  };
-  await openValidationIssueQueue(recordId);
-  // The reviewer may have left the split "record" view in a full-screen Source or
-  // Metadata workspace mode on whatever record they last touched. The metadata and
-  // evidence panels below only render in "record" mode, so without this the fix
-  // navigation silently lands on the record with no visible way to see the problem.
-  setReviewWorkspaceMode("record");
-  await nextTick();
-  if (!field) return;
-  if (issue.code === "metadata_evidence") {
-    reviewInspectorTab.value = "evidence";
-    selectedEvidenceField.value = field;
-    return;
-  }
-  reviewInspectorTab.value = "metadata";
-  await nextTick();
-  const target = document.querySelector<HTMLElement>(`[data-field="${CSS.escape(field)}"]`);
-  target?.scrollIntoView({ block: "center" });
-  target?.querySelector<HTMLElement>("select, textarea, input")?.focus({ preventScroll: true });
-}
-/** Go on to the next finding in this remediation session. */
-async function fixNextIssue() {
-  const current = fixContext.value;
-  if (!current) return;
-  if (current.code === "metadata_validation") {
-    const index = fixIssues.value.findIndex(
-      (item) => item.record_id === current.recordId && item.field === current.field,
-    );
-    const next = fixIssues.value[index + 1] || fixIssues.value[0];
-    if (!next || fixIssues.value.length <= 1) return;
-    await fixValidationIssue(next);
-    return;
-  }
-  if (fixRemaining.value <= 0) return returnToReadiness();
-  await focusQueueMove(1);
-}
-/** Leave a fix context and return to Publication readiness, which is the Publish workspace. */
-function returnToReadiness() {
-  fixContext.value = null;
-  reviewRequested.value = false;
-  reviewQueue.value = "all";
-  recordQuery.value = "";
-  void reconcileAndOpenPublish("replace");
-}
-let remediationAdvancing = false;
-watch(fixRemaining, async (remaining, previous) => {
-  const current = fixContext.value;
-  if (!current || workspaceMode.value !== "review" || previous <= remaining) return;
-  // Record decisions and metadata review already own their queue-aware advancement.
-  // When the blocker itself disappears, return to the authoritative Publish readiness state.
-  if (remaining === 0) {
-    returnToReadiness();
-    return;
-  }
-  if (remediationAdvancing || !["source_quality", "source_validation"].includes(current.code)) {
-    return;
-  }
-  remediationAdvancing = true;
-  await nextTick();
-  await advanceFrom(current.recordId);
-  remediationAdvancing = false;
-});
-watch(
-  fixIssues,
-  async (issues) => {
-    const current = fixContext.value;
-    if (
-      !current ||
-      current.code !== "metadata_validation" ||
-      workspaceMode.value !== "review" ||
-      remediationAdvancing
-    ) {
-      return;
-    }
-    const currentStillExists = issues.some(
-      (item) => item.record_id === current.recordId && item.field === current.field,
-    );
-    if (currentStillExists) return;
-    if (!issues.length || publicationBlockerCount("metadata_validation") === 0) {
-      returnToReadiness();
-      return;
-    }
-    remediationAdvancing = true;
-    await fixValidationIssue(issues[0]);
-    remediationAdvancing = false;
-  },
-  { deep: true },
-);
-watch(selectedRecordId, (recordId) => {
-  const current = fixContext.value;
-  if (!current || current.code === "metadata_validation" || !recordId) return;
-  fixContext.value = { ...current, recordId };
-});
-watch(reviewQueue, (queue) => {
-  const current = fixContext.value;
-  if (current?.queue && current.queue !== queue) fixContext.value = null;
-});
-watch(workspaceMode, (mode) => {
-  if (mode !== "review" && fixContext.value) fixContext.value = null;
-});
-async function adjudicateBoundaryWithRemediation(
-  direction: "previous" | "next",
-  profileId?: string,
-  model?: string,
-) {
-  const current = fixContext.value;
-  const before = current?.code === "boundary_attention" ? fixRemaining.value : 0;
-  const recordId = selectedRecordId.value;
-  await adjudicateBoundary(direction, profileId, model);
-  if (
-    !current ||
-    current.code !== "boundary_attention" ||
-    workspaceMode.value !== "review" ||
-    fixContext.value?.code !== "boundary_attention"
-  ) {
-    return;
-  }
-  const remaining = fixRemaining.value;
-  if (remaining >= before) return;
-  if (remaining === 0) {
-    returnToReadiness();
-    return;
-  }
-  await advanceFrom(recordId);
-}
 
 /** The reviewer answers from their own knowledge: the decision records them, not a source span, as the source. */
 async function resolveMetadataWithHumanSource(field: string, value: unknown, note: string) {
@@ -1209,126 +976,6 @@ const metadataFamilyOptions = computed(
       },
     ],
 );
-const DRAFT_KEY = "derridai.pdf-corpus-builder.draft.v2";
-const builderDraftStorageKey = () => accountScopedBrowserStorageKey(DRAFT_KEY, auth.user);
-function restoreBuilderDraft() {
-  try {
-    const raw = localStorage.getItem(builderDraftStorageKey());
-    if (!raw) return;
-    const draft = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof draft.selectedProviderId === "string")
-      selectedProviderId.value = draft.selectedProviderId;
-    if (typeof draft.schemaId === "string") schemaId.value = draft.schemaId;
-    if (typeof draft.selectedAssetId === "string") selectedAssetId.value = draft.selectedAssetId;
-    if (
-      typeof draft.manualProvider === "string" &&
-      (draft.manualProvider === "ollama" || draft.manualProvider === "openai")
-    )
-      manualProvider.value = draft.manualProvider;
-    if (typeof draft.manualModel === "string") manualModel.value = draft.manualModel;
-    if (typeof draft.manualBaseUrl === "string") manualBaseUrl.value = draft.manualBaseUrl;
-    if (typeof draft.useProfileDefaults === "boolean")
-      useProfileDefaults.value = draft.useProfileDefaults;
-    if (draft.generationOverrides && typeof draft.generationOverrides === "object")
-      generationOverrides.value = { ...draft.generationOverrides };
-    if (draft.stageLimits && typeof draft.stageLimits === "object")
-      stageLimits.value = { ...stageLimits.value, ...draft.stageLimits };
-    if (draft.stageTimeouts && typeof draft.stageTimeouts === "object")
-      stageTimeouts.value = { ...stageTimeouts.value, ...draft.stageTimeouts };
-    if (draft.recordSizing && typeof draft.recordSizing === "object")
-      recordSizing.value = { ...recordSizing.value, ...draft.recordSizing };
-    // Only an explicit, profile-scoped override is restored. Older drafts saved
-    // the effective value, which is indistinguishable from a profile-derived
-    // default; restoring that as an override would pin a stale number against
-    // a freshly selected profile. Deriving from the profile is the correct
-    // default, and the next field edit recaptures explicit intent.
-    const draftOverride = draft.concurrencyOverride;
-    if (draftOverride && typeof draftOverride === "object") {
-      const override = draftOverride as Record<string, unknown>;
-      if (typeof override.profileId === "string" && Number.isFinite(Number(override.value)))
-        setConcurrencyOverride(override.profileId, Number(override.value));
-    }
-    if (draft.enrichmentMode === "fast" || draft.enrichmentMode === "deep")
-      enrichmentMode.value = draft.enrichmentMode;
-    if (typeof draft.semanticIndexing === "boolean")
-      semanticIndexing.value = draft.semanticIndexing;
-    if (
-      draft.documentIntelligenceProfile === "none" ||
-      draft.documentIntelligenceProfile === "general" ||
-      draft.documentIntelligenceProfile === "fiction" ||
-      draft.documentIntelligenceProfile === "scholarly"
-    )
-      documentIntelligenceProfile.value = draft.documentIntelligenceProfile;
-    if (
-      draft.documentNlpProvider === "auto" ||
-      draft.documentNlpProvider === "spacy" ||
-      draft.documentNlpProvider === "booknlp"
-    )
-      documentNlpProvider.value = draft.documentNlpProvider;
-    if (typeof draft.documentNlpIncludeEvents === "boolean")
-      documentNlpIncludeEvents.value = draft.documentNlpIncludeEvents;
-    if (typeof draft.autoCleanText === "boolean") autoCleanText.value = draft.autoCleanText;
-    if (typeof draft.llmTouchupDuringEnrichment === "boolean")
-      llmTouchupDuringEnrichment.value = draft.llmTouchupDuringEnrichment;
-    if (Number.isFinite(Number(draft.noiseUnusableThreshold)))
-      noiseUnusableThreshold.value = Math.max(
-        0,
-        Math.min(100, Number(draft.noiseUnusableThreshold)),
-      );
-    if (typeof draft.llmAssessTextNoise === "boolean")
-      llmAssessTextNoise.value = draft.llmAssessTextNoise;
-  } catch {
-    /* ignore stale browser drafts */
-  }
-}
-function persistBuilderDraft() {
-  if (currentBuild.value) return;
-  try {
-    localStorage.setItem(
-      builderDraftStorageKey(),
-      JSON.stringify({
-        selectedProviderId: selectedProviderId.value,
-        schemaId: schemaId.value,
-        selectedAssetId: selectedAssetId.value,
-        manualProvider: manualProvider.value,
-        manualModel: manualModel.value,
-        manualBaseUrl: manualBaseUrl.value,
-        useProfileDefaults: useProfileDefaults.value,
-        generationOverrides: generationOverrides.value,
-        stageLimits: stageLimits.value,
-        stageTimeouts: stageTimeouts.value,
-        recordSizing: recordSizing.value,
-        // Persist the explicit override, not the effective value: the effective
-        // value is derived from the selected profile and would pin a stale
-        // number across sessions and profile changes.
-        concurrencyOverride: concurrencyOverride.value,
-        enrichmentMode: enrichmentMode.value,
-        semanticIndexing: semanticIndexing.value,
-        documentIntelligenceProfile: documentIntelligenceProfile.value,
-        documentNlpProvider: documentNlpProvider.value,
-        documentNlpIncludeEvents: documentNlpIncludeEvents.value,
-        autoCleanText: autoCleanText.value,
-        llmTouchupDuringEnrichment: llmTouchupDuringEnrichment.value,
-        noiseUnusableThreshold: noiseUnusableThreshold.value,
-        llmAssessTextNoise: llmAssessTextNoise.value,
-      }),
-    );
-  } catch {
-    /* storage may be unavailable */
-  }
-}
-function metadataDraftKey(buildId: string, recordId: string) {
-  return accountScopedBrowserStorageKey(
-    `derridai.pdf-corpus.metadata-draft.${buildId}.${recordId}`,
-    auth.user,
-  );
-}
-function textDraftKey(buildId: string, recordId: string) {
-  return accountScopedBrowserStorageKey(
-    `derridai.pdf-corpus.text-draft.${buildId}.${recordId}`,
-    auth.user,
-  );
-}
 const {
   open: ingestWarningOpen,
   maybeOpen: maybeOpenIngestWarning,
@@ -1346,39 +993,6 @@ function acknowledgeRecordSourceWarning(dontShowAgain = false) {
   if (dontShowAgain) hideSourceWarnings();
   recordSourceWarningOpen.value = false;
 }
-const evidenceBlockIds = computed(() => {
-  if (!selectedRecord.value) return new Set<string>();
-  if (selectedEvidenceField.value) {
-    const info = selectedRecord.value.metadata_evidence?.[selectedEvidenceField.value];
-    return new Set(allEvidenceBlockIds(info));
-  }
-  return new Set(
-    Object.values(selectedRecord.value.metadata_evidence || {}).flatMap((info) =>
-      allEvidenceBlockIds(info),
-    ),
-  );
-});
-const evidenceCandidateFields = computed(() => {
-  const record = selectedRecord.value;
-  if (!record) return [];
-  return evidenceCandidateFieldNames(
-    record as unknown as Record<string, unknown>,
-    currentBuild.value?.schema || selectedSchema.value,
-  );
-});
-const visibleBlocks = computed(() => {
-  const record = selectedRecord.value;
-  const ids = new Set(
-    [
-      ...(record?.source_block_ids || []),
-      ...(record?.source_unit_ids || []),
-      ...((record?.source_spans || [])
-        .map((span) => span.source_unit_id || span.block_id)
-        .filter(Boolean) as string[]),
-    ].map(String),
-  );
-  return sourceBlocks.value.filter((block) => ids.has(block.block_id));
-});
 // Repeated short lines (running heads) are found across the visible page's text, read only when
 // the clean-up dialog opens: queue rows never carry full text.
 const cleanupPageTexts = ref<string[]>([]);
@@ -1401,15 +1015,6 @@ const cleanupDocumentTerms = computed(() =>
     .map((value) => String(value || "").trim())
     .filter(Boolean),
 );
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- SA-13: preserve legacy setup binding until its owning workflow is extracted.
-const metadataComplete = computed(
-  () =>
-    Number(currentBuild.value?.metadata_total || 0) === 0 ||
-    Number(currentBuild.value?.metadata_completed || 0) >=
-      Number(currentBuild.value?.metadata_total || 0),
-);
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- SA-13: preserve legacy setup binding until its owning workflow is extracted.
-const canPublish = computed(() => Boolean(currentBuild.value?.publication_readiness?.can_publish));
 const selectedRecordIndex = computed(() =>
   queueRows.value.findIndex((row) => row.record_id === selectedRecordId.value),
 );
@@ -1487,6 +1092,41 @@ const {
   hasPreviousPage: reviewRecords.hasPreviousPage,
   selectRecord,
   setFilters: setReviewFilters,
+});
+const {
+  fixContext,
+  fixProgress,
+  publicationBlockerCount,
+  fixValidationIssue,
+  fixNextIssue,
+  returnToReadiness,
+  adjudicateBoundaryWithRemediation,
+  reviewFromPublish,
+  reviewValidationFromPublish,
+} = useCorpusPublicationRemediation({
+  currentBuild,
+  workspaceMode,
+  switchWorkspace,
+  reviewQueue,
+  reviewRequested,
+  selectedRecordId,
+  selectedEvidenceField,
+  recordQuery,
+  reviewInspectorTab,
+  reviewQueueCounts,
+  pendingCount,
+  issueCount,
+  topologyIssueCount,
+  metadataIssueCount,
+  openValidationIssueQueue,
+  openSourceIssueQueue,
+  focusQueueMove,
+  advanceFrom,
+  setReviewWorkspaceMode,
+  focusFirstMetadataBlocker,
+  reconcileAndOpenPublish,
+  adjudicateBoundary,
+  t: (key, fallback) => i18n.t(key, fallback),
 });
 const nextQueueRecordId = computed(() => {
   const index = selectedRecordIndex.value;
@@ -1889,46 +1529,6 @@ const showBuildWorkspace = computed(
     (workspaceMode.value === "build" ||
       (workspaceMode.value === "review" && !showReviewWorkspace.value)),
 );
-/** Publication blockers open review work as one remediation session. */
-async function reviewFromPublish(action: () => unknown, code = "") {
-  await switchWorkspace("review");
-  await action();
-  if (!code) return;
-  beginQueueRemediation(code);
-  if (code === "required_metadata") {
-    setReviewWorkspaceMode("record");
-    await nextTick();
-    focusFirstMetadataBlocker();
-  } else if (code === "source_quality" || code === "source_validation") {
-    setReviewWorkspaceMode("source");
-  } else if (code === "boundary_attention") {
-    setReviewWorkspaceMode("record");
-    reviewInspectorTab.value = "source";
-  } else {
-    setReviewWorkspaceMode("record");
-  }
-}
-async function reviewValidationFromPublish() {
-  const first = fixIssues.value.find((item) => item?.record_id);
-  if (first) {
-    const code = String(first.code || "");
-    if (code.startsWith("source_")) {
-      await reviewFromPublish(
-        () => openValidationIssueQueue(String(first.record_id)),
-        "source_validation",
-      );
-      return;
-    }
-    await reviewFromPublish(() => fixValidationIssue(first));
-    return;
-  }
-  if (fixIssues.value.some((item) => String(item?.code || "").startsWith("source_"))) {
-    await reviewFromPublish(() => openSourceIssueQueue(), "source_validation");
-    return;
-  }
-  await reviewFromPublish(() => openValidationIssueQueue(), "metadata_validation");
-}
-
 const statusNotices = computed<Notice[]>(() => [
   ...(error.value
     ? [
@@ -1944,31 +1544,6 @@ const statusNotices = computed<Notice[]>(() => [
 function dismissStatus(id: string) {
   if (id === "error") error.value = "";
   if (id === "notice") notice.value = "";
-}
-/**
- * Acknowledge build warnings: shown as done at once, recorded on the build (who and when), and published with the
- * corpus. If the save fails the warnings come back, with the reason.
- */
-async function acknowledgeBuildWarnings(warnings: string[]) {
-  const build = currentBuild.value;
-  if (!build || !warnings.length) return;
-  const before = build.warning_acknowledgements;
-  const pending = Object.fromEntries(
-    warnings.map((text, index) => [`pending-${index}-${text.length}`, { warning: text }]),
-  );
-  currentBuild.value = { ...build, warning_acknowledgements: { ...(before || {}), ...pending } };
-  try {
-    const saved = await corpusBuilderApi.acknowledgeWarnings(build.build_id, warnings);
-    if (currentBuild.value?.build_id === build.build_id)
-      currentBuild.value = {
-        ...currentBuild.value,
-        warning_acknowledgements: saved.warning_acknowledgements,
-      };
-  } catch (exc) {
-    if (currentBuild.value?.build_id === build.build_id)
-      currentBuild.value = { ...currentBuild.value, warning_acknowledgements: before };
-    setMessage(exc instanceof Error ? exc.message : String(exc), "error");
-  }
 }
 function setMessage(message: string, tone: "error" | "notice" = "notice") {
   if (tone === "error") {
@@ -2127,80 +1702,9 @@ function offerFirstSourceProblem(rows: CorpusQueueRow[]) {
   }
 }
 
-const sourceBlocksActive = computed(
-  () =>
-    ((focusView.value ||
-      (workspaceMode.value === "review" && reviewWorkspaceMode.value === "record")) &&
-      (reviewInspectorTab.value === "evidence" || reviewInspectorTab.value === "source")) ||
-    (!focusView.value &&
-      workspaceMode.value === "review" &&
-      reviewWorkspaceMode.value === "source"),
-);
-let sourceBlockRequestVersion = 0;
-let loadedSourceBlockContext = "";
 onBeforeUnmount(() => {
-  ++sourceBlockRequestVersion;
+  invalidateSourceBlockLoads();
 });
-const sourceBlockContext = computed(() =>
-  JSON.stringify([
-    auth.user?.id,
-    selectedBuildId.value,
-    selectedAssetId.value,
-    selectedRecord.value?.record_id,
-    selectedRecord.value?.record_revision,
-    selectedRecord.value?.source_block_ids,
-    selectedRecord.value?.source_unit_ids,
-    selectedRecord.value?.source_spans,
-  ]),
-);
-async function refreshBlocks(context: string, requestVersion: number, explicitDemand = false) {
-  const buildId = selectedBuildId.value;
-  const assetId = selectedAssetId.value;
-  const record = selectedRecord.value;
-  const recordId = record?.record_id;
-  const ids = [
-    ...(record?.source_block_ids || []),
-    ...(record?.source_unit_ids || []),
-    ...((record?.source_spans || [])
-      .map((span) => span.source_unit_id || span.block_id)
-      .filter(Boolean) as string[]),
-  ]
-    .map(String)
-    .filter((id, index, all) => all.indexOf(id) === index);
-  if (!selectedAssetId.value || !ids.length) {
-    sourceBlocks.value = [];
-    loadedSourceBlockContext = context;
-    return;
-  }
-  const result = await corpusBuilderApi.blocks(assetId, 0, Math.min(1000, ids.length), ids);
-  if (
-    selectedBuildId.value === buildId &&
-    selectedAssetId.value === assetId &&
-    selectedRecord.value?.record_id === recordId &&
-    sourceBlockContext.value === context &&
-    (sourceBlocksActive.value || explicitDemand) &&
-    sourceBlockRequestVersion === requestVersion
-  ) {
-    sourceBlocks.value = result.items;
-    loadedSourceBlockContext = context;
-  }
-}
-watch(
-  [sourceBlocksActive, sourceBlockContext],
-  ([active, context], previous) => {
-    const requestVersion = ++sourceBlockRequestVersion;
-    if (context !== previous?.[1]) {
-      sourceBlocks.value = [];
-      loadedSourceBlockContext = "";
-    }
-    if (!active || loadedSourceBlockContext === context) return;
-    void refreshBlocks(context, requestVersion).catch((exc: unknown) => {
-      if (sourceBlockRequestVersion === requestVersion && sourceBlocksActive.value)
-        setMessage(exc instanceof Error ? exc.message : String(exc), "error");
-    });
-  },
-  { immediate: true },
-);
 async function ensureReviewHydrated(preferredId = "") {
   if (!selectedBuildId.value || !currentBuild.value || awaitingManifestReview.value) return;
   const expected = Number(
@@ -3001,7 +2505,7 @@ onMounted(() => {
 onDeactivated(() => {
   suspendedByWorkspace = true;
   ++routeReviewRequest;
-  ++sourceBlockRequestVersion;
+  invalidateSourceBlockLoads();
   detachReviewShortcut();
   cancelReviewHydrationRetry();
   stopPolling();
@@ -3032,9 +2536,6 @@ const detailsOpen = ref(false);
 const historyOpen = ref(false);
 const detailsDockHost = ref<HTMLElement | null>(null);
 const detailsDockTarget = ref<HTMLElement | null>(null);
-const currentWarnings = computed(() =>
-  currentBuild.value ? openBuildWarnings(currentBuild.value) : [],
-);
 let detailsObserver: ResizeObserver | undefined;
 onMounted(() => {
   const host = detailsDockHost.value;
@@ -3049,58 +2550,22 @@ onMounted(() => {
   update();
 });
 onBeforeUnmount(() => detailsObserver?.disconnect());
-let warningRequest = 0;
-async function reviewWarning(recordId: string) {
-  const buildId = currentBuild.value?.build_id;
-  if (
-    !buildId ||
-    busy.value ||
-    editingText.value ||
-    metadataEditorDirty.value ||
-    advancedMetadataDirty.value
-  )
-    return;
-  if (
-    !currentWarningRecordIds(
-      currentWarnings.value,
-      currentBuild.value?.metadata_issue_summary,
-    ).includes(recordId)
-  )
-    return;
-  const request = ++warningRequest;
-  const selectionVersion = reviewRecords.getSelectionVersion();
-  try {
-    const records = await corpusReviewReads.records(buildId, [recordId]);
-    if (
-      request !== warningRequest ||
-      currentBuild.value?.build_id !== buildId ||
-      reviewRecords.getSelectionVersion() !== selectionVersion
-    )
-      return;
-    const record = records.find((item) => item.record_id === recordId);
-    if (!record) throw new Error(i18n.t("pdf_corpus.warning_record_unavailable"));
-    if (editingText.value || metadataEditorDirty.value || advancedMetadataDirty.value) return;
-    await recordSaveQueue.waitForAll();
-    if (
-      request !== warningRequest ||
-      currentBuild.value?.build_id !== buildId ||
-      reviewRecords.getSelectionVersion() !== selectionVersion
-    )
-      return;
-    reviewRequested.value = true;
-    await selectRecord(record);
-    reviewInspectorTab.value = "metadata";
-    detailsPanel.value?.close();
-    switchWorkspace("review");
-  } catch {
-    if (
-      request === warningRequest &&
-      currentBuild.value?.build_id === buildId &&
-      reviewRecords.getSelectionVersion() === selectionVersion
-    )
-      setMessage(i18n.t("pdf_corpus.warning_record_unavailable"), "error");
-  }
-}
+const { currentWarnings, acknowledgeBuildWarnings, reviewWarning } = useCorpusBuildWarnings({
+  currentBuild,
+  busy,
+  editingText,
+  metadataEditorDirty,
+  advancedMetadataDirty,
+  reviewRequested,
+  reviewInspectorTab,
+  getSelectionVersion: reviewRecords.getSelectionVersion,
+  waitForRecordSaves: () => recordSaveQueue.waitForAll(),
+  selectRecord,
+  closeDetailsPanel: () => detailsPanel.value?.close(),
+  switchWorkspace,
+  setMessage,
+  t: (key, fallback) => i18n.t(key, fallback),
+});
 
 defineExpose({
   saveTextFromFocus,

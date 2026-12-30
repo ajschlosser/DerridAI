@@ -18,10 +18,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 <script setup lang="ts">
 import { toast } from "../composables/notifications";
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { searchWorkspace } from "../domain/sharedSearchWorkspace";
-import { label as compatibilityFieldLabel } from "../domain/sharedRecordHelpers";
 import { setSearchQueryDraft, updateSearchQuery } from "../domain/sharedSearchQuery";
 import { openDatabaseCreationFromResearch } from "../domain/databaseCreationRequest";
 import { useI18nStore } from "../stores/i18n";
@@ -37,17 +36,13 @@ import { corpusState } from "../state/workspaceState";
 import AppIcon from "../components/AppIcon.vue";
 import AccessibleEmptyState from "../components/AccessibleEmptyState.vue";
 import UiLoadingState from "../components/ui/UiLoadingState.vue";
-import CitationMenu from "../components/CitationMenu.vue";
-import SearchResultLayoutSwitcher from "../components/SearchResultLayoutSwitcher.vue";
 import SearchWorkspaceHeader from "../components/search/SearchWorkspaceHeader.vue";
 import SearchFacetPanel from "../components/search/SearchFacetPanel.vue";
 import SearchAdvancedFilters from "../components/search/SearchAdvancedFilters.vue";
 import SearchSelectionBar from "../components/search/SearchSelectionBar.vue";
-import HighlightedText from "../components/search/HighlightedText.vue";
+import SearchResultsPanel from "../components/search/SearchResultsPanel.vue";
 import UiTableColumnsDialog from "../components/ui/UiTableColumnsDialog.vue";
 import type {
-  RecentSearchEntry,
-  SavedSearchView,
   SearchFilter,
   SearchLayout,
   SearchMethod,
@@ -55,22 +50,9 @@ import type {
   SearchScope,
   SearchWorkspaceSnapshot,
 } from "../types/search";
-import UiMenu from "../components/ui/UiMenu.vue";
 import UiTooltip from "../components/ui/UiTooltip.vue";
-import {
-  metadataSchemasApi,
-  type MetadataSchema,
-  type SchemaSummary,
-} from "../api/metadataSchemas";
-import {
-  chosenFilterSchemaId,
-  defaultFilterSchemaId,
-  filterOpsForKind,
-  filterValueSuggestions,
-  resolveSearchFilterFields,
-  saveFilterSchemaOverride,
-  type SearchFilterFieldOption,
-} from "../domain/searchFilterSchema";
+import { useSavedSearches } from "../composables/useSavedSearches";
+import { useSearchFilterSchema } from "../composables/useSearchFilterSchema";
 import { forwardVerticalWheelToDocument } from "../composables/forwardVerticalWheelToDocument";
 
 const route = useRoute();
@@ -106,18 +88,8 @@ let searchTicket = 0;
 const query = ref("");
 const facetDrawerOpen = ref(false);
 const columnsDialog = ref<{ open: () => void; close: () => void } | null>(null);
-const viewsDialog = ref<HTMLDialogElement | null>(null);
-const saveDialog = ref<HTMLDialogElement | null>(null);
 const advancedOpen = ref(false);
-const newFilterField = ref("work");
-const newFilterOp = ref("eq");
-const newFilterValue = ref("");
-const saveViewName = ref("");
-const savedViews = ref<SavedSearchView[]>([]);
-const recentSearches = ref<RecentSearchEntry[]>([]);
 const draftColumns = ref<string[]>([]);
-const expandedText = reactive(new Set<string>());
-const columnWidths = reactive<Record<string, number>>(loadColumnWidths());
 let localSearchTimer = 0;
 let recentTimer = 0;
 let browserHistoryNavigation = false;
@@ -139,13 +111,6 @@ const resultKeys = computed(
       .filter((result) => result.kind === "workspace")
       .map((result) => result.key) || [],
 );
-const pageAllSelected = computed(
-  () =>
-    Boolean(resultKeys.value.length) &&
-    snapshot.value?.results
-      .filter((result) => result.kind === "workspace")
-      .every((result) => result.selected),
-);
 const activeFacetChips = computed(
   () =>
     snapshot.value?.facets.flatMap((facet) =>
@@ -162,20 +127,6 @@ const activeFacetChips = computed(
 const hasFilters = computed(() =>
   Boolean(activeFacetChips.value.length || snapshot.value?.filters.length),
 );
-/** Set only when the corpus-database search itself failed; its zero results are not a count. */
-const searchErrorMessage = computed(() =>
-  databaseMode.value ? snapshot.value?.search_error || "" : "",
-);
-const resultsArePrevious = computed(
-  () => databaseMode.value && shownQuery.value !== null && shownQuery.value !== query.value.trim(),
-);
-const resultSummary = computed(() => {
-  if (searchErrorMessage.value) return i18n.t("search.result_count_unavailable");
-  const total = snapshot.value?.total || 0;
-  return total === 1
-    ? i18n.tf("search.result_count_one", { count: total.toLocaleString(i18n.locale) })
-    : i18n.tf("search.result_count_many", { count: total.toLocaleString(i18n.locale) });
-});
 const searchPlaceholder = computed(() =>
   databaseMode.value ? i18n.t("search.database_placeholder") : i18n.t("search.loaded_placeholder"),
 );
@@ -184,108 +135,20 @@ function searchMethodHelp(method: SearchMethod) {
   if (method === "filter") return i18n.t("search.filter_only_help");
   return i18n.t("search.similarity_help");
 }
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- SA-13: preserve legacy setup binding until its owning workflow is extracted.
-const selectedColumnKeys = computed(
-  () => snapshot.value?.columns.map((column) => column.key) || [],
-);
-const schemaSummaries = ref<SchemaSummary[]>([]);
-const schemaCache = ref<Record<string, MetadataSchema>>({});
-const filterSchemaId = ref(defaultFilterSchemaId());
-const associatedSchemaId = computed(
-  () =>
-    snapshot.value?.stores.find((item) => item.name === snapshot.value?.active_store)?.schema_id ||
-    defaultFilterSchemaId(),
-);
-const schemaFilterFields = computed<SearchFilterFieldOption[]>(() => {
-  const store = snapshot.value?.stores.find((item) => item.name === snapshot.value?.active_store);
-  const schema = schemaCache.value[filterSchemaId.value] || null;
-  return resolveSearchFilterFields({
-    schema,
-    collectionFields: store?.filter_fields || [],
-    availableFields: snapshot.value?.filter_fields.map((field) => field.key) || [],
-    labels: (key) =>
-      snapshot.value?.filter_fields.find((field) => field.key === key)?.label ||
-      compatibilityFieldLabel(key),
-    database: databaseMode.value,
-  });
-});
-const sortOptions = computed(() => {
-  const base = [
-    { key: "work", label: i18n.t("field.work") },
-    { key: "page_start", label: i18n.t("field.page_start") },
-    { key: "record_id", label: i18n.t("field.record_id") },
-  ];
-  if (databaseMode.value) base.unshift({ key: "similarity", label: i18n.t("search.relevance") });
-  return base;
-});
-const sortMenuItems = computed(() =>
-  sortOptions.value.map((item) => ({
-    id: item.key,
-    label: item.label,
-    checked: snapshot.value?.sort.key === item.key,
-  })),
-);
-const activeSortLabel = computed(
-  () =>
-    sortOptions.value.find((item) => item.key === snapshot.value?.sort.key)?.label ||
-    i18n.t("search.sort"),
-);
-function sortState(key: string) {
-  if (snapshot.value?.sort.key !== key) return "none";
-  return snapshot.value.sort.dir > 0 ? "ascending" : "descending";
-}
-
-function loadColumnWidths() {
-  try {
-    return JSON.parse(localStorage.getItem("derridai.search.columnWidths.v1") || "{}") || {};
-  } catch {
-    return {};
-  }
-}
-function persistColumnWidths() {
-  try {
-    localStorage.setItem("derridai.search.columnWidths.v1", JSON.stringify(columnWidths));
-  } catch {
-    // Browser storage is a convenience only; quota/privacy failures must not block Search.
-  }
-}
-function loadSavedState() {
-  try {
-    savedViews.value =
-      JSON.parse(
-        localStorage.getItem(accountStorageKey("derridai.search.savedViews.v1")) || "[]",
-      ) || [];
-  } catch {
-    savedViews.value = [];
-  }
-  try {
-    recentSearches.value =
-      JSON.parse(localStorage.getItem(accountStorageKey("derridai.search.recent.v1")) || "[]") ||
-      [];
-  } catch {
-    recentSearches.value = [];
-  }
-}
-function persistSavedViews() {
-  try {
-    localStorage.setItem(
-      accountStorageKey("derridai.search.savedViews.v1"),
-      JSON.stringify(savedViews.value.slice(0, 40)),
-    );
-  } catch {
-    // Browser storage is a convenience only; quota/privacy failures must not block Search.
-  }
-}
-function persistRecent() {
-  try {
-    localStorage.setItem(
-      accountStorageKey("derridai.search.recent.v1"),
-      JSON.stringify(recentSearches.value.slice(0, 12)),
-    );
-  } catch {
-    // Browser storage is a convenience only; quota/privacy failures must not block Search.
-  }
-}
+const {
+  schemaSummaries,
+  filterSchemaId,
+  newFilterField,
+  newFilterOp,
+  newFilterValue,
+  associatedSchemaId,
+  schemaFilterFields,
+  syncFilterSchema,
+  changeFilterSchema,
+  filterOps,
+  onFilterFieldChange,
+  suggestionsFor,
+} = useSearchFilterSchema({ snapshot, databaseMode });
 
 function accessWithdrawn(cause: unknown) {
   return (
@@ -407,10 +270,23 @@ async function clearQuery() {
   }
   await load({ refresh: false, autoRun: false });
 }
-async function updateMmrOption(key: "fetch_k" | "lambda_mult", value: number) {
-  searchWorkspace.setSearchMmrOptions({ [key]: value });
-  await load({ refresh: false, autoRun: false });
+/**
+ * Builds one of the view's uniform workspace commands: apply the workspace
+ * mutation, then re-read the snapshot so the view renders the new state.
+ * The re-read turns off the optional store refresh and the automatic
+ * database search: the mutation already describes the search state the
+ * reviewer asked for, and re-running either step would do work the command
+ * did not ask for.
+ */
+function workspaceCommand<A extends unknown[]>(apply: (...args: A) => void) {
+  return async (...args: A) => {
+    apply(...args);
+    await load({ refresh: false, autoRun: false });
+  };
 }
+const updateMmrOption = workspaceCommand((key: "fetch_k" | "lambda_mult", value: number) =>
+  searchWorkspace.setSearchMmrOptions({ [key]: value }),
+);
 async function changeScope(next: SearchScope) {
   searchTicket += 1;
   searchPhase.value = "idle";
@@ -422,22 +298,16 @@ async function changeScope(next: SearchScope) {
   if (next === "database" && !applied.has_database && applied.capabilities.can_manage_database)
     openDatabaseCreationFromResearch();
 }
-async function changeStore(value: string) {
-  searchWorkspace.setSearchStore(value);
-  await load({ refresh: false, autoRun: false });
-}
-async function changeMethod(value: SearchMethod) {
-  searchWorkspace.setSearchMethod(value);
-  await load({ refresh: false, autoRun: false });
-}
-async function changeLayout(value: SearchLayout) {
-  searchWorkspace.setSearchLayout(value);
-  await load({ refresh: false, autoRun: false });
-}
-async function changePageSize(value: number) {
-  searchWorkspace.setSearchPageSize(value);
-  await load({ refresh: false, autoRun: false });
-}
+const changeStore = workspaceCommand((value: string) => searchWorkspace.setSearchStore(value));
+const changeMethod = workspaceCommand((value: SearchMethod) =>
+  searchWorkspace.setSearchMethod(value),
+);
+const changeLayout = workspaceCommand((value: SearchLayout) =>
+  searchWorkspace.setSearchLayout(value),
+);
+const changePageSize = workspaceCommand((value: number) =>
+  searchWorkspace.setSearchPageSize(value),
+);
 async function changePage(page: number) {
   searchWorkspace.setSearchPage(page);
   await load({ refresh: false, autoRun: false });
@@ -445,21 +315,13 @@ async function changePage(page: number) {
     .querySelector(".search-results-panel")
     ?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
-async function sortBy(key: string) {
-  searchWorkspace.setSearchSort(key);
-  await load({ refresh: false, autoRun: false });
-}
-async function toggleFacet(field: string, value: string) {
-  searchWorkspace.toggleSearchFacet(field, value);
-  await load({ refresh: false, autoRun: false });
-}
-async function removeFacet(field: string, value: string) {
-  await toggleFacet(field, value);
-}
-async function clearFacets() {
-  searchWorkspace.clearSearchFacetFilters();
-  await load({ refresh: false, autoRun: false });
-}
+const sortBy = workspaceCommand((key: string) => searchWorkspace.setSearchSort(key));
+const toggleFacet = workspaceCommand((field: string, value: string) =>
+  searchWorkspace.toggleSearchFacet(field, value),
+);
+// Removing a facet chip deselects that value — the same toggle operation.
+const removeFacet = toggleFacet;
+const clearFacets = workspaceCommand(() => searchWorkspace.clearSearchFacetFilters());
 async function clearAll() {
   query.value = "";
   updateSearchQuery("", { replace: true });
@@ -484,79 +346,26 @@ async function addAdvancedFilter() {
   newFilterValue.value = "";
   await load({ refresh: false, autoRun: false });
 }
-async function removeAdvancedFilter(filter: SearchFilter) {
-  searchWorkspace.removeSearchAdvancedFilter(filter.id);
-  await load({ refresh: false, autoRun: false });
-}
-async function loadSchema(id: string) {
-  if (!id || schemaCache.value[id]) return schemaCache.value[id] || null;
-  try {
-    const schema = await metadataSchemasApi.get(id);
-    schemaCache.value = { ...schemaCache.value, [id]: schema };
-    return schema;
-  } catch {
-    return null;
-  }
-}
-async function syncFilterSchema(next: SearchWorkspaceSnapshot) {
-  try {
-    if (!schemaSummaries.value.length)
-      schemaSummaries.value = (await metadataSchemasApi.list()).items || [];
-  } catch {
-    schemaSummaries.value = [];
-  }
-  const store = next.stores.find((item) => item.name === next.active_store);
-  filterSchemaId.value = chosenFilterSchemaId({
-    store: next.active_store || "loaded",
-    associatedId: store?.schema_id,
-  });
-  await loadSchema(filterSchemaId.value);
-}
-async function changeFilterSchema(id: string) {
-  filterSchemaId.value = id || defaultFilterSchemaId();
-  saveFilterSchemaOverride(
-    snapshot.value?.active_store || "loaded",
-    filterSchemaId.value === defaultFilterSchemaId() ? "" : filterSchemaId.value,
-  );
-  await loadSchema(filterSchemaId.value);
-  if (!schemaFilterFields.value.some((field) => field.key === newFilterField.value))
-    newFilterField.value = schemaFilterFields.value[0]?.key || "";
-}
-function filterOps(field: string) {
-  const kind = schemaFilterFields.value.find((item) => item.key === field)?.kind || "text";
-  return filterOpsForKind(kind, { database: databaseMode.value, method: snapshot.value?.method });
-}
-function onFilterFieldChange() {
-  const ops = filterOps(newFilterField.value);
-  if (!ops.some(([value]) => value === newFilterOp.value)) newFilterOp.value = ops[0]?.[0] || "eq";
-  newFilterValue.value = "";
-}
-function suggestionsFor(field: string) {
-  const descriptor = schemaFilterFields.value.find((item) => item.key === field);
-  return filterValueSuggestions(descriptor, snapshot.value?.filter_suggestions[field] || []);
-}
+const removeAdvancedFilter = workspaceCommand((filter: SearchFilter) =>
+  searchWorkspace.removeSearchAdvancedFilter(filter.id),
+);
 
 async function resultAction(result: SearchResult, action: string) {
   await searchWorkspace.searchResultAction(result.key, action);
   if (action === "evidence" || action === "select") await load({ refresh: false, autoRun: false });
 }
-async function toggleResultSelected(result: SearchResult, selected: boolean) {
-  searchWorkspace.setSearchResultSelected(result.key, selected);
-  await load({ refresh: false, autoRun: false });
-}
-async function togglePageSelected(selected: boolean) {
-  searchWorkspace.setSearchPageSelected(resultKeys.value, selected);
-  await load({ refresh: false, autoRun: false });
-}
+const toggleResultSelected = workspaceCommand((result: SearchResult, selected: boolean) =>
+  searchWorkspace.setSearchResultSelected(result.key, selected),
+);
+const togglePageSelected = workspaceCommand((selected: boolean) =>
+  searchWorkspace.setSearchPageSelected(resultKeys.value, selected),
+);
 async function selectionAction(action: string) {
   searchWorkspace.runSearchSelectionAction(action);
   if (action === "clear") searchWorkspace.clearSearchSelection();
   await load({ refresh: false, autoRun: false });
 }
-async function clearSelection() {
-  searchWorkspace.clearSearchSelection();
-  await load({ refresh: false, autoRun: false });
-}
+const clearSelection = workspaceCommand(() => searchWorkspace.clearSearchSelection());
 
 function openColumns() {
   if (!snapshot.value) return;
@@ -564,10 +373,7 @@ function openColumns() {
   columnsDialog.value?.open();
 }
 // The columns dialog closes itself when its choice is applied.
-async function saveColumns() {
-  searchWorkspace.setSearchColumns(draftColumns.value);
-  await load({ refresh: false, autoRun: false });
-}
+const saveColumns = workspaceCommand(() => searchWorkspace.setSearchColumns(draftColumns.value));
 // Reset restores the default columns (an empty choice) and closes the dialog.
 async function resetColumns() {
   searchWorkspace.setSearchColumns([]);
@@ -575,157 +381,37 @@ async function resetColumns() {
   await load({ refresh: false, autoRun: false });
 }
 
-function openSavedViews() {
-  loadSavedState();
-  viewsDialog.value?.showModal();
-  void nextTick(() => viewsDialog.value?.querySelector<HTMLElement>("button")?.focus());
-}
-function closeSavedViews() {
-  viewsDialog.value?.close();
-}
-function openSaveView() {
-  saveViewName.value = "";
-  saveDialog.value?.showModal();
-  void nextTick(() => saveDialog.value?.querySelector<HTMLInputElement>("input")?.focus());
-}
-function closeSaveView() {
-  saveDialog.value?.close();
-}
-function saveCurrentView() {
-  const name = saveViewName.value.trim();
-  if (!name) return;
-  const href = searchWorkspace.getSearchShareHref();
-  const now = new Date().toISOString();
-  const existing = savedViews.value.find(
-    (item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase(),
-  );
-  if (existing) {
-    existing.href = href;
-    existing.updated_at = now;
-  } else
-    savedViews.value.unshift({
-      id: crypto.randomUUID(),
-      name,
-      href,
-      created_at: now,
-      updated_at: now,
-    });
-  persistSavedViews();
-  closeSaveView();
-  toast(i18n.t("search.view_saved"), { tone: "success" });
-}
-async function openSavedView(view: SavedSearchView | RecentSearchEntry) {
-  viewsDialog.value?.close();
+const {
+  saveViewName,
+  savedViews,
+  recentSearches,
+  viewsDialog,
+  saveDialog,
+  loadSavedState,
+  openSavedViews,
+  closeSavedViews,
+  openSaveView,
+  closeSaveView,
+  saveCurrentView,
+  openSavedView,
+  removeSavedView,
+  copyLink,
+  recordRecentSearch,
+  onDialogCancel,
+} = useSavedSearches({
+  accountStorageKey,
+  snapshot,
+  query,
+  hasFilters,
+  restoreSavedView,
+});
+
+async function restoreSavedView(href: string) {
   searchTicket += 1;
   searchPhase.value = "idle";
   // A restored view describes a different search; its results are not yet known.
   shownQuery.value = null;
-  await readSnapshot(() => Promise.resolve(searchWorkspace.restoreSearchViewFromHref(view.href)));
-}
-function removeSavedView(id: string) {
-  savedViews.value = savedViews.value.filter((item) => item.id !== id);
-  persistSavedViews();
-}
-async function copyLink() {
-  try {
-    await navigator.clipboard.writeText(searchWorkspace.getSearchShareHref());
-    toast(i18n.t("search.link_copied"), { tone: "success" });
-  } catch (exc) {
-    toast(exc instanceof Error ? exc.message : String(exc), { tone: "danger" });
-  }
-}
-function recordRecentSearch() {
-  if (!snapshot.value) return;
-  const q = query.value.trim();
-  if (!q && !hasFilters.value) return;
-  const href = searchWorkspace.getSearchShareHref();
-  const entry: RecentSearchEntry = {
-    id: crypto.randomUUID(),
-    query: q || i18n.t("search.filtered_view"),
-    scope: snapshot.value.scope,
-    method: snapshot.value.method,
-    href,
-    created_at: new Date().toISOString(),
-  };
-  recentSearches.value = [
-    entry,
-    ...recentSearches.value.filter((item) => item.href !== href),
-  ].slice(0, 12);
-  persistRecent();
-}
-
-function displayValue(value: unknown) {
-  if (value == null || value === "") return "—";
-  if (Array.isArray(value)) return value.join(", ");
-  if (typeof value === "object") return JSON.stringify(value);
-  if (typeof value === "boolean") return value ? i18n.t("runtime.yes") : i18n.t("runtime.no");
-  return String(value);
-}
-function columnValue(result: SearchResult, key: string) {
-  if (key === "__file") return result.file_name || "—";
-  if (key === "page_start") return result.page_span || "—";
-  if (key === "text") return result.text;
-  if (key === "__db_status") return result.db_status?.label || i18n.t("search.db_in_database");
-  return result.record[key];
-}
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- SA-13: preserve legacy setup binding until its owning workflow is extracted.
-function columnLabel(key: string) {
-  return snapshot.value?.available_columns.find((column) => column.key === key)?.label || key;
-}
-function columnStyle(key: string) {
-  if (!databaseMode.value) return undefined;
-  const width = columnWidths[key];
-  return width
-    ? {
-        width: `${width}px`,
-        minWidth: `${width}px`,
-        maxWidth: key === "text" ? `${Math.max(width, 260)}px` : undefined,
-      }
-    : undefined;
-}
-function clampColumnWidth(key: string, width: number) {
-  return Math.max(key === "text" ? 260 : 96, Math.min(900, width));
-}
-function startResize(event: PointerEvent, key: string) {
-  event.preventDefault();
-  event.stopPropagation();
-  const th = (event.currentTarget as HTMLElement).closest("th") as HTMLElement | null;
-  if (!th) return;
-  const startX = event.clientX,
-    startWidth = th.getBoundingClientRect().width;
-  const move = (moveEvent: PointerEvent) => {
-    columnWidths[key] = clampColumnWidth(key, startWidth + (moveEvent.clientX - startX));
-  };
-  const stop = () => {
-    window.removeEventListener("pointermove", move);
-    persistColumnWidths();
-  };
-  window.addEventListener("pointermove", move);
-  window.addEventListener("pointerup", stop, { once: true });
-}
-function resizeColumnFromKeyboard(event: KeyboardEvent, key: string) {
-  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-  const th = (event.currentTarget as HTMLElement).closest("th") as HTMLElement | null;
-  if (!th) return;
-  event.preventDefault();
-  event.stopPropagation();
-  const currentWidth = columnWidths[key] ?? th.getBoundingClientRect().width;
-  const step = event.shiftKey ? 40 : 12;
-  columnWidths[key] = clampColumnWidth(
-    key,
-    currentWidth + (event.key === "ArrowRight" ? step : -step),
-  );
-  persistColumnWidths();
-}
-function toggleText(key: string) {
-  expandedText.has(key) ? expandedText.delete(key) : expandedText.add(key);
-}
-function similarityPercent(result: SearchResult) {
-  return result.similarity == null ? null : Math.round(result.similarity * 100);
-}
-function onDialogCancel(event: Event, dialog: HTMLDialogElement | null) {
-  event.preventDefault();
-  dialog?.close();
+  await readSnapshot(() => Promise.resolve(searchWorkspace.restoreSearchViewFromHref(href)));
 }
 
 function onBrowserHistoryNavigation() {
@@ -1153,421 +839,21 @@ onBeforeUnmount(() => {
             />
           </div>
 
-          <section
-            class="search-results-panel"
-            aria-labelledby="search-results-title"
-            :aria-busy="searchPhase !== 'idle'"
-          >
-            <div class="search-results-toolbar">
-              <div class="search-results-count">
-                <span class="section-label">{{ i18n.t("search.results") }}</span>
-                <h2 id="search-results-title">{{ resultSummary }}</h2>
-                <p v-if="databaseMode && snapshot.search_has_run">
-                  {{ i18n.t("search.database_result_note") }}
-                </p>
-              </div>
-              <div class="search-results-controls">
-                <UiMenu
-                  class="search-sort-menu"
-                  :label="`${i18n.t('search.sort')}: ${activeSortLabel}`"
-                  :items="sortMenuItems"
-                  align="end"
-                  :menu-label="i18n.t('search.sort')"
-                  @select="sortBy"
-                />
-                <SearchResultLayoutSwitcher
-                  :model-value="snapshot.layout"
-                  @update:model-value="changeLayout"
-                />
-                <button type="button" class="btn" @click="openColumns">
-                  <AppIcon name="list" />{{ i18n.t("records.columns") }}
-                </button>
-                <label class="search-page-size"
-                  ><span class="sr-only">{{ i18n.t("search.results_per_page") }}</span
-                  ><select
-                    class="control"
-                    :value="snapshot.page_size"
-                    @change="changePageSize(Number(($event.target as HTMLSelectElement).value))"
-                  >
-                    <option v-for="size in [25, 50, 100, 250]" :key="size" :value="size">
-                      {{ size }} / {{ i18n.t("search.page") }}
-                    </option>
-                  </select></label
-                >
-              </div>
-            </div>
-
-            <div v-if="searchPhase === 'pending'" class="search-results-loading">
-              <UiLoadingState :label="i18n.t('search.searching')" />
-            </div>
-            <template v-else>
-              <UiLoadingState
-                v-if="searchPhase === 'refreshing'"
-                variant="inline"
-                :label="i18n.t('search.searching')"
-              />
-              <div v-if="searchErrorMessage" class="info error search-results-status" role="alert">
-                <p>{{ i18n.tf("search.search_failed", { message: searchErrorMessage }) }}</p>
-                <button type="button" class="btn" @click="runSearch()">
-                  {{ i18n.t("ui.retry") }}
-                </button>
-              </div>
-              <p v-else-if="resultsArePrevious" class="note search-results-identity">
-                {{ i18n.tf("search.results_previous_query", { query: shownQuery || "" }) }}
-              </p>
-              <template v-if="!searchErrorMessage">
-                <AccessibleEmptyState
-                  v-if="databaseMode && !snapshot.has_database"
-                  icon="database"
-                  icon-tone="neutral"
-                  :title="i18n.t('search.no_database_title')"
-                  :description="i18n.t('search.no_database_help')"
-                /><AccessibleEmptyState
-                  v-else-if="!snapshot.results.length && databaseMode && !snapshot.search_has_run"
-                  icon="search"
-                  icon-tone="neutral"
-                  :title="i18n.t('search.ready_title')"
-                  :description="i18n.t('search.ready_help')"
-                />
-                <AccessibleEmptyState
-                  v-else-if="!snapshot.results.length"
-                  icon="search"
-                  icon-tone="neutral"
-                  :title="i18n.t('search.no_results')"
-                  :description="i18n.t('search.no_results_help')"
-                />
-
-                <div v-else-if="snapshot.layout === 'cards'" class="search-result-cards">
-                  <article
-                    v-for="result in snapshot.results"
-                    :key="result.key"
-                    class="search-result-card"
-                    :class="{ selected: result.selected }"
-                  >
-                    <header>
-                      <div>
-                        <span class="section-label">{{ result.record_id }}</span>
-                        <h3>{{ result.work || i18n.t("works.untitled") }}</h3>
-                      </div>
-                      <UiTooltip
-                        v-if="databaseMode && similarityPercent(result) != null"
-                        :text="i18n.t('search.similarity_explanation')"
-                        trigger-mode="content"
-                        placement="bottom"
-                      >
-                        <span class="search-relevance-badge"
-                          >{{ i18n.t("search.relevance") }} {{ similarityPercent(result) }}</span
-                        >
-                      </UiTooltip>
-                    </header>
-                    <div class="search-result-meta">
-                      <span v-if="result.page_span"
-                        >{{ i18n.t("record.page") }} {{ result.page_span }}</span
-                      ><span v-if="result.record.document_author">{{
-                        displayValue(result.record.document_author)
-                      }}</span
-                      ><span v-if="result.db_status" :class="['db-status', result.db_status.kind]"
-                        ><i></i>{{ result.db_status.label }}</span
-                      >
-                    </div>
-                    <p class="search-card-text" :class="{ expanded: expandedText.has(result.key) }">
-                      <HighlightedText :text="result.text" :query="query" />
-                    </p>
-                    <button
-                      v-if="result.text.length > 520"
-                      type="button"
-                      class="search-expand-text"
-                      @click="toggleText(result.key)"
-                    >
-                      {{
-                        expandedText.has(result.key)
-                          ? i18n.t("search.show_less")
-                          : i18n.t("search.show_more")
-                      }}
-                    </button>
-                    <div v-if="result.match_reasons.length" class="search-why-result">
-                      <span>{{ i18n.t("search.why_result") }}</span
-                      ><span
-                        v-for="reason in result.match_reasons"
-                        :key="reason"
-                        class="metadata-result-pill"
-                        >{{ reason }}</span
-                      >
-                    </div>
-                    <footer>
-                      <label
-                        v-if="result.kind === 'workspace' && snapshot.capabilities.can_select"
-                        class="search-card-select"
-                        ><input
-                          type="checkbox"
-                          :checked="result.selected"
-                          @change="
-                            toggleResultSelected(
-                              result,
-                              ($event.target as HTMLInputElement).checked,
-                            )
-                          "
-                        /><span>{{ i18n.t("search.select_record") }}</span></label
-                      >
-                      <div class="search-record-actions">
-                        <button type="button" class="btn" @click="resultAction(result, 'open')">
-                          {{
-                            result.kind === "database" && !snapshot.is_researcher
-                              ? i18n.t("ui.edit")
-                              : i18n.t("record.open")
-                          }}</button
-                        ><button
-                          v-if="result.evidence_available"
-                          type="button"
-                          class="btn"
-                          :class="{ soft: result.evidence_selected }"
-                          @click="resultAction(result, 'evidence')"
-                        >
-                          <AppIcon :name="result.evidence_selected ? 'check' : 'plus'" />{{
-                            result.evidence_selected
-                              ? i18n.t("ui.selected")
-                              : i18n.t("ui.add_evidence")
-                          }}</button
-                        ><CitationMenu
-                          @inline="resultAction(result, 'citation-inline')"
-                          @full="resultAction(result, 'citation-full')"
-                        />
-                      </div>
-                    </footer>
-                  </article>
-                </div>
-
-                <div
-                  v-else
-                  class="search-table-scroll ui-table-scroll"
-                  tabindex="0"
-                  role="region"
-                  :aria-label="i18n.t('search.results_table_scroll')"
-                >
-                  <table
-                    class="search-results-table ui-table"
-                    :class="[
-                      snapshot.layout === 'roomy' ? 'roomy' : 'compact',
-                      {
-                        'can-select': snapshot.capabilities.can_select,
-                        'database-search-table': databaseMode,
-                      },
-                    ]"
-                  >
-                    <caption class="sr-only">
-                      {{
-                        resultSummary
-                      }}
-                    </caption>
-                    <thead>
-                      <tr>
-                        <th
-                          v-if="snapshot.capabilities.can_select"
-                          class="search-select-column ui-table-sticky-start"
-                          scope="col"
-                        >
-                          <input
-                            type="checkbox"
-                            :checked="pageAllSelected"
-                            :aria-label="i18n.t('search.select_page')"
-                            @change="
-                              togglePageSelected(($event.target as HTMLInputElement).checked)
-                            "
-                          />
-                        </th>
-                        <th
-                          v-for="column in snapshot.columns"
-                          :key="column.key"
-                          scope="col"
-                          :aria-sort="
-                            column.key !== '__db_status' ? sortState(column.key) : undefined
-                          "
-                          :class="[
-                            `search-col-${column.key.replaceAll('_', '-')}`,
-                            { 'sticky-status ui-table-sticky-start': column.key === '__db_status' },
-                          ]"
-                          :style="columnStyle(column.key)"
-                        >
-                          <button
-                            v-if="column.key !== '__db_status'"
-                            type="button"
-                            class="search-sort-header"
-                            @click="sortBy(column.key)"
-                          >
-                            {{ column.label
-                            }}<span v-if="snapshot.sort.key === column.key" aria-hidden="true">{{
-                              snapshot.sort.dir > 0 ? "↑" : "↓"
-                            }}</span></button
-                          ><span v-else>{{ column.label }}</span
-                          ><button
-                            v-if="databaseMode"
-                            type="button"
-                            class="search-column-resizer"
-                            :aria-label="i18n.tf('search.resize_column', { column: column.label })"
-                            aria-keyshortcuts="ArrowLeft ArrowRight"
-                            @pointerdown="startResize($event, column.key)"
-                            @keydown="resizeColumnFromKeyboard($event, column.key)"
-                          ></button>
-                        </th>
-                        <th class="search-actions-column ui-table-sticky-end" scope="col">
-                          {{ i18n.t("ui.actions") }}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      <tr
-                        v-for="result in snapshot.results"
-                        :key="result.key"
-                        :class="{ selected: result.selected }"
-                      >
-                        <td
-                          v-if="snapshot.capabilities.can_select"
-                          class="search-select-column ui-table-sticky-start"
-                        >
-                          <input
-                            type="checkbox"
-                            :checked="result.selected"
-                            :aria-label="
-                              i18n.tf('search.select_record_named', { record: result.record_id })
-                            "
-                            @change="
-                              toggleResultSelected(
-                                result,
-                                ($event.target as HTMLInputElement).checked,
-                              )
-                            "
-                          />
-                        </td>
-                        <td
-                          v-for="column in snapshot.columns"
-                          :key="column.key"
-                          :class="[
-                            `search-col-${column.key.replaceAll('_', '-')}`,
-                            {
-                              'sticky-status ui-table-sticky-start': column.key === '__db_status',
-                              'search-text-cell': column.key === 'text',
-                            },
-                          ]"
-                          :style="columnStyle(column.key)"
-                        >
-                          <template v-if="column.key === '__db_status'"
-                            ><span
-                              :class="['db-status', result.db_status?.kind || 'exists']"
-                              :title="result.db_status?.title"
-                              ><i></i
-                              >{{
-                                result.db_status?.label || i18n.t("search.db_in_database")
-                              }}</span
-                            ></template
-                          ><template v-else-if="column.key === 'needs_review'"
-                            ><span v-if="result.record.needs_review" class="review">{{
-                              i18n.t("record.needs_review")
-                            }}</span
-                            ><span v-else>—</span></template
-                          ><template v-else-if="column.key === 'text'"
-                            ><div
-                              class="search-table-text"
-                              :class="{ expanded: expandedText.has(result.key) }"
-                            >
-                              <HighlightedText :text="result.text" :query="query" />
-                            </div>
-                            <button
-                              v-if="result.text.length > 320"
-                              type="button"
-                              class="search-expand-text"
-                              @click="toggleText(result.key)"
-                            >
-                              {{
-                                expandedText.has(result.key)
-                                  ? i18n.t("search.show_less")
-                                  : i18n.t("search.show_more")
-                              }}
-                            </button>
-                            <div
-                              v-if="
-                                databaseMode &&
-                                (similarityPercent(result) != null || result.match_reasons.length)
-                              "
-                              class="search-inline-explanation"
-                            >
-                              <UiTooltip
-                                v-if="similarityPercent(result) != null"
-                                :text="i18n.t('search.similarity_explanation')"
-                                trigger-mode="content"
-                                placement="bottom"
-                              >
-                                <span class="search-relevance-mini"
-                                  >{{ i18n.t("search.relevance") }}
-                                  {{ similarityPercent(result) }}</span
-                                > </UiTooltip
-                              ><span v-for="reason in result.match_reasons" :key="reason">{{
-                                reason
-                              }}</span>
-                            </div></template
-                          ><template v-else>{{
-                            displayValue(columnValue(result, column.key))
-                          }}</template>
-                        </td>
-                        <td class="search-actions-column ui-table-sticky-end">
-                          <div class="search-record-actions">
-                            <button
-                              type="button"
-                              class="btn tiny"
-                              @click="resultAction(result, 'open')"
-                            >
-                              {{
-                                result.kind === "database" && !snapshot.is_researcher
-                                  ? i18n.t("ui.edit")
-                                  : i18n.t("research.open")
-                              }}</button
-                            ><button
-                              v-if="result.evidence_available"
-                              type="button"
-                              class="btn tiny"
-                              :class="{ soft: result.evidence_selected }"
-                              @click="resultAction(result, 'evidence')"
-                            >
-                              {{ result.evidence_selected ? "✓ " : ""
-                              }}{{ i18n.t("ui.add_evidence") }}</button
-                            ><CitationMenu
-                              compact
-                              @inline="resultAction(result, 'citation-inline')"
-                              @full="resultAction(result, 'citation-full')"
-                            />
-                          </div>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </template>
-            </template>
-
-            <nav
-              v-if="snapshot.pages > 1"
-              class="search-pagination"
-              :aria-label="i18n.t('search.pagination')"
-            >
-              <button
-                type="button"
-                class="btn"
-                :disabled="snapshot.page <= 1"
-                @click="changePage(snapshot.page - 1)"
-              >
-                ← {{ i18n.t("ui.previous") }}</button
-              ><span>{{
-                i18n.tf("search.page_of", { page: snapshot.page, pages: snapshot.pages })
-              }}</span
-              ><button
-                type="button"
-                class="btn"
-                :disabled="snapshot.page >= snapshot.pages"
-                @click="changePage(snapshot.page + 1)"
-              >
-                {{ i18n.t("ui.next") }} →
-              </button>
-            </nav>
-          </section>
+          <SearchResultsPanel
+            :snapshot="snapshot"
+            :query="query"
+            :shown-query="shownQuery"
+            :search-phase="searchPhase"
+            @sort="sortBy"
+            @layout="changeLayout"
+            @columns="openColumns"
+            @page-size="changePageSize"
+            @retry="runSearch"
+            @toggle-selected="toggleResultSelected"
+            @toggle-page-selected="togglePageSelected"
+            @result-action="resultAction"
+            @change-page="changePage"
+          />
         </section>
 
         <UiTableColumnsDialog
@@ -1739,21 +1025,15 @@ onBeforeUnmount(() => {
 .search-results-panel.search-placeholder-region {
   min-height: 320px;
 }
-.search-workspace-status,
-.search-results-status {
+.search-workspace-status {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
 }
-.search-workspace-status p,
-.search-results-status p {
+.search-workspace-status p {
   margin: 0;
-}
-.search-results-identity {
-  margin: 0;
-  padding-inline: var(--space-4);
 }
 .search-database-note {
   padding-bottom: 8px;
@@ -1774,115 +1054,6 @@ onBeforeUnmount(() => {
   gap: 12px 18px;
   padding-top: 16px;
 }
-.search-method-help {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  line-height: 1.55;
-}
-.search-results-loading {
-  min-height: 280px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 9px;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-.search-column-resizer {
-  position: absolute;
-  right: -12px;
-  top: 0;
-  width: 24px;
-  height: 100%;
-  border: 0;
-  background: transparent;
-  cursor: col-resize;
-  touch-action: none;
-}
-.search-column-resizer::after {
-  content: "";
-  position: absolute;
-  right: 11px;
-  top: 9px;
-  bottom: 9px;
-  width: 2px;
-  background: transparent;
-}
-.search-column-resizer:hover::after,
-.search-column-resizer:focus-visible::after {
-  background: var(--accent);
-}
-.search-expand-text {
-  min-height: 27px;
-  margin-top: 5px;
-  border: 0;
-  padding: 2px 0;
-  background: transparent;
-  color: var(--accent-fg);
-  font-size: 0.8125rem;
-  font-weight: 760;
-}
-.search-inline-explanation {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  margin-top: 7px;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-.search-inline-explanation > span {
-  padding: 2px 5px;
-  border-radius: 999px;
-  background: var(--soft);
-}
-.search-relevance-mini {
-  background: var(--blue-soft) !important;
-  color: var(--text-2) !important;
-  font-weight: 780;
-}
-.search-results-toolbar {
-  position: relative;
-  z-index: 80;
-  overflow: visible;
-}
-.search-sort-menu {
-  position: relative;
-  z-index: 81;
-}
-.search-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  padding: 13px 14px;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-.search-relevance-badge {
-  flex: 0 0 auto;
-  padding: 5px 8px;
-  border-radius: 999px;
-  background: var(--blue-soft);
-  color: var(--text-2);
-  font-size: 0.8125rem;
-  font-weight: 820;
-}
-.search-why-result {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  padding-top: 8px;
-  border-top: 1px solid var(--line);
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-.search-why-result > span:first-child {
-  font-weight: 780;
-  color: var(--text-2);
-}
 @media (max-width: 1050px) {
   .search-database-note {
     padding-bottom: 0;
@@ -1896,16 +1067,6 @@ onBeforeUnmount(() => {
 @media (max-width: 720px) {
   .search-method-grid {
     grid-template-columns: 1fr;
-  }
-}
-@media (max-width: 720px) {
-  .search-pagination {
-    justify-content: space-between;
-  }
-}
-@media (max-width: 720px) {
-  .search-pagination span {
-    font-size: 0.8125rem;
   }
 }
 </style>

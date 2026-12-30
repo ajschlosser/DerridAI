@@ -16,7 +16,7 @@
 
 from __future__ import annotations
 
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 from app.semantic_content_graph import build_semantic_content_graph
 
 

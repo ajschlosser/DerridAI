@@ -20,11 +20,12 @@ from __future__ import annotations
 
 import json
 
-from app import corpus_builder as cb
-from app import corpus_metadata_enrichment_execution as execution
-from app.corpus_models import CORPUS_PROFILES, PROFILE_VERSION
-from app.metadata_enrichment_benchmark import run_fixed_case
-from app.metadata_schema import default_schema
+from app.corpus import corpus_build_manager as cbm
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_metadata_enrichment_execution as execution
+from app.corpus.corpus_models import CORPUS_PROFILES, PROFILE_VERSION
+from app.metadata.metadata_enrichment_benchmark import run_fixed_case
+from app.metadata.metadata_schema import default_schema
 from pydantic import BaseModel
 
 
@@ -42,7 +43,7 @@ def test_actual_provider_attempt_characters_include_invalid_response(
         prompts.append(kwargs["prompt"])
         return next(replies)
 
-    monkeypatch.setattr(cb, "chat_complete", chat)
+    monkeypatch.setattr(cbm, "chat_complete", chat)
     manager = cb.PdfCorpusBuildManager(cb.PdfCorpusRepository(tmp_path / "repo"))
     counter = {}
     try:
@@ -156,7 +157,7 @@ def test_fixed_case_runs_real_enrichment_with_scripted_provider_and_safe_report(
             }
         )
 
-    monkeypatch.setattr(cb, "chat_complete", chat)
+    monkeypatch.setattr(cbm, "chat_complete", chat)
     schema = default_schema()
     case = {
         "case_id": "baseline-smoke",

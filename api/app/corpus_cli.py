@@ -29,7 +29,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from .config import APP_VERSION
-from .corpus_run_config import (
+from .corpus.corpus_run_config import (
     CorpusRunConfigV2,
     dump_run_config,
     load_run_config,

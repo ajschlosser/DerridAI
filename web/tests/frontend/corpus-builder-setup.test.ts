@@ -29,9 +29,9 @@ vi.mock("../../src/api/corpus", async (importOriginal) => {
     },
   };
 });
-import CorpusBuildReadiness from "../../src/components/CorpusBuildReadiness.vue";
-import CorpusExecutionSettings from "../../src/components/CorpusExecutionSettings.vue";
-import CorpusRecordSizingSettings from "../../src/components/CorpusRecordSizingSettings.vue";
+import CorpusBuildReadiness from "../../src/components/corpus-builder/CorpusBuildReadiness.vue";
+import CorpusExecutionSettings from "../../src/components/corpus-builder/CorpusExecutionSettings.vue";
+import CorpusRecordSizingSettings from "../../src/components/corpus-builder/CorpusRecordSizingSettings.vue";
 import DocumentStructureConfigurator from "../../src/components/DocumentStructureConfigurator.vue";
 import DocumentManifestEditor from "../../src/components/DocumentManifestEditor.vue";
 import CorpusTopologyPolicy from "../../src/components/corpus-builder/CorpusTopologyPolicy.vue";

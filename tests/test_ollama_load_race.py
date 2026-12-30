@@ -30,8 +30,8 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-from app import corpus_builder as cb
 from app import llm
+from app.corpus import corpus_builder as cb
 
 
 def manager(tmp_path: Path):

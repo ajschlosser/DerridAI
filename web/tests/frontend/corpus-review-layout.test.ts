@@ -19,7 +19,7 @@
 import { DOMWrapper, mount } from "@vue/test-utils";
 import { defineComponent, h } from "vue";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import CorpusActionMenu from "../../src/components/CorpusActionMenu.vue";
+import CorpusActionMenu from "../../src/components/corpus-builder/CorpusActionMenu.vue";
 import { usePdfCorpusPaneSizing } from "../../src/composables/usePdfCorpusPaneSizing";
 import { useSplitter } from "../../src/composables/useSplitter";
 

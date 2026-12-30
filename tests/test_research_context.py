@@ -19,12 +19,16 @@
 from __future__ import annotations
 
 import pytest
-from app.research_context import (
+from app.research.research_context import (
     ContextBudgetExceeded,
     ThreadContextPolicy,
     select_thread_context,
 )
-from app.research_thread_store import ResearchThreadStore, ThreadBusy, ThreadNotFound
+from app.research.research_thread_store import (
+    ResearchThreadStore,
+    ThreadBusy,
+    ThreadNotFound,
+)
 
 
 @pytest.fixture()
@@ -248,7 +252,7 @@ def test_semantic_unavailable_or_invalid_scores_use_declared_recent_fallback(his
 
 
 def test_missing_job_recovers_only_verified_owned_saved_answer(history):
-    from app.research_turn_results import saved_turn_result
+    from app.research.research_turn_results import saved_turn_result
     store, jobs, turns, current = history
     prior = turns[-1]
     record = {"record_id": prior["response_record_id"], "response_id": prior["research_run_id"],

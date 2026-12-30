@@ -22,9 +22,9 @@ import type { CorpusRecord, SourceBlock } from "../../api/corpus";
 import type { ProviderProfile } from "../../api/system";
 import { timeLabel } from "../../domain/sourceMedia";
 import { useI18nStore } from "../../stores/i18n";
-import CorpusBoundaryAdjudication from "../CorpusBoundaryAdjudication.vue";
-import CorpusRevisionHistory from "../CorpusRevisionHistory.vue";
-import CorpusSourceSummary from "../CorpusSourceSummary.vue";
+import CorpusBoundaryAdjudication from "./CorpusBoundaryAdjudication.vue";
+import CorpusRevisionHistory from "./CorpusRevisionHistory.vue";
+import CorpusSourceSummary from "./CorpusSourceSummary.vue";
 
 const props = defineProps<{
   record: CorpusRecord;

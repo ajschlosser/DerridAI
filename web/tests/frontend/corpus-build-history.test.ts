@@ -20,7 +20,7 @@
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
 import type { CorpusBuild } from "../../src/api/pdfCorpus";
-import CorpusBuildHistoryMenu from "../../src/components/CorpusBuildHistoryMenu.vue";
+import CorpusBuildHistoryMenu from "../../src/components/corpus-builder/CorpusBuildHistoryMenu.vue";
 const builds = [
   {
     build_id: "b1",

@@ -20,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import count
 
 import pytest
-from app.research_thread_store import (
+from app.research.research_thread_store import (
     ResearchThreadStore,
     ThreadBusy,
     ThreadNotFound,
@@ -34,7 +34,7 @@ def store(tmp_path, monkeypatch) -> ResearchThreadStore:
     origin = datetime(2026, 10, 17, tzinfo=UTC)
     ticks = count()
     monkeypatch.setattr(
-        "app.research_thread_store._iso_now",
+        "app.research.research_thread_store._iso_now",
         lambda: (origin + timedelta(seconds=next(ticks))).isoformat(),
     )
     return ResearchThreadStore(tmp_path / "system.sqlite3")

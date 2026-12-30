@@ -25,7 +25,7 @@ from test_boundary_suspects_and_undo import install
 
 
 def _manager(tmp_path: Path):
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     repo, build = install(tmp_path)
     return repo, build["build_id"], cb.PdfCorpusBuildManager(repo, max_workers=1)
@@ -135,7 +135,7 @@ def test_structural_units_conserve_text(tmp_path: Path):
 
 
 def test_unambiguous_evidence_is_remapped_to_one_successor():
-    from app.corpus_record_restructure import remap_evidence_bindings
+    from app.corpus.corpus_record_restructure import remap_evidence_bindings
 
     retiring = [{
         "record_id": "old",
@@ -160,7 +160,7 @@ def test_unambiguous_evidence_is_remapped_to_one_successor():
 
 
 def test_ambiguous_evidence_remap_is_not_auto_bound():
-    from app.corpus_record_restructure import remap_evidence_bindings
+    from app.corpus.corpus_record_restructure import remap_evidence_bindings
 
     retiring = [{
         "record_id": "old",

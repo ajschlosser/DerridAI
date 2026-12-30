@@ -17,7 +17,8 @@
 """Corpus Builder review reads for the GraphQL façade.
 
 Administrator-only, matching ``/api/pdf/*`` (route policy in ``middleware.py``).
-REST reaches the corpus repository directly (``routers/corpus.py``); the
+REST reaches the corpus repository directly (the corpus workspace routers
+in ``routers/``); the
 ``stored_*`` functions here are the GraphQL entry points over the same
 repository, reading its persisted reviewer-safe review-queue projections
 (``corpus_queue_projection``) instead of rescanning the build's Records.
@@ -28,10 +29,10 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from ..corpus_builder import pdf_corpus_repository
-from ..corpus_review_queue import QueueFilter
-from ..corpus_review_state import _decorate_review_state
-from ..corpus_reviewer_helpers import _present_for_reviewer
+from ..corpus.corpus_builder import pdf_corpus_repository
+from ..corpus.corpus_review_queue import QueueFilter
+from ..corpus.corpus_review_state import _decorate_review_state
+from ..corpus.corpus_reviewer_helpers import _present_for_reviewer
 from .access import AccessContext, NotFound, reviewer_scope
 
 # Mirrors REST's own page-size ceiling (``Query(..., le=200)`` on

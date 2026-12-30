@@ -53,7 +53,7 @@ from .pipelines.metadata_prefill import (
     resolve_prefill_plan,
 )
 from .semantic_identity import canonical_value_key
-from .source_embeddings import SourceEmbeddingProjection
+from .source.source_embeddings import SourceEmbeddingProjection
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ def _key(value: Any) -> str:
 
 def _allowed(schema: Any, field: str, value: Any) -> bool:
     """Would the schema accept ``value`` for ``field``? Closed vocabularies are enforced."""
-    from .corpus_metadata import DISCOURSE_ROLES, REGION_TYPES
+    from .corpus.corpus_metadata import DISCOURSE_ROLES, REGION_TYPES
 
     if value in (None, "", []):
         return False

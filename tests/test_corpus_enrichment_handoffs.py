@@ -24,16 +24,16 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from app import corpus_builder as cb
-from app import corpus_enrichment_reruns as reruns
-from app.corpus_pipeline import BuildScope
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_enrichment_reruns as reruns
+from app.corpus.corpus_pipeline import BuildScope
 from app.field_assertions import (
     create_human_assertion,
     create_model_assertion,
     current_assertion_by_name,
     project_record_assertions,
 )
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 from test_enrichment_cycles import make_manager, proposal
 from test_review_queues import install_repo, ready_record
 
@@ -111,7 +111,7 @@ def test_cache_registry_does_not_wait_for_manager_writer(prepared):
 def test_loaded_model_cache_is_detached_and_rejects_late_response(prepared, monkeypatch):
     from types import SimpleNamespace
 
-    from app import corpus_build_lifecycle as lifecycle
+    from app.corpus import corpus_build_lifecycle as lifecycle
 
     # Both requests can start in the same host clock tick.
     monkeypatch.setattr(lifecycle, "time", SimpleNamespace(monotonic=lambda: 100.0))

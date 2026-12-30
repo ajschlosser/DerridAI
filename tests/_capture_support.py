@@ -33,14 +33,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "api") not in sys.path:
     sys.path.insert(0, str(ROOT / "api"))
 
-from app import source_provider  # noqa: E402
-from app.source_identity import (  # noqa: E402
+from app.source import source_provider  # noqa: E402
+from app.source.source_identity import (  # noqa: E402
     CaptureError,
     CaptureOptions,
     ResolvedAuthor,
     SourceCandidate,
 )
-from app.source_provider import (  # noqa: E402
+from app.source.source_provider import (  # noqa: E402
     AcquiredSource,
     DiscoveryReport,
     ProviderHttp,

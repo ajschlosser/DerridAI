@@ -19,9 +19,9 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusMetadataFieldEditor from "../../src/components/CorpusMetadataFieldEditor.vue";
+import CorpusMetadataFieldEditor from "../../src/components/corpus-builder/CorpusMetadataFieldEditor.vue";
 import UiCombobox from "../../src/components/ui/UiCombobox.vue";
-import CorpusMetadataResolutionPanel from "../../src/components/CorpusMetadataResolutionPanel.vue";
+import CorpusMetadataResolutionPanel from "../../src/components/corpus-builder/CorpusMetadataResolutionPanel.vue";
 
 async function openList(modelValue: string, options: string[]) {
   const wrapper = mount(UiCombobox, {

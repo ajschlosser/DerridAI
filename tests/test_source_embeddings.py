@@ -18,10 +18,10 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import app.source_embeddings as source_embeddings
+import app.source.source_embeddings as source_embeddings
 import numpy as np
 import pytest
-from app.source_embeddings import (
+from app.source.source_embeddings import (
     SourceEmbeddingProjection,
     embedding_identity,
     source_unit_identity,

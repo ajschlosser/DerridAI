@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..metadata_schema import (
+from ..metadata.metadata_schema import (
     SEMANTIC_COMPATIBILITY_IDS,
     FieldScope,
     FieldType,

@@ -26,8 +26,8 @@ from __future__ import annotations
 import httpx
 import pytest
 from _capture_support import http_for, json_response, no_rate_gate
-from app import source_wikidata as wd
-from app.source_identity import (
+from app.source import source_wikidata as wd
+from app.source.source_identity import (
     CaptureError,
     CaptureErrorCode,
     PersonName,

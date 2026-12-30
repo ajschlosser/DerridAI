@@ -29,8 +29,8 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-from app import corpus_builder as cb
 from app.config import APP_VERSION
+from app.corpus import corpus_builder as cb
 from app.enrichment_metrics import compute
 from app.reviewer_context import current_reviewer
 

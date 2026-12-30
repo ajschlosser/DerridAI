@@ -32,7 +32,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from .evidence_suggestions import evidence_cascade_llm_enabled, evidence_mode
-from .metadata_schema import MetadataSchema
+from .metadata.metadata_schema import MetadataSchema
 
 
 def _canonical_hash(value: Any) -> str:

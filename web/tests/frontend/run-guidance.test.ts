@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusRunGuidance from "../../src/components/CorpusRunGuidance.vue";
+import CorpusRunGuidance from "../../src/components/corpus-builder/CorpusRunGuidance.vue";
 
 describe("Corpus run guidance", () => {
   beforeEach(() => setActivePinia(createPinia()));

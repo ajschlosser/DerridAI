@@ -32,7 +32,7 @@ except ModuleNotFoundError:
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'api'))
-from app import corpus_builder as cb
+from app.corpus import corpus_builder as cb
 
 
 def test_cleanup_repairs_multi_line_prose_and_ocr_without_flattening_poetry():

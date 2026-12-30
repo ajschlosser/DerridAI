@@ -198,13 +198,6 @@ export function useCorpusReviewNavigation(options: CorpusReviewNavigationOptions
     if (!activeValueEditor()) options.recordListEl.value?.focus({ preventScroll: true });
   }
 
-  async function reviewMetadataRecord(recordId: string) {
-    await openQueue("metadata", recordId, recordId);
-    if (options.selectedRecord.value?.record_id === recordId) {
-      options.focusView.value = false;
-    }
-  }
-
   async function openMetadataIssueQueue() {
     const first = options.currentBuild.value?.metadata_issue_summary?.records?.[0]?.record_id;
     const recordId = first ? String(first) : "";
@@ -273,12 +266,13 @@ export function useCorpusReviewNavigation(options: CorpusReviewNavigationOptions
 
   return {
     openFocusView,
+    // Exported for the review-navigation unit test; the navigation
+    // functions below call it internally as well.
     pushFocusHistory,
     focusHistoryMove,
     focusQueueMove,
     navigateToQueueRecord,
     advanceFrom,
-    reviewMetadataRecord,
     openMetadataIssueQueue,
     openValidationIssueQueue,
     openTopologyIssueQueue,

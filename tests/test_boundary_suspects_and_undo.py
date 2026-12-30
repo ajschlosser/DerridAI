@@ -36,8 +36,8 @@ except ModuleNotFoundError:
     sys.modules['chromadb']=types.SimpleNamespace()
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'api'))
-from app import corpus_builder as cb
 from app.config import APP_VERSION
+from app.corpus import corpus_builder as cb
 
 
 def install(tmp_path:Path):

@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from ..metadata_schema import DEFAULT_SCHEMA_ID, MetadataSchema, default_schema
+from ..metadata.metadata_schema import DEFAULT_SCHEMA_ID, MetadataSchema, default_schema
 from .fiction import FICTION_SCHEMA_ID, fiction_schema
 from .nonfiction import NONFICTION_SCHEMA_ID, nonfiction_schema
 

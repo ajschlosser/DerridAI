@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app.source_text import prose_to_blocks, strip_line_frame  # noqa: E402
+from app.source.source_text import prose_to_blocks, strip_line_frame  # noqa: E402
 
 
 def test_strip_line_frame_only_when_nearly_every_line_is_framed():

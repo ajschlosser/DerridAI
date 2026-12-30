@@ -32,15 +32,15 @@ try:
 except ImportError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-from app import corpus_builder as cb
-from app import corpus_segmentation as segmentation
-from app import source_audio
-from app import source_media as sm
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_segmentation as segmentation
 from app.field_assertions import (
     create_model_assertion,
     current_assertion_by_name,
     project_record_assertions,
 )
+from app.source import source_audio
+from app.source import source_media as sm
 
 
 def test_dialogue_speakers_and_record_inheritance():

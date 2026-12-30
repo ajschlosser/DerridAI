@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 import httpx  # noqa: E402
 from app import main  # noqa: E402
 from app.auth import auth_store  # noqa: E402
-from app.routers import corpus as corpus_routes  # noqa: E402
+from app.routers import corpus_setup  # noqa: E402
 
 ADMIN = SimpleNamespace(id=1, username="root", role="admin", active=True)
 
@@ -53,7 +53,7 @@ def sessions(monkeypatch):
 def one_mb_ceiling(monkeypatch):
     # Settings is a frozen dataclass; swap the router module's reference so the
     # handlers under test read a 1 MiB ceiling without touching global state.
-    monkeypatch.setattr(corpus_routes, "settings", SimpleNamespace(pdf_max_upload_mb=1))
+    monkeypatch.setattr(corpus_setup, "settings", SimpleNamespace(pdf_max_upload_mb=1))
 
 
 def _post(path: str, *, filename: str, payload: bytes, content_type: str):

@@ -19,11 +19,11 @@
 import { mount } from "@vue/test-utils";
 import { describe, expect, it } from "vitest";
 import CorpusBuildPrimaryStatus from "../../src/components/corpus-builder/CorpusBuildPrimaryStatus.vue";
-import CorpusBuildTelemetry from "../../src/components/CorpusBuildTelemetry.vue";
+import CorpusBuildTelemetry from "../../src/components/corpus-builder/CorpusBuildTelemetry.vue";
 import CorpusBuildWorkspace from "../../src/components/corpus-builder/CorpusBuildWorkspace.vue";
-import CorpusFinishWorkspace from "../../src/components/CorpusFinishWorkspace.vue";
-import CorpusInitializationDialog from "../../src/components/CorpusInitializationDialog.vue";
-import CorpusReviewQueueTabs from "../../src/components/CorpusReviewQueueTabs.vue";
+import CorpusFinishWorkspace from "../../src/components/corpus-builder/CorpusFinishWorkspace.vue";
+import CorpusInitializationDialog from "../../src/components/corpus-builder/CorpusInitializationDialog.vue";
+import CorpusReviewQueueTabs from "../../src/components/corpus-builder/CorpusReviewQueueTabs.vue";
 
 function buttonByText(wrapper: any, text: string) {
   const button = wrapper.findAll("button").find((node: any) => node.text().includes(text));

@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it } from "vitest";
-import CorpusSourceQualityDialog from "../../src/components/CorpusSourceQualityDialog.vue";
+import CorpusSourceQualityDialog from "../../src/components/corpus-builder/CorpusSourceQualityDialog.vue";
 
 describe("CorpusSourceQualityDialog", () => {
   beforeEach(() => setActivePinia(createPinia()));

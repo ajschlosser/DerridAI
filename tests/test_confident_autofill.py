@@ -36,7 +36,7 @@ sys.modules.setdefault("chromadb", types.SimpleNamespace())
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import corpus_builder as cb
+from app.corpus import corpus_builder as cb
 from test_metadata_stage_checkpoints import _install_minimal_build
 
 NULL_DISCOURSE = {name: None for name in cb.DiscourseMetadataModel.model_fields}

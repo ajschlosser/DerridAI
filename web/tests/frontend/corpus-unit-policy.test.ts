@@ -26,7 +26,7 @@ vi.mock("../../src/api/corpus", async (importOriginal) => ({
   corpusBuilderApi,
 }));
 
-import CorpusUnitPolicy from "../../src/components/CorpusUnitPolicy.vue";
+import CorpusUnitPolicy from "../../src/components/corpus-builder/CorpusUnitPolicy.vue";
 
 const asset = {
   asset_id: "a1",

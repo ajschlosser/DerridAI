@@ -19,7 +19,7 @@
 import { mount } from "@vue/test-utils";
 import { nextTick } from "vue";
 import { describe, expect, it } from "vitest";
-import CorpusMetadataFieldEditor from "../../src/components/CorpusMetadataFieldEditor.vue";
+import CorpusMetadataFieldEditor from "../../src/components/corpus-builder/CorpusMetadataFieldEditor.vue";
 import { normalizeMetadataFieldValue } from "../../src/domain/metadataFieldRegistry";
 
 const stanceOptions = [

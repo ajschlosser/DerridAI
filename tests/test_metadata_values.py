@@ -15,8 +15,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import pytest
-from app.corpus_metadata import _normalize_semantic_value
-from app.metadata_values import clean, is_placeholder
+from app.corpus.corpus_metadata import _normalize_semantic_value
+from app.metadata.metadata_values import clean, is_placeholder
 
 
 @pytest.mark.parametrize("value", [
