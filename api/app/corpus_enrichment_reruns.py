@@ -34,7 +34,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from .concurrency import bounded_as_completed
+from .concurrency import PROVIDER_CONCURRENCY_CEILING, bounded_as_completed
 from .config import settings
 from .corpus_enrichment_feedback import enrichment_informational_event
 from .corpus_enrichment_helpers import (
@@ -99,6 +99,7 @@ class EnrichmentRerunsMixin:
         def _schema_of_build(self, build: dict[str, Any]) -> MetadataSchema: ...
         def _profile_of_build(self, build: dict[str, Any]) -> dict[str, Any]: ...
         def _latest_runtime_request(self, build_id: str, fallback: dict[str, Any]) -> dict[str, Any]: ...
+        def _effective_metadata_concurrency(self, build_id: str, request: dict[str, Any], *, epoch_at_start: int | None = None) -> int: ...
         def _editorial_memory(self, build_id: str, current_record: dict[str, Any] | None = None, *, exclude_record_id: str = "", use_global: bool = True, use_progressive: bool = True, field_filter: set[str] | None = None) -> dict[str, Any]: ...
         def _enrich_record(
             self,
@@ -174,17 +175,31 @@ class EnrichmentRerunsMixin:
             ]
             manifest = build.get("manifest") or {}
             total = max(1, len(target_indices))
-            max_workers = max(1, min(64, int(request.get("max_concurrent_requests") or 1)))
+            # Pin the epoch: the operation's own request governs this worker's
+            # concurrency until a provider switch moves it live. The HTTP router
+            # injects the build's stored concurrency when a client omits it; if
+            # an override still arrives without one, the persisted build request
+            # supplies the value instead of it silently dropping to a single slot.
+            with self._lock:
+                epoch_at_start = self._provider_epoch.get(build_id, 0)
+
+            def live_metadata_concurrency() -> int:
+                return self._effective_metadata_concurrency(build_id, request, epoch_at_start=epoch_at_start)
+
             operation = dict(build.get("metadata_operation") or {})
             operation["state"] = "running"
             self._update(build_id, metadata_operation=operation)
+            # Ceilings are the hard concurrency cap, not the pass-start limit:
+            # threads spawn lazily, so the live thread count tracks the live
+            # window below, which is re-read from the runtime request on every
+            # refill. See _schedule_build_enrichment for the full rationale.
             with (
                 ThreadPoolExecutor(
-                    max_workers=max_workers,
+                    max_workers=PROVIDER_CONCURRENCY_CEILING,
                     thread_name_prefix="pdf-corpus-meta-retry",
                 ) as pool,
                 ThreadPoolExecutor(
-                    max_workers=max_workers,
+                    max_workers=PROVIDER_CONCURRENCY_CEILING,
                     thread_name_prefix="pdf-corpus-family-retry",
                 ) as family_pool,
             ):
@@ -205,7 +220,7 @@ class EnrichmentRerunsMixin:
                 processed = 0
                 resolved = 0
                 for index, future in bounded_as_completed(
-                    target_indices, submit_record, max_pending=max_workers,
+                    target_indices, submit_record, max_pending=live_metadata_concurrency,
                     cancelled=lambda: self._cancelled(build_id),
                 ):
                     before = list(records[index].get("metadata_incomplete_fields") or [])
@@ -631,17 +646,29 @@ class EnrichmentRerunsMixin:
         priority = [str(value) for value in build.get("metadata_priority_record_ids") or []]
         priority_indices = [index for value in priority for index, row in enumerate(snapshot) if str(row.get("record_id") or "") == value and index in indices]
         indices = priority_indices + [index for index in indices if index not in priority_indices]
-        max_workers = max(1, min(64, int(request.get("max_concurrent_requests") or 1)))
         totals: Counter[str] = Counter()
         pass_schema = self._schema_for(build_id)
         with self._lock:
             epoch_at_start = self._provider_epoch.get(build_id, 0)
-        provider_keys = ("provider", "model", "base_url", "api_key", "generation", "provider_profile_id", "review_provider_profile_id", "_review_provider")
+        # A concurrency omitted from the operation request keeps the build's
+        # configured limit for this pass — scheduler window, pools, ledger, and
+        # record-level requests — instead of silently dropping to one slot. A
+        # provider switch after this point overrides the value live.
+        if request.get("max_concurrent_requests") in (None, ""):
+            request = {
+                **request,
+                "max_concurrent_requests": self._effective_metadata_concurrency(
+                    build_id, request, epoch_at_start=epoch_at_start,
+                ),
+            }
+        provider_keys = ("provider", "model", "base_url", "api_key", "generation", "max_concurrent_requests", "provider_profile_id", "review_provider_profile_id", "_review_provider")
 
         def effective_request() -> dict[str, Any]:
             """This run's request, with the provider the reviewer switched to since it started, if they did.
 
             A switch applies to records not yet started; requests already in flight finish on the old model.
+            The switched-to concurrency travels with it, so record-level family workers
+            follow a mid-pass limit change instead of waiting for the next run.
             Each event in the ledger names the model that actually answered, so the metrics show both.
             """
             with self._lock:
@@ -649,6 +676,9 @@ class EnrichmentRerunsMixin:
                     return request
                 live = self._latest_runtime_request(build_id, request)
             return {**request, **{key: live[key] for key in provider_keys if key in live}}
+
+        def live_metadata_concurrency() -> int:
+            return self._effective_metadata_concurrency(build_id, request, epoch_at_start=epoch_at_start)
 
         def operation_stage_callback(record: dict[str, Any], task_name: str, state: str, _error: str | None) -> None:
             self._update_enrichment_operation_task(
@@ -699,13 +729,16 @@ class EnrichmentRerunsMixin:
             except Exception as exc:
                 return None, request_used, record_started, exc
 
+        # Ceilings are the hard concurrency cap, not the pass-start limit; the
+        # live window below is the admission control. See
+        # _schedule_build_enrichment for the full rationale.
         with (
             ThreadPoolExecutor(
-                max_workers=max_workers,
+                max_workers=PROVIDER_CONCURRENCY_CEILING,
                 thread_name_prefix="pdf-corpus-meta-enrich",
             ) as pool,
             ThreadPoolExecutor(
-                max_workers=max_workers,
+                max_workers=PROVIDER_CONCURRENCY_CEILING,
                 thread_name_prefix="pdf-corpus-family-enrich",
             ) as family_pool,
         ):
@@ -716,7 +749,7 @@ class EnrichmentRerunsMixin:
                 return pool.submit(candidate_for, index)
 
             for index, future in bounded_as_completed(
-                indices, submit_candidate, max_pending=max_workers,
+                indices, submit_candidate, max_pending=live_metadata_concurrency,
                 cancelled=lambda: self._cancelled(build_id),
             ):
                 if self._cancelled(build_id):
@@ -785,7 +818,7 @@ class EnrichmentRerunsMixin:
                     families=list(families),
                     provider=str(request_used.get("provider") or ""),
                     provider_profile_id=request_used.get("provider_profile_id"),
-                    max_concurrent_requests=max_workers,
+                    max_concurrent_requests=live_metadata_concurrency(),
                 )
                 totals["records_processed"] += 1
                 for key, name in (("added", "fields_added"), ("replaced", "fields_replaced"), ("kept", "fields_kept"), ("disputed", "fields_disputed")):

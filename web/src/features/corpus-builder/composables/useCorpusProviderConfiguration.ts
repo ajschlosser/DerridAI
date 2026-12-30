@@ -26,6 +26,17 @@ import {
   getProviderRequestConfigForUi,
 } from "../../../domain/sharedProviderProfiles";
 
+// The backend accepts 1..64 concurrent requests; every UI clamp and restore path
+// must agree with it so a value cannot silently shrink on a round trip.
+export const CONCURRENT_REQUESTS_MIN = 1;
+export const CONCURRENT_REQUESTS_MAX = 64;
+
+/** Clamp a concurrency value into the range the backend accepts. */
+export function clampConcurrency(value: number): number {
+  if (!Number.isFinite(value)) return CONCURRENT_REQUESTS_MIN;
+  return Math.max(CONCURRENT_REQUESTS_MIN, Math.min(CONCURRENT_REQUESTS_MAX, Math.trunc(value)));
+}
+
 const TEXT_CLEANUP_RULES = [
   "page_numbers",
   "repeated_short_lines",
@@ -50,7 +61,15 @@ export function useCorpusProviderConfiguration(currentBuild: Ref<CorpusBuild | n
   const manualApiKey = ref("");
   const useProfileDefaults = ref(true);
   const generationOverrides = ref<Record<string, unknown>>({});
-  const maxConcurrentRequests = ref(1);
+  /**
+   * A concurrency value the user explicitly chose, remembered together with
+   * the provider profile it was chosen for. `null` means "derive from the
+   * selected profile". Scoping to the profile id means a provider change
+   * re-derives instead of carrying the previous choice forward, and lets an
+   * existing build's stored request be restored as an explicit value without
+   * leaking into the setup session that starts the next build.
+   */
+  const concurrencyOverride = ref<{ profileId: string; value: number } | null>(null);
   const stageLimits = ref<Record<string, number>>({
     manifest_num_predict: 1800,
     segmentation_num_predict: 1200,
@@ -98,10 +117,7 @@ export function useCorpusProviderConfiguration(currentBuild: Ref<CorpusBuild | n
       model: config.model,
       base_url: config.base_url,
       api_key: config.api_key,
-      max_concurrent_requests: Math.max(
-        1,
-        Math.min(64, Number(config.max_concurrent_requests || 1)),
-      ),
+      max_concurrent_requests: clampConcurrency(Number(config.max_concurrent_requests || 1)),
       generation:
         config.provider === "ollama" && ollama && typeof ollama === "object" ? ollama : undefined,
     };
@@ -114,6 +130,57 @@ export function useCorpusProviderConfiguration(currentBuild: Ref<CorpusBuild | n
     const payload = directProfilePayload(profileId);
     if (!payload) return null;
     return modelOverride ? { ...payload, model: modelOverride } : payload;
+  }
+
+  /**
+   * The concurrency a provider profile declares, or null when nothing known
+   * declares one. The merged profile list (server profiles win) is the primary
+   * source; the browser store is the compatibility fallback. Reading both
+   * reactively means a profile refresh or merge updates the effective
+   * concurrency even while the selection stays the same.
+   */
+  function profileConcurrencyFor(profileId: string): number | null {
+    if (!profileId) return null;
+    const profile = providerProfiles.value.find((item) => item.id === profileId);
+    const declared = Number(profile?.max_concurrent_requests);
+    if (Number.isFinite(declared) && declared > 0) return clampConcurrency(declared);
+    const config = getProviderRequestConfigForUi(profileId) as Record<string, unknown> | null;
+    const fromConfig = Number(config?.max_concurrent_requests);
+    if (Number.isFinite(fromConfig) && fromConfig > 0) return clampConcurrency(fromConfig);
+    return null;
+  }
+
+  const profileConcurrency = computed(() => profileConcurrencyFor(selectedProviderId.value));
+
+  /**
+   * The concurrency a new build (or a resumed one) will run with: the explicit
+   * override while it matches the current selection, otherwise the selected
+   * profile's declared concurrency. Deriving through computeds keeps the
+   * effective value in step with profile data changes; a plain ref synced by
+   * watchers would freeze whatever the last selection change happened to see.
+   */
+  const maxConcurrentRequests = computed<number>({
+    get: () => {
+      const override = concurrencyOverride.value;
+      if (override && override.profileId === selectedProviderId.value) return override.value;
+      return profileConcurrency.value ?? CONCURRENT_REQUESTS_MIN;
+    },
+    set: (value) => {
+      concurrencyOverride.value = {
+        profileId: selectedProviderId.value,
+        value: clampConcurrency(Number(value)),
+      };
+    },
+  });
+
+  /** Remember an explicit concurrency for one profile (field edits, server echoes). */
+  function setConcurrencyOverride(profileId: string, value: number) {
+    concurrencyOverride.value = { profileId, value: clampConcurrency(Number(value)) };
+  }
+
+  /** Forget any explicit concurrency so the selection re-derives from its profile. */
+  function clearConcurrencyOverride() {
+    concurrencyOverride.value = null;
   }
 
   const selectedProfile = computed(
@@ -374,10 +441,12 @@ export function useCorpusProviderConfiguration(currentBuild: Ref<CorpusBuild | n
       };
     }
     if (Number.isFinite(Number(request.max_concurrent_requests))) {
-      maxConcurrentRequests.value = Math.max(
-        1,
-        Math.min(16, Number(request.max_concurrent_requests)),
-      );
+      // The stored request is this build's contract: restore it through the
+      // setter so it becomes an explicit, profile-scoped override that resume
+      // and retry re-send, and the field shows what the build actually runs
+      // with. Returning to Setup clears the override so the next build
+      // re-derives from the selected profile instead of inheriting this one.
+      maxConcurrentRequests.value = Number(request.max_concurrent_requests);
     }
     if (request.enrichment_mode === "fast" || request.enrichment_mode === "deep")
       enrichmentMode.value = request.enrichment_mode;
@@ -417,6 +486,10 @@ export function useCorpusProviderConfiguration(currentBuild: Ref<CorpusBuild | n
     useProfileDefaults,
     generationOverrides,
     maxConcurrentRequests,
+    concurrencyOverride,
+    profileConcurrencyFor,
+    setConcurrencyOverride,
+    clearConcurrencyOverride,
     stageLimits,
     stageTimeouts,
     recordSizing,
