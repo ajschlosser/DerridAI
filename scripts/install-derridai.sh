@@ -67,7 +67,18 @@ case "$system:$machine" in
     target="macos-arm64"
     ;;
   Darwin:x86_64|Darwin:amd64)
-    target="macos-x86_64"
+    # Under Rosetta, uname -m reports x86_64 even on Apple Silicon; the
+    # hardware key reveals the real CPU. Official macOS binaries are
+    # Apple Silicon only: Rosetta users get the arm64 asset, and true
+    # Intel Macs get an actionable refusal instead of a silent mismatch.
+    if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = "1" ]; then
+      target="macos-arm64"
+    else
+      echo "DerridAI does not publish native binaries for Intel Macs." >&2
+      echo "Official prebuilt binaries are Apple Silicon only. Intel Macs" >&2
+      echo "can still run DerridAI from source; see docs/HEADLESS_CORPUS_CLI.md." >&2
+      exit 3
+    fi
     ;;
   *)
     echo "Unsupported DerridAI binary target: $system $machine" >&2
