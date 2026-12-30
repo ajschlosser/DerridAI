@@ -1129,6 +1129,37 @@ BUILT_IN_PIPELINES: tuple[PipelineDefinition, ...] = (
         ],
     ),
     _pipeline(
+        pipeline_id="corpus.text_noise.current",
+        version=1,
+        name="Corpus text noise — current",
+        purpose="corpus_text_noise",
+        status="active",
+        entry_stage_ids=["primary"],
+        notes=(
+            "During build preparation, when the build asks for LLM "
+            "text-noise assessment, asks the primary provider to "
+            "re-score the legibility of each flagged Record excerpt, with "
+            "two attempts. When those fail or time out and a review "
+            "provider is configured, the review provider gets two attempts "
+            "of its own. The answer may only raise the deterministic noise "
+            "score; one trace covers the whole pass."
+        ),
+        stages=[
+            {
+                "id": "primary",
+                "strategy": "llm.text_noise",
+                "config": {"provider_role": "primary", "attempts": 2},
+                "on_error": "review",
+                "on_timeout": "review",
+            },
+            {
+                "id": "review",
+                "strategy": "llm.text_noise",
+                "config": {"provider_role": "review", "attempts": 2},
+            },
+        ],
+    ),
+    _pipeline(
         pipeline_id="corpus.reviewer_evidence_choice.current",
         version=1,
         name="Reviewer evidence choice — current",
@@ -1238,6 +1269,13 @@ BUILT_IN_ASSIGNMENTS: tuple[PipelineAssignment, ...] = (
     PipelineAssignment(
         feature="corpus_page_markers",
         pipeline_id="corpus.page_markers.current",
+        pipeline_version=1,
+        source="built_in",
+        override_allowed=True,
+    ),
+    PipelineAssignment(
+        feature="corpus_text_noise",
+        pipeline_id="corpus.text_noise.current",
         pipeline_version=1,
         source="built_in",
         override_allowed=True,

@@ -345,6 +345,7 @@ from .page_markers import DETECTOR_VERSION as PAGE_DETECTOR_VERSION
 from .persistence_errors import PersistenceBusyError
 from .pipelines.corpus_document_manifest import DocumentManifestSession
 from .pipelines.corpus_page_markers import PageMarkerChoiceSession
+from .pipelines.corpus_text_noise import TextNoiseSession
 from .pipelines.corpus_text_touchup import TextTouchupSession
 from .record_semantic_map import semantic_index
 from .reviewer_context import current_reviewer
@@ -4438,6 +4439,34 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         threshold: float,
     ) -> None:
         """Optional second reader: may only raise the deterministic noise score."""
+        # One session for the whole pass: one trace covers every Record the pass
+        # asked about, and each fused report carries that trace's identity.
+        roles = _provider_roles(request)
+        try:
+            session = (
+                TextNoiseSession.open(request)
+                if request.get("_pipeline_bindings")
+                else TextNoiseSession.open()
+            )
+        except RuntimeError as exc:
+            # An unresolvable assignment keeps every deterministic score.
+            self._append_warning(
+                build_id,
+                f"Text-noise second reader skipped: {exc}; deterministic scores kept.",
+            )
+            return
+
+        def make_invoke(prompt: str):
+            def invoke(role: str, attempts: int, escalated: bool) -> dict[str, Any]:
+                if role not in roles:
+                    raise LookupError("No review provider is configured for this build.")
+                return self._chat_json(
+                    request, prompt, response_model=TextNoiseLlmResult, max_tokens=256,
+                    schema_name="derridai_text_noise", build_id=build_id,
+                    attempts=attempts, roles=(role,), escalated=escalated,
+                )
+            return invoke
+
         for record in records:
             current = record.get("text_noise") if isinstance(record.get("text_noise"), dict) else {}
             try:
@@ -4448,14 +4477,16 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                 continue
             excerpt = str(record.get("text") or "")[:500]
             try:
-                parsed = self._chat_json(
-                    request,
-                    f"{TEXT_NOISE_LLM_PROMPT}\n\nTEXT:\n{excerpt}",
-                    response_model=TextNoiseLlmResult,
-                    max_tokens=256,
-                    schema_name="derridai_text_noise",
-                    build_id=build_id,
+                parsed = session.run(
+                    make_invoke(f"{TEXT_NOISE_LLM_PROMPT}\n\nTEXT:\n{excerpt}"),
+                    response_contract="derridai_text_noise",
+                    providers=roles,
                 )
+            except InterruptedError:
+                # Cancellation aborts the pass with a cancelled trace instead of
+                # degrading into per-record warnings.
+                session.finish(cancelled=True)
+                raise
             except Exception as exc:  # noqa: BLE001 - a noise pass must not abort the build
                 self._append_warning(
                     build_id,
@@ -4471,8 +4502,10 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             )
             noise = record["text_noise"]
             noise["prompt_version"] = TEXT_NOISE_PROMPT_VERSION
+            noise["pipeline"] = session.identity()
             if parsed.get("reason"):
                 noise["llm_reason"] = str(parsed.get("reason") or "")[:500]
+        session.finish()
 
     def _apply_source_illegibility(
         self,

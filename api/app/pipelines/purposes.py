@@ -562,6 +562,20 @@ PIPELINE_PURPOSES: tuple[PipelinePurposeSpec, ...] = (
         override_allowed=True,
         required_guarantees=["backend_validation"],
     ),
+    PipelinePurposeSpec(
+        purpose_id="corpus_text_noise",
+        category="corpus",
+        label="Text noise",
+        description="Asks a chat model to re-score extracted text for legibility as an optional second reader during a build.",
+        consuming_feature="corpus_text_noise",
+        consumer="Corpus Builder → Text-noise pass",
+        input_semantics="One Record's text excerpt.",
+        output_semantics="A noise score and confidence, fused with the deterministic score.",
+        authority_semantics="The second reader may only raise the deterministic noise score; a failed answer keeps it.",
+        output_type="model_output",
+        override_allowed=True,
+        required_guarantees=["backend_validation"],
+    ),
 )
 
 
@@ -585,6 +599,7 @@ PURPOSE_RUN_INPUTS: dict[str, tuple[RunInputSpec, ...]] = {
     "corpus_segmentation": (_CONTEXT,),
     "corpus_text_touchup": (_CONTEXT,),
     "corpus_page_markers": (_CONTEXT,),
+    "corpus_text_noise": (_CONTEXT,),
 }
 
 

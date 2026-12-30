@@ -436,6 +436,11 @@ STRATEGY_CONTRACTS: dict[str, tuple[list[PortSpec], list[PortSpec], ComplexitySp
         [_in("answer", "model_output")],
         _llm_call("attempts"),
     ),
+    "llm.text_noise": (
+        [CONTEXT_IN],
+        [_in("answer", "model_output")],
+        _llm_call("attempts"),
+    ),
     "llm.reviewer_evidence_choice": (
         [CONTEXT_IN],
         [_in("answer", "model_output")],

@@ -596,6 +596,25 @@ DEFAULT_STRATEGIES = [
         },
     ),
     StrategySpec(
+        strategy_id="llm.text_noise",
+        family="llm",
+        scholarly_effect="generation",
+        label="Text noise",
+        description="Ask a chat model to re-score extracted text for legibility as an optional second reader during a build, one Record excerpt at a time. The answer may only raise the deterministic noise score, and a failed answer keeps it. The stage chooses which configured provider answers and how many attempts it gets.",
+        input_type="context_packet",
+        output_type="model_output",
+        deterministic=False,
+        invokes_llm=True,
+        capabilities=["chat_model", "structured_output"],
+        config_schema={
+            "type": "object",
+            "properties": {
+                "provider_role": {"type": "string", "enum": ["primary", "review"], "default": "primary"},
+                "attempts": {**_integer(1, 4), "default": 2},
+            },
+        },
+    ),
+    StrategySpec(
         strategy_id="llm.reviewer_evidence_choice",
         family="llm",
         scholarly_effect="generation",

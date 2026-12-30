@@ -49,6 +49,7 @@ from .corpus_reviewer_evidence_choice import (
     compile_reviewer_evidence_choice_pipeline,
 )
 from .corpus_segmentation import SEGMENTATION, compile_segmentation_pipeline
+from .corpus_text_noise import TEXT_NOISE, compile_text_noise_pipeline
 from .corpus_text_touchup import TEXT_TOUCHUP, compile_text_touchup_pipeline
 from .models import PipelineDefinition, StrategySpec
 from .purposes import PipelinePurposeSpec, purpose_registry, serialize_purpose
@@ -121,6 +122,9 @@ PURPOSE_ADAPTERS: dict[str, PurposeAdapter] = {
     ),
     "corpus_page_markers": PurposeAdapter(
         compile_page_markers_pipeline, frozenset({PAGE_MARKER_CHOICE.strategy})
+    ),
+    "corpus_text_noise": PurposeAdapter(
+        compile_text_noise_pipeline, frozenset({TEXT_NOISE.strategy})
     ),
 }
 

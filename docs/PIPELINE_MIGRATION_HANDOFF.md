@@ -34,8 +34,9 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 > drifted. Later candidate-routing work is tracked in
 > `docs/METADATA_ENRICHMENT_ROUTING_PROGRESS.md` (see the note at the end of this document).
 >
-> Update (2026-12-29): `page_marker_chooser` has since migrated (section 4.20); the other
-> section 8.6 calls are unchanged.
+> Update (2026-12-30): `page_marker_chooser` (section 4.20) and `_llm_text_noise_pass`
+> (section 4.21) have since migrated; `preview_schema_group`, `run_work_metadata_lookup`
+> and `propose_touchup` are unchanged.
 
 This document is an implementation handoff, not a release note. It records what has actually landed, what is still in PR #281, what remains incomplete from the retrieval/reranking/LLM audit, and the safest next sequence of work.
 
@@ -339,6 +340,16 @@ The ingestion-time page-marker chooser (`page_marker_chooser()` in `corpus_build
 - Not in this slice: `HEADLESS_CORPUS_PIPELINE_FEATURES` in `corpus_run_config.py`. Adding a feature there changes which bindings every v2 run envelope must carry, which needs its own compatibility plan; ingestion resolves the `corpus_page_markers` assignment from the system default in the meantime.
 - Parity is pinned by `tests/test_corpus_page_markers_pipeline.py`.
 
+### 4.21 Corpus Builder text-noise second reader moved onto pipeline runtime
+
+The optional LLM text-noise pass (`_llm_text_noise_pass()` in `corpus_builder.py`, run during build preparation when the build asks for LLM assessment) now asks through the `corpus_text_noise` assignment (built-in `corpus.text_noise.current@1`: `llm.text_noise` on the primary provider, 2 attempts, escalating on error or timeout to the review provider, 2 attempts — the chain `_chat_json()` ran before). The deterministic mid-band that decides which Records to ask about, the excerpt prompt and the fusion rule ("may only raise the deterministic noise score") stay domain code.
+
+- One session covers the whole pass and records one trace, like the segmentation second reader. Each fused `text_noise` report carries that trace's identity (`pipeline`); `text_noise` is excluded from publication and never pasted into a prompt, so the identity is reviewer-safe where it lives.
+- An unresolvable assignment asks no model, keeps every deterministic score and adds one build warning (the section 8.6.1 decision). A failed Record keeps its deterministic score and its per-Record warning, as before.
+- Behavior change: build cancellation now aborts the pass with a cancelled trace instead of degrading into per-Record warnings — the legacy loop's broad `except Exception` swallowed `InterruptedError`; the section 8.6 session pattern converts it.
+- The headless run envelope is untouched, as in section 4.20: the pass resolves the assignment from the system default.
+- Parity is pinned by `tests/test_corpus_text_noise_pipeline.py`.
+
 ## 5. Current built-in assignments
 
 As of current `master`, built-in system assignments are:
@@ -356,6 +367,7 @@ As of current `master`, built-in system assignments are:
 | Corpus document manifest     | `corpus.document_manifest.current@1`        | active |
 | Corpus text touch-up         | `corpus.text_touchup.current@1`             | active |
 | Corpus page markers          | `corpus.page_markers.current@1`             | active |
+| Corpus text noise            | `corpus.text_noise.current@1`               | active |
 | Reviewer evidence choice     | `corpus.reviewer_evidence_choice.current@1` | active |
 | Metadata precedents          | `metadata.precedents.current@1`             | active |
 | Validated claim memory       | `memory.claim.current@1`                    | active |
@@ -592,7 +604,7 @@ Migrated in section 4.13.
 
 The original audit identified many generative/structured LLM uses beyond Research answer generation, including Corpus Builder segmentation/metadata work, touch-up/review operations, translation, and other utility calls.
 
-Corpus Builder metadata enrichment migrated in section 4.14, segmentation's boundary questions in section 4.15, the document manifest in section 4.16, text touch-up in section 4.17 and the reviewer's **Ask the model** evidence choice in section 4.18 and the ingestion-time page-marker choice in section 4.20; evidence recovery's closed-choice stage now applies its own provider role and attempts (section 4.10). Still calling a model directly: `_llm_text_noise_pass` and `preview_schema_group` (`_chat_json()`), the catalogue-match lookup `llm_tools.run_work_metadata_lookup()` and the Records touch-up `llm.propose_touchup()` (`chat_complete()`). Planned: the text-noise second reader as a small slice of its own; the schema preview moves onto the `corpus_metadata_enrichment` pipeline so it runs like a build.
+Corpus Builder metadata enrichment migrated in section 4.14, segmentation's boundary questions in section 4.15, the document manifest in section 4.16, text touch-up in section 4.17 and the reviewer's **Ask the model** evidence choice in section 4.18 and the ingestion-time page-marker choice in section 4.20 and the text-noise second reader in section 4.21; evidence recovery's closed-choice stage now applies its own provider role and attempts (section 4.10). Still calling a model directly: `preview_schema_group` (`_chat_json()`), the catalogue-match lookup `llm_tools.run_work_metadata_lookup()` and the Records touch-up `llm.propose_touchup()` (`chat_complete()`). Planned: the schema preview moves onto the `corpus_metadata_enrichment` pipeline so it runs like a build.
 
 Only claim that acceptance criterion “every generative LLM call resolves through a pipeline” is met after a fresh call-site audit.
 
@@ -616,7 +628,7 @@ Every slice follows the pattern of sections 4.14–4.18 unless a subsection belo
 #### 8.6.1 Already decided
 
 - `corpus_builder.py` `page_marker_chooser` (`page_marker_choice`, two attempts, ingestion time, called from `routers/corpus_setup.py`): its own small slice with the standard pattern. Done (section 4.20).
-- `corpus_builder.py` `_llm_text_noise_pass` (`derridai_text_noise`, per flagged record during a build): its own small `text_noise` slice. Open one session for the pass (one trace), like the segmentation second reader. An unresolvable assignment keeps the deterministic scores and adds one build warning.
+- `corpus_builder.py` `_llm_text_noise_pass` (`derridai_text_noise`, per flagged record during a build): its own small `text_noise` slice. Open one session for the pass (one trace), like the segmentation second reader. An unresolvable assignment keeps the deterministic scores and adds one build warning. Done (section 4.21).
 - `corpus_manifest_workflow.py` `preview_schema_group` (run=true): send it through the existing `corpus_metadata_enrichment` pipeline (`EnrichmentSession`), not a new feature, so a schema preview runs like a build.
 
 #### 8.6.2 Evidence recovery's closed-choice call
