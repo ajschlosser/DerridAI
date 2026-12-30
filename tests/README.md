@@ -29,7 +29,7 @@ pytest -q -n auto --dist=worksteal \
 pytest -q -m contract tests/test_frontend_api_contract.py tests/test_frontend_graphql_contract.py
 ```
 
-The tests need no Docker, Ollama, GPU, or real ChromaDB. Files that import `app.corpus_builder`, `app.chroma_store`, or `app.rag` install a stub `chromadb` (or `app.rag`) module first. Under pytest-xdist, each worker receives its own temporary storage root so SQLite, filesystem corpus state, and embedded-vector paths cannot collide.
+The tests need no Docker, Ollama, GPU, or real ChromaDB. Files that import `app.corpus.corpus_builder`, `app.chroma_store`, or `app.rag` install a stub `chromadb` (or `app.rag`) module first. Under pytest-xdist, each worker receives its own temporary storage root so SQLite, filesystem corpus state, and embedded-vector paths cannot collide.
 
 ## Test taxonomy
 

@@ -33,7 +33,7 @@ The backend deliberately separates transport from domain behavior and canonical 
 - `graphql/` is a read-only query façade. Mutations remain REST commands.
 - `realtime/` is the WebSocket notification plane. It reports that state changed; it is never canonical state.
 - `pipelines/` owns versioned computational pipeline definitions, validation, wiring, execution, tracing, benchmarking, and comparison.
-- Focused `corpus_*`, `source_*`, metadata, research, job, and provider modules own domain behavior.
+- The `corpus/`, `source/`, `metadata/`, `research/`, and `jobs/` subpackages own domain behavior, alongside focused provider and LLM modules at the app root.
 - `persistence.py`, `system_store.py`, and related stores hold server-owned durable state. Chroma modules hold derived/rebuildable projections rather than canonical scholarly authority.
 
 ```mermaid
@@ -124,7 +124,7 @@ Prefer this sequence:
 5. Persist canonical or operational state through the owning store.
 6. Add topical tests under `tests/`.
 
-Do not grow `main.py`, `jobs.py`, or `corpus_builder.py` merely because an existing compatibility import points there.
+Do not grow `main.py`, the `jobs/` façade, or `corpus/corpus_builder.py` merely because an existing compatibility import points there.
 
 ## Working in large or compatibility modules
 
@@ -134,8 +134,8 @@ When an algorithm is necessarily dense—segmentation topology, evidence reconci
 
 Common traps:
 
-- `corpus_builder.py` coordinates many `corpus_*` modules; new segmentation, enrichment, review, publication, or schema rules normally belong in those focused modules.
-- `jobs.py` is a compatibility export layer; durable behavior belongs in `job_state.py` or the topical `job_*` implementation.
+- `corpus/corpus_builder.py` coordinates many `corpus_*` modules; new segmentation, enrichment, review, publication, or schema rules normally belong in those focused modules.
+- The `jobs/` package façade is a compatibility export layer; durable behavior belongs in `jobs/job_state.py` or the topical `job_*` modules.
 - `site_assets/derridai-sdk.js` and `site_assets/derridai-site.js` are generated frontend artifacts. Change `web/sdk/` or `web/site/` and regenerate them.
 - Realtime delivery code must not become a second persistence path. Emit bounded events through `operation_events.py`, then let clients refetch canonical state.
 - Chroma is a projection boundary. Code that needs authoritative Record, revision, FieldAssertion, review, or evidence state must read the canonical owner instead.
