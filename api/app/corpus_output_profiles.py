@@ -33,7 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .corpus_metadata import MANIFEST_INHERITED_FIELDS
+from .corpus.corpus_metadata import MANIFEST_INHERITED_FIELDS
 from .metadata.metadata_schema import CORE_FIELDS, MetadataSchema
 
 

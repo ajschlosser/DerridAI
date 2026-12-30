@@ -34,10 +34,10 @@ from test_review_queues import cb, install_repo, ready_record
 
 # isort: split
 # The fixture module sets api on sys.path before importing the application.
-from app import corpus_queue_projection
-from app import corpus_repository as cr
-from app import corpus_review_queue as queue
-from app.corpus_reviewer_helpers import _present_for_reviewer
+from app.corpus import corpus_queue_projection
+from app.corpus import corpus_repository as cr
+from app.corpus import corpus_review_queue as queue
+from app.corpus.corpus_reviewer_helpers import _present_for_reviewer
 from app.metadata.metadata_schema import default_schema
 from app.reviewer_context import current_reviewer
 
@@ -613,7 +613,7 @@ def test_record_payload_and_queue_version_share_a_snapshot(corpus, monkeypatch):
 
 
 def test_queue_version_is_operational_not_a_published_metadata_assertion(corpus):
-    from app.corpus_publication import serialize_public_record
+    from app.corpus.corpus_publication import serialize_public_record
     from app.metadata.metadata_schema import SchemaField
 
     repo, build = corpus
@@ -637,7 +637,7 @@ def test_queue_version_is_operational_not_a_published_metadata_assertion(corpus)
 def test_projection_write_failure_rolls_back_canonical_payload(corpus, monkeypatch):
     repo, build = corpus
     bid = build["build_id"]
-    from app import corpus_queue_projection as projection
+    from app.corpus import corpus_queue_projection as projection
     before = repo.get_record(bid, "r0")
     changed = dict(before, text="must not commit")
     def fail(*args, **kwargs):

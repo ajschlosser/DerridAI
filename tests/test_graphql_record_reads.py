@@ -42,12 +42,12 @@ sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 import httpx  # noqa: E402
-from app import corpus_builder as cb  # noqa: E402
 from app import main  # noqa: E402
 from app.auth import auth_store  # noqa: E402
 from app.celf_queries import access as access_module  # noqa: E402
 from app.celf_queries import corpus_records as corpus_queries  # noqa: E402
 from app.celf_queries import vector_records as vector_queries  # noqa: E402
+from app.corpus import corpus_builder as cb  # noqa: E402
 from app.routers import (
     corpus_build,  # noqa: E402
     corpus_common,  # noqa: E402
@@ -181,7 +181,7 @@ def test_queue_read_does_not_compute_unused_facets(build, monkeypatch):
 
     # The projection module binds the facet computation at import time; patch
     # the bound name so a warm queue read that scanned facets trips the guard.
-    from app import corpus_queue_projection
+    from app.corpus import corpus_queue_projection
 
     monkeypatch.setattr(corpus_queue_projection, "_compute_observed_metadata_values", fail)
     data = gql(REVIEW_QUEUE_QUERY, {"build_id": build_id, "offset": 0, "limit": 5}).json()
@@ -465,7 +465,7 @@ def test_unchanged_payloads_are_not_remigrated(build, monkeypatch):
     # The review-records read path migrates assertions through
     # corpus_repository's namespace (the fixed-point memo lives there), so
     # the patch has to land there to observe the read path at all.
-    from app import corpus_repository as cr
+    from app.corpus import corpus_repository as cr
 
     repo.review_records(build_id)  # first read primes the fixed-point memo
     repo._review_records_cache.clear()
@@ -650,7 +650,7 @@ def test_metadata_cache_lookup_never_deserializes_the_corpus(build, monkeypatch)
 
 @pytest.mark.parametrize("first_transport", ["rest", "graphql"])
 def test_queue_selection_is_reused_across_transports(build, monkeypatch, first_transport):
-    from app import corpus_review_queue as queue_module
+    from app.corpus import corpus_review_queue as queue_module
     repo, build_id = build
 
     def read(transport, offset):

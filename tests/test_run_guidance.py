@@ -28,8 +28,8 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-from app import corpus_builder as cb
-from app.corpus_publication import serialize_public_record
+from app.corpus import corpus_builder as cb
+from app.corpus.corpus_publication import serialize_public_record
 from app.metadata import metadata_schema as ms
 from app.models import PdfCorpusBuildCreate
 from app.run_guidance import find_guidance_matches, format_group_guidance

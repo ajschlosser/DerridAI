@@ -25,15 +25,15 @@ from __future__ import annotations
 import json
 
 import pytest
-from app.corpus_cli import ExitCode, main
-from app.corpus_cli_config import CorpusProcessingConfig, load_processing_config
-from app.corpus_run_config import (
+from app.corpus.corpus_run_config import (
     HEADLESS_CORPUS_PIPELINE_FEATURES,
     CorpusRunConfigV2,
     dump_run_config,
     load_run_config,
     migrate_v1_config,
 )
+from app.corpus_cli import ExitCode, main
+from app.corpus_cli_config import CorpusProcessingConfig, load_processing_config
 from app.pipelines.execution_resolution import (
     RUN_PIPELINE_BINDINGS_KEY,
     resolve_execution_pipeline,

@@ -32,8 +32,8 @@ try:
 except ImportError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-from app import corpus_builder as cb
-from app import corpus_segmentation as segmentation
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_segmentation as segmentation
 from app.field_assertions import (
     create_model_assertion,
     current_assertion_by_name,

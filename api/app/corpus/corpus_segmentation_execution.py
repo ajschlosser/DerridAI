@@ -29,7 +29,9 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from .concurrency import provider_limit
+from ..concurrency import provider_limit
+from ..language_segmentation import profile_metadata
+from ..pipelines.corpus_segmentation import SegmentationSession
 from .corpus_llm_helpers import _generation_options, _provider_roles, _stage_limits
 from .corpus_models import (
     SEGMENTATION_PROMPT_VERSION,
@@ -46,8 +48,6 @@ from .corpus_segmentation import (
     _normalize_topology,
     _record_sizing_policy,
 )
-from .language_segmentation import profile_metadata
-from .pipelines.corpus_segmentation import SegmentationSession
 
 
 def _manifest_prompt_context(manifest: dict[str, Any]) -> dict[str, Any]:

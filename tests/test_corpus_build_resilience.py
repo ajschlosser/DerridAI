@@ -39,7 +39,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import corpus_build_manager as cbm
+from app.corpus import corpus_build_manager as cbm
 from app.persistence_errors import PersistenceBusyError
 
 # Isolate Corpus Builder tests from optional vector-store dependencies.  The
@@ -78,9 +78,9 @@ def _rag_stub_getattr(name):
 
 rag_stub.__getattr__ = _rag_stub_getattr
 sys.modules.setdefault("app.rag", rag_stub)
-from app import corpus_builder as cb
-from app import corpus_segmentation_execution as cse
 from app import operation_events
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_segmentation_execution as cse
 
 
 def _blocks(count: int = 30):

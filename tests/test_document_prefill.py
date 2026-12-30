@@ -129,8 +129,8 @@ def test_extract_is_safe_when_models_are_missing(monkeypatch):
 
 
 def test_ingest_prefills_the_work_metadata_with_labelled_provenance(tmp_path, monkeypatch):
-    from app import corpus_builder as cb
     from app import nlp_annotations
+    from app.corpus import corpus_builder as cb
     from app.source.source_text import apply_deterministic_ingest_metadata
 
     monkeypatch.setattr(nlp_annotations, "load_pipeline", lambda language: None)  # patterns only: model-independent
@@ -150,7 +150,7 @@ def test_ingest_prefills_the_work_metadata_with_labelled_provenance(tmp_path, mo
 
 
 def test_inherited_values_keep_their_origin_until_a_reviewer_changes_them():
-    from app.corpus_segmentation import _apply_manifest_metadata
+    from app.corpus.corpus_segmentation import _apply_manifest_metadata
     from app.field_assertions import current_assertion_by_name
 
     manifest = {
@@ -169,7 +169,7 @@ def test_inherited_values_keep_their_origin_until_a_reviewer_changes_them():
 
 
 def test_explicit_source_metadata_decisions_preserve_human_provenance(tmp_path):
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     asset = repo.save_asset(("A title\n\n" + ("A paragraph. " * 20)).encode(), filename="source.txt")

@@ -30,7 +30,7 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from ..corpus_reviewer_helpers import _pending_second_opinion
+from ..corpus.corpus_reviewer_helpers import _pending_second_opinion
 from ..field_assertions import (
     FieldAssertion,
     current_assertion_by_name,

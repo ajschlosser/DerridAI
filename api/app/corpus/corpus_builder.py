@@ -35,11 +35,31 @@ import time  # noqa: F401 - compatibility export: tests patch cb.time.sleep
 from concurrent.futures import ThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any
 
+from ..config import APP_VERSION as APP_VERSION
+from ..config import settings as settings
+from ..document_intelligence import (
+    DOCUMENT_INTELLIGENCE_VERSION as DOCUMENT_INTELLIGENCE_VERSION,
+)
+from ..page_markers import (
+    DETECTOR_VERSION as PAGE_DETECTOR_VERSION,  # noqa: F401 - compatibility export: tests read cb.PAGE_DETECTOR_VERSION
+)
+from ..semantic_content_graph import (
+    build_semantic_content_graph as build_semantic_content_graph,
+)
+from ..source.source_embeddings import (
+    SourceEmbeddingProjection as SourceEmbeddingProjection,
+)
+from ..source.source_quality import (
+    page_source_quality_report as page_source_quality_report,
+)
+from ..structured_json import (
+    StructuredJsonTruncatedError as StructuredJsonTruncatedError,
+)
+from ..system_store import system_store as system_store
+from ..text_noise import TextNoiseLlmResult as TextNoiseLlmResult
 from . import (
     corpus_queue_projection,  # noqa: F401 - compatibility export: tests patch cb.corpus_queue_projection
 )
-from .config import APP_VERSION as APP_VERSION
-from .config import settings as settings
 from .corpus_build_manager import (
     PUBLICATION_SCHEMA_VERSION as PUBLICATION_SCHEMA_VERSION,
 )
@@ -147,26 +167,6 @@ from .corpus_text_cleanup import _clean_text_value as _clean_text_value
 from .corpus_text_cleanup import (
     apply_automatic_text_cleanup as apply_automatic_text_cleanup,
 )
-from .document_intelligence import (
-    DOCUMENT_INTELLIGENCE_VERSION as DOCUMENT_INTELLIGENCE_VERSION,
-)
-from .page_markers import (
-    DETECTOR_VERSION as PAGE_DETECTOR_VERSION,  # noqa: F401 - compatibility export: tests read cb.PAGE_DETECTOR_VERSION
-)
-from .semantic_content_graph import (
-    build_semantic_content_graph as build_semantic_content_graph,
-)
-from .source.source_embeddings import (
-    SourceEmbeddingProjection as SourceEmbeddingProjection,
-)
-from .source.source_quality import (
-    page_source_quality_report as page_source_quality_report,
-)
-from .structured_json import (
-    StructuredJsonTruncatedError as StructuredJsonTruncatedError,
-)
-from .system_store import system_store as system_store
-from .text_noise import TextNoiseLlmResult as TextNoiseLlmResult
 
 
 def extract_source_document(data: bytes, *, filename: str, ocr_mode: str = 'auto', ocr_languages: str = 'eng+fra+deu', source_illegibility: float = 0) -> dict[str, Any]:

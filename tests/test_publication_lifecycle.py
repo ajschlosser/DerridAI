@@ -33,8 +33,8 @@ from pathlib import Path
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"api"))
-from app import corpus_builder as cb
-from app.corpus_segmentation import _apply_manifest_metadata
+from app.corpus import corpus_builder as cb
+from app.corpus.corpus_segmentation import _apply_manifest_metadata
 from app.derridai_ledger import iter_jsonl_zst
 from app.field_assertions import create_model_assertion, reset_fields_for_evaluation
 

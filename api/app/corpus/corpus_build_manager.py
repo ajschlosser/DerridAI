@@ -48,16 +48,121 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from .autonomous import Policy as AutonomousPolicy
-from .celf_conformance import evaluate_celf_conformance
-from .concurrency import (
+from ..autonomous import Policy as AutonomousPolicy
+from ..celf_conformance import evaluate_celf_conformance
+from ..concurrency import (
     PROVIDER_CONCURRENCY_CEILING,
     bounded_as_completed,
     capacity_coordinator,
     provider_capacity_key,
     provider_limit,
 )
-from .config import settings
+from ..config import settings
+from ..derridai_ledger import write_jsonl_zst
+from ..document_intelligence import (
+    DOCUMENT_INTELLIGENCE_VERSION,
+    analyze_document,
+    document_text_for_records,
+    project_annotations_to_records,
+)
+from ..enrichment_cycles import GlobalLearningStore
+from ..enrichment_ledger import (
+    ACCEPTED,
+    BLIND_LABEL,
+    CORRECTED,
+    REJECTED,
+    UNRESOLVED,
+    EnrichmentLedger,
+)
+from ..error_severity import severity as error_severity
+from ..field_assertions import (
+    create_unresolved_assertion,
+    current_assertion_by_name,
+    migrate_record_assertions,
+    project_record_assertions,
+)
+from ..language_segmentation import (
+    ends_sentence_text,
+    starts_mid_sentence_text,
+)
+from ..language_segmentation import (
+    profile_metadata as language_segmentation_profile,
+)
+from ..llm_failures import (
+    FailureDisposition,
+    failure_disposition,
+)
+from ..llm_transport import chat_complete
+from ..memory_prefill import prefill_records
+from ..metadata.metadata_exemplar_projection import (
+    dirty_metadata_exemplar_build_ids,
+    project_build_metadata_exemplars,
+    record_projection_result,
+)
+from ..metadata.metadata_exemplar_retrieval import ChromaMetadataExemplarIndex
+from ..metadata.metadata_failure_recovery import (
+    next_record_recovery_delay,
+    pending_recovery_families,
+    queue_due_recoveries,
+)
+from ..metadata.metadata_schema import MetadataSchema
+from ..metadata.metadata_schema_store import SchemaStore
+from ..models import (
+    WorkMetadataRequest,
+    WorkMetadataSeed,
+)
+from ..nlp_annotations import (
+    annotate_record,
+    annotation_run_summary,
+    annotations_current,
+)
+from ..operation_events import (
+    note_record_metadata,
+    note_resource_changed,
+)
+from ..persistence_errors import PersistenceBusyError
+from ..pipelines.corpus_document_manifest import DocumentManifestSession
+from ..pipelines.corpus_page_markers import PageMarkerChoiceSession
+from ..pipelines.corpus_text_noise import TextNoiseSession
+from ..pipelines.corpus_text_touchup import TextTouchupSession
+from ..record_semantic_map import semantic_index
+from ..reviewer_context import current_reviewer
+from ..run_guidance import find_guidance_matches
+from ..semantic_content_graph import (
+    build_semantic_content_graph,
+    semantic_content_graph_view,
+)
+from ..semantic_identity import ValueEquivalenceResult
+from ..semantic_identity_registry import (
+    SemanticIdentityRegistry,
+    compare_field_values,
+    registry_for_record,
+)
+from ..semantic_identity_store import (
+    build_registry,
+    review_registry,
+)
+from ..sentence_boundaries import snap_boundaries_to_sentences
+from ..source.source_embeddings import SourceEmbeddingProjection
+from ..source.source_quality import page_source_quality_report
+from ..structured_completion import (
+    StructuredAttemptContext,
+    StructuredAttemptOutcome,
+    StructuredCompletionError,
+    complete_structured_json,
+)
+from ..system_store import system_store
+from ..text_noise import (
+    DEFAULT_NOISE_THRESHOLD,
+    TEXT_NOISE_LLM_PROMPT,
+    TEXT_NOISE_PROMPT_VERSION,
+    TextNoiseLlmResult,
+    fuse_record_noise,
+    should_ask_llm,
+)
+from ..text_noise import (
+    annotate_records as annotate_text_noise,
+)
 from .corpus_build_lifecycle import BuildLifecycleMixin
 from .corpus_citations import _citation_strings
 from .corpus_editorial_memory import EditorialMemoryMixin
@@ -155,111 +260,6 @@ from .corpus_text_cleanup import (
     TEXT_CLEANUP_RULES,
     apply_automatic_text_cleanup,
 )
-from .derridai_ledger import write_jsonl_zst
-from .document_intelligence import (
-    DOCUMENT_INTELLIGENCE_VERSION,
-    analyze_document,
-    document_text_for_records,
-    project_annotations_to_records,
-)
-from .enrichment_cycles import GlobalLearningStore
-from .enrichment_ledger import (
-    ACCEPTED,
-    BLIND_LABEL,
-    CORRECTED,
-    REJECTED,
-    UNRESOLVED,
-    EnrichmentLedger,
-)
-from .error_severity import severity as error_severity
-from .field_assertions import (
-    create_unresolved_assertion,
-    current_assertion_by_name,
-    migrate_record_assertions,
-    project_record_assertions,
-)
-from .language_segmentation import (
-    ends_sentence_text,
-    starts_mid_sentence_text,
-)
-from .language_segmentation import (
-    profile_metadata as language_segmentation_profile,
-)
-from .llm_failures import (
-    FailureDisposition,
-    failure_disposition,
-)
-from .llm_transport import chat_complete
-from .memory_prefill import prefill_records
-from .metadata.metadata_exemplar_projection import (
-    dirty_metadata_exemplar_build_ids,
-    project_build_metadata_exemplars,
-    record_projection_result,
-)
-from .metadata.metadata_exemplar_retrieval import ChromaMetadataExemplarIndex
-from .metadata.metadata_failure_recovery import (
-    next_record_recovery_delay,
-    pending_recovery_families,
-    queue_due_recoveries,
-)
-from .metadata.metadata_schema import MetadataSchema
-from .metadata.metadata_schema_store import SchemaStore
-from .models import (
-    WorkMetadataRequest,
-    WorkMetadataSeed,
-)
-from .nlp_annotations import (
-    annotate_record,
-    annotation_run_summary,
-    annotations_current,
-)
-from .operation_events import (
-    note_record_metadata,
-    note_resource_changed,
-)
-from .persistence_errors import PersistenceBusyError
-from .pipelines.corpus_document_manifest import DocumentManifestSession
-from .pipelines.corpus_page_markers import PageMarkerChoiceSession
-from .pipelines.corpus_text_noise import TextNoiseSession
-from .pipelines.corpus_text_touchup import TextTouchupSession
-from .record_semantic_map import semantic_index
-from .reviewer_context import current_reviewer
-from .run_guidance import find_guidance_matches
-from .semantic_content_graph import (
-    build_semantic_content_graph,
-    semantic_content_graph_view,
-)
-from .semantic_identity import ValueEquivalenceResult
-from .semantic_identity_registry import (
-    SemanticIdentityRegistry,
-    compare_field_values,
-    registry_for_record,
-)
-from .semantic_identity_store import (
-    build_registry,
-    review_registry,
-)
-from .sentence_boundaries import snap_boundaries_to_sentences
-from .source.source_embeddings import SourceEmbeddingProjection
-from .source.source_quality import page_source_quality_report
-from .structured_completion import (
-    StructuredAttemptContext,
-    StructuredAttemptOutcome,
-    StructuredCompletionError,
-    complete_structured_json,
-)
-from .system_store import system_store
-from .text_noise import (
-    DEFAULT_NOISE_THRESHOLD,
-    TEXT_NOISE_LLM_PROMPT,
-    TEXT_NOISE_PROMPT_VERSION,
-    TextNoiseLlmResult,
-    fuse_record_noise,
-    should_ask_llm,
-)
-from .text_noise import (
-    annotate_records as annotate_text_noise,
-)
 
 PUBLICATION_SCHEMA_VERSION = "derridai-corpus-jsonl-v1"
 logger = logging.getLogger(__name__)
@@ -356,7 +356,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # in memory so a reviewer can hot-swap profiles for subsequently scheduled
         # metadata work while the public build manifest remains secret-free.
         self._runtime_requests: dict[str, dict[str, Any]] = {}
-        from .metadata.metadata_request_coalescer import MetadataRequestCoalescer
+        from ..metadata.metadata_request_coalescer import MetadataRequestCoalescer
 
         self._metadata_request_coalescer = MetadataRequestCoalescer()
         # Semantic projections are persisted as rebuildable System Data. Per-build
@@ -1810,7 +1810,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         result["pdf_metadata"] = metadata
         result["source_asset_id"] = asset["asset_id"]
         result["sampled_block_ids"] = [block["block_id"] for block in chosen]
-        from .source.source_media import apply_deterministic_ingest_metadata
+        from ..source.source_media import apply_deterministic_ingest_metadata
         return apply_deterministic_ingest_metadata(result, asset)
 
     def _catalog_enrich_manifest(self, manifest: dict[str, Any], request: dict[str, Any], build_id: str) -> dict[str, Any]:
@@ -1842,7 +1842,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         try:
             # Local import keeps the corpus builder lightweight in test/runtime
             # contexts that do not initialize Chroma until the Works tool is used.
-            from .llm_tools import run_work_metadata_lookup
+            from ..llm_tools import run_work_metadata_lookup
             generation = request.get("generation")
             body = WorkMetadataRequest(
                 works=[WorkMetadataSeed(work=title, current_metadata=current)],
@@ -2183,7 +2183,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         layout = asset.get("document_layout") if isinstance(asset.get("document_layout"), dict) else {}
         raw_regions = layout.get("layout_regions") if isinstance(layout.get("layout_regions"), list) else []
         if raw_regions:
-            from .document_layout_regions import reading_sequence
+            from ..document_layout_regions import reading_sequence
 
             blocks = reading_sequence(
                 blocks,
@@ -3657,7 +3657,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             # FileResponse bodies bypass the ordinary JSON response scrubber.
             # Apply the same blind-second-opinion presentation rule explicitly
             # before writing an inspection archive for the current reviewer.
-            from .response_filters import scrub_second_opinions
+            from ..response_filters import scrub_second_opinions
 
             reviewer_filter_applied = scrub_second_opinions(
                 {

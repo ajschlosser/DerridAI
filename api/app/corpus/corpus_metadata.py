@@ -23,14 +23,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .field_assertions import (
+from ..field_assertions import (
     create_deterministic_assertion,
     current_assertion_by_name,
     migrate_record_assertions,
     project_record_assertions,
 )
-from .metadata.metadata_values import clean as clean_value
-from .metadata.metadata_values import is_placeholder
+from ..metadata.metadata_values import clean as clean_value
+from ..metadata.metadata_values import is_placeholder
 
 REGION_TYPES = [
     "front_matter", "main_text", "notes", "bibliography", "index",

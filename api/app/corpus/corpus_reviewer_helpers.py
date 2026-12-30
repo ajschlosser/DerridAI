@@ -25,10 +25,10 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..field_assertions import current_assertion_by_name
+from ..metadata.metadata_schema import MetadataSchema
+from ..reviewer_context import current_reviewer
 from .corpus_metadata import FIXED_RECORD_METADATA_FIELDS
-from .field_assertions import current_assertion_by_name
-from .metadata.metadata_schema import MetadataSchema
-from .reviewer_context import current_reviewer
 
 
 def _pending_second_opinion(record: dict[str, Any], field: str) -> dict[str, Any] | None:

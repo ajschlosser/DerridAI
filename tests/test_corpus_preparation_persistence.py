@@ -21,8 +21,8 @@ from __future__ import annotations
 import copy
 
 import pytest
-from app import corpus_builder as cb
-from app.corpus_enrichment_helpers import _merge_preparation_snapshot
+from app.corpus import corpus_builder as cb
+from app.corpus.corpus_enrichment_helpers import _merge_preparation_snapshot
 from app.field_assertions import (
     create_human_assertion,
     create_model_assertion,

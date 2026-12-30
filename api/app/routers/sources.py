@@ -29,7 +29,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from ..capture_models import CaptureCreate, CaptureSelectionPatch, SourceBulkDelete
 from ..celf_queries import source_documents as document_queries
 from ..celf_queries.access import AccessContext, NotFound
-from ..corpus_builder import pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.corpus_builder import pdf_corpus_builds, pdf_corpus_repository
 from ..http_auth import request_user, require_admin
 from ..services import capture_jobs, capture_service, capture_store
 from ..source.source_identity import CaptureError, CaptureErrorCode, CaptureOptions

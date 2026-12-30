@@ -31,10 +31,10 @@ from typing import Any
 import httpx
 from pydantic import ValidationError
 
-from . import provider_engines
-from .llm_failures import FailureDisposition, combine_failure_dispositions
-from .models import OllamaTouchupOptions
-from .structured_json import parse_json_object
+from .. import provider_engines
+from ..llm_failures import FailureDisposition, combine_failure_dispositions
+from ..models import OllamaTouchupOptions
+from ..structured_json import parse_json_object
 
 
 class StructuredOutputError(ValueError):

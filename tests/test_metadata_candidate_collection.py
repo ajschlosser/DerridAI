@@ -23,7 +23,7 @@ from app import (
     document_intelligence,
     nlp_annotations,
 )
-from app.corpus_document_context import record_fingerprint
+from app.corpus.corpus_document_context import record_fingerprint
 from app.metadata import (
     metadata_adjudication_cache,
     metadata_schema,

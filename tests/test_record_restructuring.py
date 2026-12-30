@@ -312,7 +312,7 @@ def test_inactive_sourceunit_reference_is_blocking():
 
 
 def test_reconciliation_repairs_retired_sourceunit_to_conserving_descendants():
-    from app.corpus_record_restructure import repair_record_source_topology
+    from app.corpus.corpus_record_restructure import repair_record_source_topology
 
     units = [
         {
@@ -358,7 +358,7 @@ def test_reconciliation_repairs_retired_sourceunit_to_conserving_descendants():
 
 
 def test_reconciliation_does_not_guess_ambiguous_sourceunit_ownership():
-    from app.corpus_record_restructure import repair_record_source_topology
+    from app.corpus.corpus_record_restructure import repair_record_source_topology
 
     units = [
         {
@@ -402,7 +402,7 @@ def test_reconciliation_does_not_guess_ambiguous_sourceunit_ownership():
 
 
 def test_reconciliation_can_recover_unique_projection_when_stale_unit_is_missing():
-    from app.corpus_record_restructure import repair_record_source_topology
+    from app.corpus.corpus_record_restructure import repair_record_source_topology
 
     units = [
         {
@@ -435,7 +435,7 @@ def test_reconciliation_can_recover_unique_projection_when_stale_unit_is_missing
 
 
 def test_reconciliation_resolves_duplicate_active_ownership_when_projection_is_unique():
-    from app.corpus_record_restructure import repair_record_source_topology
+    from app.corpus.corpus_record_restructure import repair_record_source_topology
 
     units = [
         {
@@ -482,7 +482,7 @@ def test_reconciliation_resolves_duplicate_active_ownership_when_projection_is_u
 
 
 def test_reconciliation_keeps_duplicate_active_ownership_when_ambiguous():
-    from app.corpus_record_restructure import repair_record_source_topology
+    from app.corpus.corpus_record_restructure import repair_record_source_topology
 
     units = [
         {
@@ -513,7 +513,9 @@ def test_reconciliation_keeps_duplicate_active_ownership_when_ambiguous():
 
 
 def test_source_projection_reconciliation_is_audited():
-    from app.corpus_record_restructure import synchronize_record_source_projection
+    from app.corpus.corpus_record_restructure import (
+        synchronize_record_source_projection,
+    )
 
     units = [
         {
@@ -659,7 +661,7 @@ def test_block_bound_evidence_survives_sourceunit_partition():
 
 
 def test_text_conservation_guard_refuses_lost_or_invented_text():
-    from app.corpus_record_restructure import assert_text_conserved
+    from app.corpus.corpus_record_restructure import assert_text_conserved
 
     assert_text_conserved(["a b c"], ["a b", "\n\nc"])
     with pytest.raises(ValueError):
@@ -671,7 +673,7 @@ def test_text_conservation_guard_refuses_lost_or_invented_text():
 
 
 def test_edited_text_falls_back_to_parent_blocks_instead_of_inventing_provenance():
-    from app.corpus_record_restructure import block_ids_for_range
+    from app.corpus.corpus_record_restructure import block_ids_for_range
 
     blocks = {"b1": {"text": "Original wording."}}
     ids, precise = block_ids_for_range("Human corrected wording.", ["b1"], blocks, 0, 5)

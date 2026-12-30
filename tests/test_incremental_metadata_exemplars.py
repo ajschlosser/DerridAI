@@ -29,8 +29,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from app import corpus_builder as cb
 from app.chroma_store import encode_metadata
+from app.corpus import corpus_builder as cb
 from app.field_assertions import current_assertion_by_name
 from app.metadata import metadata_exemplar_projection as projection
 from app.metadata.metadata_exemplar_retrieval import ChromaMetadataExemplarIndex

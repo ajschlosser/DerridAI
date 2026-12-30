@@ -20,7 +20,7 @@ from __future__ import annotations
 from graphql.error import GraphQLError
 
 from ..celf_queries.access import AccessDenied, InvalidQuery, NotFound
-from ..corpus_queue_projection import QueueCursorError, StaleQueueCursor
+from ..corpus.corpus_queue_projection import QueueCursorError, StaleQueueCursor
 
 
 class PublicError(Exception):

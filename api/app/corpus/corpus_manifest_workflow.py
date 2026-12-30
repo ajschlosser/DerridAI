@@ -33,7 +33,24 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
-from .config import APP_VERSION
+from ..config import APP_VERSION
+from ..field_assertions import (
+    create_inherited_assertion,
+    create_unresolved_assertion,
+    current_assertion_by_name,
+    migrate_record_assertions,
+    project_record_assertions,
+)
+from ..metadata.metadata_schema import (
+    DEFAULT_SCHEMA_ID,
+    DOCUMENT_FIELDS,
+    MetadataSchema,
+    build_group_prompt,
+    default_document_fields,
+    edit_model,
+    response_model_for,
+)
+from ..metadata.metadata_schema_store import SchemaNotFound
 from .corpus_citations import _citation_strings
 from .corpus_llm_helpers import _stage_limits, _validate_execution_budget
 from .corpus_metadata import (
@@ -62,23 +79,6 @@ from .corpus_segmentation import (
     _record_sizing_policy,
     _scholarly_page_range,
 )
-from .field_assertions import (
-    create_inherited_assertion,
-    create_unresolved_assertion,
-    current_assertion_by_name,
-    migrate_record_assertions,
-    project_record_assertions,
-)
-from .metadata.metadata_schema import (
-    DEFAULT_SCHEMA_ID,
-    DOCUMENT_FIELDS,
-    MetadataSchema,
-    build_group_prompt,
-    default_document_fields,
-    edit_model,
-    response_model_for,
-)
-from .metadata.metadata_schema_store import SchemaNotFound
 
 
 def _validated_work_metadata(schema: MetadataSchema, raw: Any) -> dict[str, Any]:
@@ -211,7 +211,7 @@ class ManifestWorkflowMixin:
         automatically (paragraphs that fit stay whole); an explicitly chosen policy is left as it is. The original
         source is kept, and the derived one names it.
         """
-        from .unit_policy import DIVISIBLE, split_sentences
+        from ..unit_policy import DIVISIBLE, split_sentences
 
         topology = request.get("topology_policy") if isinstance(request.get("topology_policy"), dict) else {}
         if str(topology.get("mode") or "semantic") == "source_units":

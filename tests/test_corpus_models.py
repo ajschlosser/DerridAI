@@ -37,8 +37,8 @@ except ModuleNotFoundError:
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
-from app.corpus_metadata import DISCOURSE_ROLES, REGION_TYPES
-from app.corpus_models import DiscourseMetadataModel
+from app.corpus.corpus_metadata import DISCOURSE_ROLES, REGION_TYPES
+from app.corpus.corpus_models import DiscourseMetadataModel
 
 
 def _literal_members(annotation: Any) -> set[str]:

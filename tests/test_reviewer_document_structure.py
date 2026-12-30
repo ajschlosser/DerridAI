@@ -34,7 +34,7 @@ from pathlib import Path
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"api"))
-from app import corpus_builder as cb
+from app.corpus import corpus_builder as cb
 
 
 def install_asset(repo:cb.PdfCorpusRepository):
@@ -74,7 +74,7 @@ def make_build(repo:cb.PdfCorpusRepository):
 
 def test_new_build_persists_active_contract_identities(tmp_path:Path,monkeypatch):
     """Build creation records the contracts actually selected, not test-local version pins."""
-    from app import corpus_manifest_workflow as workflow
+    from app.corpus import corpus_manifest_workflow as workflow
 
     repo=cb.PdfCorpusRepository(tmp_path/"repo")
     asset=install_asset(repo)
@@ -95,7 +95,7 @@ def test_new_build_persists_active_contract_identities(tmp_path:Path,monkeypatch
 
 def test_prompt_contract_changes_do_not_relabel_existing_builds(tmp_path:Path,monkeypatch):
     """Changed current prompts apply only to new builds; persisted history survives reload."""
-    from app import corpus_manifest_workflow as workflow
+    from app.corpus import corpus_manifest_workflow as workflow
 
     repo=cb.PdfCorpusRepository(tmp_path/"repo")
     asset=install_asset(repo)

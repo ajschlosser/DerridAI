@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from ..corpus_metadata import STANCE_VALUES
+from ..corpus.corpus_metadata import STANCE_VALUES
 from ..metadata.metadata_schema import MetadataSchema, SchemaGroup
 from .common import PROFILE_FOOTER, profile_field
 

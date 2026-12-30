@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from ..corpus_builder import pdf_corpus_repository
+from ..corpus.corpus_builder import pdf_corpus_repository
 from ..metadata.metadata_exemplar_projection import projection_backlog
 from ..services import store
 from ..system_metadata_exemplars import MetadataExemplarInspector

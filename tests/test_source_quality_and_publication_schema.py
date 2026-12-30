@@ -30,7 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import corpus_builder as cb
+from app.corpus import corpus_builder as cb
 
 
 def test_source_quality_blocks_corruption_not_unicode():
@@ -81,7 +81,7 @@ def test_publication_schema_is_namespaced_unicode_safe_and_enum_valid():
 
 def test_unreviewed_publication_quarantines_non_boolean_primary_text_without_losing_provenance():
     """A malformed classification must not block as-is publication or become a bool."""
-    from app.corpus_publication import (
+    from app.corpus.corpus_publication import (
         mark_unreviewed_publication,
         serialize_public_record,
         validate_publication_record,
@@ -129,7 +129,7 @@ def test_unreviewed_publication_quarantines_non_boolean_primary_text_without_los
 
 def test_unreviewed_publication_preserves_boolean_false_and_reviewed_fields():
     """False is a valid boolean, not an unresolved or missing classification."""
-    from app.corpus_publication import (
+    from app.corpus.corpus_publication import (
         mark_unreviewed_publication,
         serialize_public_record,
     )
@@ -158,7 +158,7 @@ def test_unreviewed_publication_preserves_boolean_false_and_reviewed_fields():
 
 def test_autonomous_publication_never_substitutes_unsupported_controlled_vocabulary():
     """The same safeguard applies to invalid core enums without inventing values."""
-    from app.corpus_publication import (
+    from app.corpus.corpus_publication import (
         mark_unreviewed_publication,
         serialize_public_record,
         validate_publication_record,

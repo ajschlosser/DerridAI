@@ -105,8 +105,8 @@ def test_through_the_real_app_an_accept_response_hides_the_first_answer(monkeypa
 
 from pathlib import Path  # noqa: E402
 
-from app import corpus_builder as cb  # noqa: E402
 from app.config import APP_VERSION  # noqa: E402
+from app.corpus import corpus_builder as cb  # noqa: E402
 
 
 def _manager(tmp_path: Path):

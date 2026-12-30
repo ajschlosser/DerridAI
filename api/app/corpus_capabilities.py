@@ -8,11 +8,11 @@
 #
 # This program is distributed in the hope that it will be useful,
 # but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 # GNU Affero General Public License for more details.
 #
 # You should have received a copy of the GNU Affero General Public License
-# along with this program. If not, see <https://www.gnu.org/licenses/>.
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Dependency-light runtime diagnostics for the native Corpus Builder CLI.
 
@@ -254,7 +254,7 @@ def source_preflight(
 def _headless_pipeline_bindings() -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Resolve the code-owned defaults compiled into a standalone CLI build."""
 
-    from .corpus_run_config import HEADLESS_CORPUS_PIPELINE_FEATURES
+    from .corpus.corpus_run_config import HEADLESS_CORPUS_PIPELINE_FEATURES
     from .pipelines.defaults import built_in_assignment, built_in_pipeline
     from .pipelines.service import pipeline_hash
 

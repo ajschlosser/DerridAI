@@ -34,7 +34,7 @@ from app.auth import auth_store  # noqa: E402
 from app.celf_queries import document_intelligence_reads  # noqa: E402
 from app.celf_queries import source_documents as document_queries
 from app.celf_queries.access import AccessContext, AccessDenied  # noqa: E402
-from app.corpus_builder import PdfCorpusRepository  # noqa: E402
+from app.corpus.corpus_builder import PdfCorpusRepository  # noqa: E402
 from app.routers import (
     corpus_semantics,  # noqa: E402
     corpus_setup,  # noqa: E402

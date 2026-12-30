@@ -51,8 +51,18 @@ from typing import Any
 import fitz
 from pydantic import ValidationError
 
+from ..config import settings
+from ..field_assertions import migrate_record_assertions
+from ..language_segmentation import profile_metadata as language_segmentation_profile
+from ..main_text_start import infer_main_text_start
+from ..metadata import metadata_exemplar_journal
+from ..metadata.metadata_schema import MetadataSchema
+from ..operation_events import note_corpus_build, note_resource_changed
+from ..page_markers import DETECTOR_VERSION as PAGE_DETECTOR_VERSION
+from ..persistence_errors import PersistenceBusyError
+from ..source.source_quality import assess_extracted_source
+from ..system_store import system_store
 from . import corpus_document_context, corpus_queue_projection
-from .config import settings
 from .corpus_extraction import _image_bytes_to_pdf, extract_source_document
 from .corpus_record_quality import iso_now
 from .corpus_review_queue import (
@@ -67,16 +77,6 @@ from .corpus_reviewer_helpers import (
     _present_for_reviewer,
     _scrub_canonical_transport,
 )
-from .field_assertions import migrate_record_assertions
-from .language_segmentation import profile_metadata as language_segmentation_profile
-from .main_text_start import infer_main_text_start
-from .metadata import metadata_exemplar_journal
-from .metadata.metadata_schema import MetadataSchema
-from .operation_events import note_corpus_build, note_resource_changed
-from .page_markers import DETECTOR_VERSION as PAGE_DETECTOR_VERSION
-from .persistence_errors import PersistenceBusyError
-from .source.source_quality import assess_extracted_source
-from .system_store import system_store
 
 
 def corpus_root() -> Path:
@@ -233,7 +233,7 @@ class PdfCorpusRepository:
     ) -> dict[str, Any]:
         if not data:
             raise ValueError("The uploaded source was empty.")
-        from .source.source_media import (
+        from ..source.source_media import (
             clamp_illegibility,
             content_suffix_for,
             declared_text_charset,
@@ -241,8 +241,8 @@ class PdfCorpusRepository:
             infer_initial_metadata,
             media_type_for,
         )
-        from .source.source_quality import page_source_quality_report
-        from .source.source_safety import (
+        from ..source.source_quality import page_source_quality_report
+        from ..source.source_safety import (
             check_size,
             executable_version,
             extraction_provenance,
@@ -387,7 +387,7 @@ class PdfCorpusRepository:
 
     def preview_unit_policy(self, asset_id: str, policy: dict[str, Any] | None) -> dict[str, Any]:
         """Counts and sample units for a source-unit policy, without saving anything."""
-        from .unit_policy import preview
+        from ..unit_policy import preview
 
         resolved_policy = dict(policy or {})
         if not resolved_policy.get("language"):
@@ -406,8 +406,8 @@ class PdfCorpusRepository:
         digest, divides prose blocks deterministically (text conserved), and remembers where it
         came from. Choosing ``default`` returns the asset this one was derived from, if any.
         """
-        from .source.source_quality import page_source_quality_report
-        from .unit_policy import apply_unit_policy, normalize_policy
+        from ..source.source_quality import page_source_quality_report
+        from ..unit_policy import apply_unit_policy, normalize_policy
 
         resolved = normalize_policy(policy)
         source = _json_read(self.asset_meta_path(asset_id))
@@ -490,7 +490,7 @@ class PdfCorpusRepository:
         audio_diarization: bool = True,
         charset: str = "",
     ) -> dict[str, Any]:
-        from .source.source_media import (
+        from ..source.source_media import (
             extract_non_pdf,
             infer_initial_metadata,
             png_text_metadata,
@@ -599,7 +599,7 @@ class PdfCorpusRepository:
             return self._load_block_rows(asset_id)
 
     def load_selected_blocks(self, asset_id: str, block_ids: list[str]) -> list[dict[str, Any]]:
-        from .source.source_block_index import load_selected_blocks
+        from ..source.source_block_index import load_selected_blocks
 
         if not block_ids:
             return []
@@ -653,7 +653,7 @@ class PdfCorpusRepository:
 
     def apply_page_estimate(self, asset_id: str, *, words_per_page: int, one_record_per_page: bool) -> dict[str, Any]:
         """Rebuild estimated pages from a reviewer-chosen word length. Printed pages are left alone."""
-        from .source.source_text import (
+        from ..source.source_text import (
             MAX_WORDS_PER_PAGE,
             MIN_WORDS_PER_PAGE,
             blocks_from_word_groups,
@@ -807,7 +807,7 @@ class PdfCorpusRepository:
         skip_fields: list[str] | None = None,
     ) -> dict[str, Any]:
         """Persist explicit source metadata decisions without changing extracted source text."""
-        from .source.source_text import MANIFEST_FIELDS
+        from ..source.source_text import MANIFEST_FIELDS
 
         allowed = set(MANIFEST_FIELDS) | {"original_language", "document_is_translation"}
         unknown = (set(metadata) | set(skip_fields or [])) - allowed
@@ -896,7 +896,7 @@ class PdfCorpusRepository:
         and alternating thread hints. These reviewer-owned facts outrank later LLM guesses.
         """
         with self._lock:
-            from .unit_policy import normalize_policy
+            from ..unit_policy import normalize_policy
 
             asset = self.get_asset(asset_id)
             if asset.get("media_kind", "pdf") not in {"pdf", "image"}:
@@ -925,7 +925,10 @@ class PdfCorpusRepository:
             if thread_mode not in valid_thread_modes:
                 raise ValueError("Unsupported thread_mode")
             unit_policy = normalize_policy(plan.get("unit_policy"))
-            from .document_layout_regions import apply_layout_regions, normalize_regions
+            from ..document_layout_regions import (
+                apply_layout_regions,
+                normalize_regions,
+            )
 
             regions = normalize_regions(plan.get("layout_regions"), page_count)
             clean_plan = {

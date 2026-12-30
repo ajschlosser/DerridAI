@@ -33,7 +33,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..concurrency import capacity_coordinator, provider_capacity_key, provider_limit
 from ..config import settings
-from ..corpus_builder import pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.corpus_builder import pdf_corpus_builds, pdf_corpus_repository
 from ..http_auth import require_admin
 from ..models import (
     BuildWarningAcknowledgement,

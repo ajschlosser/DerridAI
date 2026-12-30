@@ -25,8 +25,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from .corpus_metadata import DISCOURSE_ROLES, REGION_TYPES
-from .field_assertions import (
+from ..field_assertions import (
     FieldAssertion,
     accept_unreviewed_suggestions,
     current_assertion_by_name,
@@ -35,6 +34,7 @@ from .field_assertions import (
     project_record_assertions,
     store_assertion,
 )
+from .corpus_metadata import DISCOURSE_ROLES, REGION_TYPES
 
 
 def warning_key(text: str) -> str:

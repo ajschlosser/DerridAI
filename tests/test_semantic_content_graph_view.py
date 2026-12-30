@@ -16,7 +16,7 @@
 
 import time
 
-from app import corpus_build_manager as cbm
+from app.corpus import corpus_build_manager as cbm
 from app.semantic_content_graph import (
     VIEW_MAX_EDGES,
     VIEW_MAX_NODES,
@@ -149,7 +149,7 @@ def test_manager_reuses_graph_until_records_change(tmp_path, monkeypatch):
         import chromadb  # type: ignore  # noqa: F401
     except ModuleNotFoundError:
         sys.modules["chromadb"] = types.SimpleNamespace()
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     manager = cb.PdfCorpusBuildManager(cb.PdfCorpusRepository(tmp_path / "repo"))
     manager.repo.get_asset = lambda asset_id: {"asset_id": asset_id, "sha256": "s", "filename": "f.pdf", "page_count": 1, "block_count": 1}  # type: ignore[method-assign]

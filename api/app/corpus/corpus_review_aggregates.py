@@ -20,9 +20,9 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from ..field_assertions import current_assertion_by_name
 from .corpus_review_state import _metadata_enrichment_finished
 from .corpus_reviewer_helpers import _metadata_issue_type_for_field
-from .field_assertions import current_assertion_by_name
 
 
 def record_review_aggregate(record: dict[str, Any], automation_running: bool) -> dict[str, Any]:

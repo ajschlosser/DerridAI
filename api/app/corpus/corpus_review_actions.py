@@ -40,6 +40,34 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
+from ..enrichment_ledger import ACCEPTED
+from ..field_assertions import (
+    FieldAssertion,
+    confirm_absence,
+    confirm_assertion,
+    create_human_assertion,
+    current_assertion_by_name,
+    migrate_record_assertions,
+    project_record_assertions,
+    replace_assertion_evidence,
+)
+from ..metadata.metadata_adjudication_cache import remember as remember_adjudication
+from ..metadata.metadata_schema import MetadataSchema
+from ..nlp_annotations import annotate_record
+from ..pipelines.corpus_reviewer_evidence_choice import ReviewerEvidenceChoiceSession
+from ..provenance_memory import persist_record_decision
+from ..reviewer_context import current_reviewer
+from ..semantic_identity import ValueEquivalenceResult, canonical_value_key
+from ..semantic_identity_registry import compare_field_values
+from ..semantic_identity_store import (
+    alias_sources,
+    create_alias_set,
+    import_alias_sets,
+    list_alias_sets,
+    retire_alias_set,
+    review_registry,
+)
+from ..system_store import system_store
 from .corpus_citations import _citation_strings
 from .corpus_enrichment_helpers import _mark_human_touch, _prepend_metadata_priority
 from .corpus_llm_helpers import _provider_roles
@@ -70,34 +98,6 @@ from .corpus_segmentation import (
     _apply_boundary_adjudication_to_records,
     _apply_manifest_metadata,
 )
-from .enrichment_ledger import ACCEPTED
-from .field_assertions import (
-    FieldAssertion,
-    confirm_absence,
-    confirm_assertion,
-    create_human_assertion,
-    current_assertion_by_name,
-    migrate_record_assertions,
-    project_record_assertions,
-    replace_assertion_evidence,
-)
-from .metadata.metadata_adjudication_cache import remember as remember_adjudication
-from .metadata.metadata_schema import MetadataSchema
-from .nlp_annotations import annotate_record
-from .pipelines.corpus_reviewer_evidence_choice import ReviewerEvidenceChoiceSession
-from .provenance_memory import persist_record_decision
-from .reviewer_context import current_reviewer
-from .semantic_identity import ValueEquivalenceResult, canonical_value_key
-from .semantic_identity_registry import compare_field_values
-from .semantic_identity_store import (
-    alias_sources,
-    create_alias_set,
-    import_alias_sets,
-    list_alias_sets,
-    retire_alias_set,
-    review_registry,
-)
-from .system_store import system_store
 
 
 def _metadata_enrichment_active(
@@ -1499,11 +1499,11 @@ class ReviewActionsMixin:
         points the reviewer at supporting spans but never counts as reviewed
         evidence. Returns warnings.
         """
-        from .pipelines.evidence_recovery import (
+        from ..pipelines.evidence_recovery import (
             MISSING_SOURCE_DOCUMENT,
             execute_evidence_recovery,
         )
-        from .source.source_embeddings import SourceEmbeddingProjection
+        from ..source.source_embeddings import SourceEmbeddingProjection
 
         evidence = record.get("metadata_evidence") if isinstance(record.get("metadata_evidence"), dict) else {}
         pending = [
@@ -1556,11 +1556,11 @@ class ReviewActionsMixin:
         self, build_id: str, record_id: str, field: str, limit: int = 5
     ) -> dict[str, Any]:
         """Execute the assigned reviewer evidence pipeline and return advisory suggestions."""
-        from .pipelines.evidence import execute_reviewer_evidence_pipeline
-        from .pipelines.manager import pipeline_manager
-        from .pipelines.models import PipelineDefinition
-        from .pipelines.store import pipeline_store
-        from .source.source_embeddings import SourceEmbeddingProjection
+        from ..pipelines.evidence import execute_reviewer_evidence_pipeline
+        from ..pipelines.manager import pipeline_manager
+        from ..pipelines.models import PipelineDefinition
+        from ..pipelines.store import pipeline_store
+        from ..source.source_embeddings import SourceEmbeddingProjection
 
         value, blocks = self._evidence_candidates(build_id, record_id, field)
         record = self.repo.get_record(build_id, record_id)
@@ -1588,8 +1588,8 @@ class ReviewActionsMixin:
         self, build_id: str, record_id: str, field: str, request: dict[str, Any], limit: int = 5
     ) -> list[dict[str, Any]]:
         """Ask a model which of the record's blocks support the value; the answer is validated, never trusted."""
+        from ..evidence_suggestions import LLM_METHOD, llm_prompt, validate_llm_choice
         from .corpus_models import EvidenceChoiceModel
-        from .evidence_suggestions import LLM_METHOD, llm_prompt, validate_llm_choice
 
         value, blocks = self._evidence_candidates(build_id, record_id, field)
         if not blocks:

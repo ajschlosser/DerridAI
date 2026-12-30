@@ -39,7 +39,7 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import corpus_builder as cb
+from app.corpus import corpus_builder as cb
 from app.field_assertions import current_assertion_by_name
 
 
@@ -335,7 +335,7 @@ def test_queue_filters_list_exactly_the_records_their_counts_claim():
     Why: a Record whose enrichment has not finished is counted as "preparing", not as an issue, so
     listing it under Needs attention / Metadata made the badge and the list disagree.
     """
-    from app.corpus_review_state import _matches_review_queue, _queue_counts
+    from app.corpus.corpus_review_state import _matches_review_queue, _queue_counts
 
     finished = {"metadata_enrichment_state": "complete"}
     records = [

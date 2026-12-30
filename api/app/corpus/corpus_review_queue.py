@@ -29,6 +29,9 @@ from dataclasses import dataclass
 from threading import RLock
 from typing import Any
 
+from ..field_assertions import _NON_ASSERTION_FIELDS, _operational_key
+from ..metadata.metadata_values import is_placeholder
+from ..reviewer_context import current_reviewer
 from .corpus_review_state import (
     _decorate_review_state,
     _effective_disposition,
@@ -36,9 +39,6 @@ from .corpus_review_state import (
     _queue_counts,
 )
 from .corpus_reviewer_helpers import _present_for_reviewer
-from .field_assertions import _NON_ASSERTION_FIELDS, _operational_key
-from .metadata.metadata_values import is_placeholder
-from .reviewer_context import current_reviewer
 
 
 @dataclass(frozen=True)

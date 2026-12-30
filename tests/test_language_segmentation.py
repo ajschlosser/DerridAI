@@ -19,7 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app.corpus_segmentation import (  # noqa: E402
+from app.corpus.corpus_segmentation import (  # noqa: E402
     _deterministic_boundary_candidates,
     _seam_quality,
 )

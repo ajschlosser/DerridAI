@@ -68,7 +68,7 @@ os.environ.setdefault("METADATA_EVIDENCE_CASCADE_LLM_ENABLED", "false")
 @pytest.fixture
 def isolated_metadata_projection(monkeypatch):
     """Keep canonical-operation assertions independent of derived-index workers."""
-    from app.corpus_builder import PdfCorpusBuildManager
+    from app.corpus.corpus_builder import PdfCorpusBuildManager
 
     monkeypatch.setattr(
         PdfCorpusBuildManager, "_schedule_metadata_exemplar_projection", lambda *args: None,

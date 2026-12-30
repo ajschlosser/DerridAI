@@ -22,12 +22,12 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from ..corpus_cli_config import CorpusProcessingConfig
-from ..corpus_run_config import (
+from ..corpus.corpus_run_config import (
     HEADLESS_CORPUS_PIPELINE_FEATURES,
     CorpusPipelineBinding,
     migrate_v1_config,
 )
+from ..corpus_cli_config import CorpusProcessingConfig
 from ..http_auth import request_user, require_admin
 from ..models import RAGRunRequest
 from ..pipelines.access import resolve_research_pipeline

@@ -31,7 +31,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
-from ..corpus_builder import pdf_corpus_builds
+from ..corpus.corpus_builder import pdf_corpus_builds
 from ..http_auth import require_admin
 
 # No tags here on purpose: the corpus façade's APIRouter carries

@@ -88,7 +88,7 @@ def test_preview_samples_from_twenty_percent_in_when_there_is_room():
 
 
 def test_repository_derives_a_sentence_asset_and_keeps_the_original(tmp_path):
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     text = "\n\n".join([TEXT, "Second paragraph is short. It has two sentences."])
@@ -110,7 +110,7 @@ def test_repository_derives_a_sentence_asset_and_keeps_the_original(tmp_path):
 
 
 def _record_sizes(blocks, policy):
-    from app.corpus_segmentation import _normalize_topology
+    from app.corpus.corpus_segmentation import _normalize_topology
 
     boundaries, _, _ = _normalize_topology(blocks, [], policy)
     cuts = {b["after_block_id"] for b in boundaries}
@@ -167,7 +167,7 @@ def test_a_build_on_extracted_units_gets_automatic_units_but_a_chosen_policy_is_
     paragraph-sized records. A source still on its extracted units is divided automatically (the original is kept and
     named); a unit policy the reviewer chose explicitly is respected.
     """
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     long = " ".join(f"Sentence number {n} makes one small claim about hospitality." for n in range(12))

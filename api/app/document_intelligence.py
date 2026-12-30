@@ -37,7 +37,7 @@ from collections import Counter, defaultdict
 from typing import Any
 from urllib.parse import urlparse
 
-from .corpus_document_context import record_fingerprint
+from .corpus.corpus_document_context import record_fingerprint
 from .nlp_annotations import language_code, load_pipeline
 
 DOCUMENT_INTELLIGENCE_VERSION = 2

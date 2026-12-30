@@ -82,9 +82,9 @@ def _rag_stub_getattr(name):
 rag_stub.__getattr__ = _rag_stub_getattr
 sys.modules.setdefault("app.rag", rag_stub)
 
-from app import corpus_build_manager as cbm
-from app import corpus_builder as cb  # noqa: E402
 from app.concurrency import ConcurrencyCoordinator, bounded_as_completed  # noqa: E402
+from app.corpus import corpus_build_manager as cbm
+from app.corpus import corpus_builder as cb  # noqa: E402
 
 # Bounds for every synchronization point in this file. Gates are released by
 # the test body or by the harness teardown, so these are backstops, not waits.

@@ -21,7 +21,7 @@ from __future__ import annotations
 import logging
 
 import pytest
-from app.corpus_record_quality import _metadata_source_quality_gate
+from app.corpus.corpus_record_quality import _metadata_source_quality_gate
 from app.field_assertions import (
     FieldAssertion,
     _assertions,

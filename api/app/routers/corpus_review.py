@@ -34,7 +34,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 
 from ..claim_memory import validated_claims_citing
-from ..corpus_builder import pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.corpus_builder import pdf_corpus_builds, pdf_corpus_repository
 from ..models import (
     PdfCorpusBulkDisposition,
     PdfCorpusRecordAccept,
@@ -76,7 +76,7 @@ def list_pdf_corpus_records(
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
     except ValueError as exc:
-        from ..corpus_queue_projection import QueueCursorError, StaleQueueCursor
+        from ..corpus.corpus_queue_projection import QueueCursorError, StaleQueueCursor
         if isinstance(exc, QueueCursorError):
             raise HTTPException(
                 status_code=409 if isinstance(exc, StaleQueueCursor) else 422,

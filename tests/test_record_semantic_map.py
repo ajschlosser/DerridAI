@@ -33,10 +33,10 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-from app import corpus_build_manager as cbm
-from app import corpus_builder as cb
-from app import corpus_repository as corpus_repository_module
 from app.config import APP_VERSION
+from app.corpus import corpus_build_manager as cbm
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_repository as corpus_repository_module
 from app.nlp_annotations import ANNOTATION_VERSION, _engine_version, text_digest
 from app.persistence import SQLiteSystemRepository
 from app.record_semantic_map import (

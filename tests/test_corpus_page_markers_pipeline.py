@@ -32,8 +32,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from app import corpus_build_manager as cbm
-from app import corpus_builder as cb
+from app.corpus import corpus_build_manager as cbm
+from app.corpus import corpus_builder as cb
 from app.pipelines import manager as manager_module
 from app.pipelines import store as store_module
 from app.pipelines.corpus_page_markers import (

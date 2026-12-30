@@ -595,7 +595,7 @@ def test_rag_job_generation_deltas_are_noted_with_the_jobs_owner(monkeypatch):
 
 
 def test_with_progress_notes_calls_the_wrapped_callback_and_notes_field_progress():
-    from app.corpus_metadata_enrichment_execution import (
+    from app.corpus.corpus_metadata_enrichment_execution import (
         MetadataEnrichmentExecutionMixin,
     )
 
@@ -630,7 +630,7 @@ def test_with_progress_notes_calls_the_wrapped_callback_and_notes_field_progress
 
 
 def test_with_progress_notes_skips_the_note_for_a_state_outside_the_closed_vocabulary():
-    from app.corpus_metadata_enrichment_execution import (
+    from app.corpus.corpus_metadata_enrichment_execution import (
         MetadataEnrichmentExecutionMixin,
     )
 

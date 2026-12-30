@@ -64,7 +64,7 @@ def find_job_summary(job_id: str) -> dict[str, Any] | None:
 
 
 def corpus_build_exists(build_id: str) -> bool:
-    from ..corpus_builder import pdf_corpus_repository
+    from ..corpus.corpus_builder import pdf_corpus_repository
 
     try:
         pdf_corpus_repository.get_build(build_id)

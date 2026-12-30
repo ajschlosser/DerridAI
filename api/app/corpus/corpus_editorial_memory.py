@@ -32,23 +32,20 @@ import uuid
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
-from . import experiment
-from .corpus_enrichment_helpers import _editorial_tokens
-from .corpus_record_quality import iso_now
-from .corpus_reviewer_helpers import _second_opinion_owed
-from .enrichment_cycles import (
+from .. import experiment
+from ..enrichment_cycles import (
     PASS_LEARNING_CONTRIBUTION_VERSION,
     PassLearningContributionCache,
     RecordFingerprintMemo,
     cached_pass_learning,
 )
-from .field_assertions import (
+from ..field_assertions import (
     current_assertions,
     migrate_record_assertions,
     project_record_assertions,
 )
-from .metadata.metadata_exemplar_retrieval import DEFAULT_FETCH_K, DEFAULT_MMR_LAMBDA
-from .metadata.metadata_exemplars import (
+from ..metadata.metadata_exemplar_retrieval import DEFAULT_FETCH_K, DEFAULT_MMR_LAMBDA
+from ..metadata.metadata_exemplars import (
     DEFAULT_PROMPT_TOKEN_BUDGET,
     PROMPT_CHARS_PER_TOKEN,
     budget_prompt_examples,
@@ -58,18 +55,21 @@ from .metadata.metadata_exemplars import (
     prompt_example_token_estimate,
     reviewed_values,
 )
-from .metadata.metadata_precedents_cache import (
+from ..metadata.metadata_precedents_cache import (
     cached_field,
     precedent_mode,
     rank_candidates,
     resolve_cached_precedents,
 )
-from .pipelines.precedent_remap import RemapSession
-from .semantic_identity_store import (
+from ..pipelines.precedent_remap import RemapSession
+from ..semantic_identity_store import (
     list_alias_sets,
     registry_factory,
     reviewed_value_relation,
 )
+from .corpus_enrichment_helpers import _editorial_tokens
+from .corpus_record_quality import iso_now
+from .corpus_reviewer_helpers import _second_opinion_owed
 
 
 class EditorialMemoryMixin:
@@ -422,13 +422,13 @@ class EditorialMemoryMixin:
         metadata_pipeline_trace: dict[str, Any] | None = None
         if use_progressive:
             try:
-                from .pipelines.execution_resolution import (
+                from ..pipelines.execution_resolution import (
                     resolve_execution_pipeline,
                 )
-                from .pipelines.metadata_precedents import (
+                from ..pipelines.metadata_precedents import (
                     compile_metadata_precedent_pipeline,
                 )
-                from .pipelines.models import PipelineDefinition
+                from ..pipelines.models import PipelineDefinition
 
                 resolved_pipeline = resolve_execution_pipeline(
                     "metadata_precedents",
@@ -569,10 +569,10 @@ class EditorialMemoryMixin:
                     and metadata_pipeline_info.get("pipeline_hash")
                 ):
                     try:
-                        from .pipelines.metadata_precedent_tracing import (
+                        from ..pipelines.metadata_precedent_tracing import (
                             build_metadata_precedent_trace,
                         )
-                        from .pipelines.store import pipeline_store
+                        from ..pipelines.store import pipeline_store
 
                         trace = build_metadata_precedent_trace(
                             run_id=(

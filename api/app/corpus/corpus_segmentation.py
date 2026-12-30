@@ -31,8 +31,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .corpus_metadata import STRONG_STRUCTURAL_METHODS
-from .field_assertions import (
+from ..field_assertions import (
     create_deterministic_assertion,
     create_human_assertion,
     create_inherited_assertion,
@@ -40,7 +39,7 @@ from .field_assertions import (
     migrate_record_assertions,
     project_record_assertions,
 )
-from .language_segmentation import (
+from ..language_segmentation import (
     ends_quote,
     ends_sentence_text,
     looks_like_speaker_start,
@@ -48,6 +47,7 @@ from .language_segmentation import (
     profile_metadata,
     starts_quote,
 )
+from .corpus_metadata import STRONG_STRUCTURAL_METHODS
 
 
 def _normalize_text(value: str) -> str:

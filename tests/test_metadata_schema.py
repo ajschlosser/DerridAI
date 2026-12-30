@@ -21,8 +21,8 @@ from __future__ import annotations
 import json
 
 import pytest
-from app import corpus_build_manager as cbm
-from app.corpus_metadata import (
+from app.corpus import corpus_build_manager as cbm
+from app.corpus.corpus_metadata import (
     ATTRIBUTION_EVIDENCE_FIELDS,
     METADATA_FAMILY_FIELDS,
     REVIEW_METADATA_FIELDS,
@@ -390,7 +390,7 @@ def test_default_schema_assigns_curated_pos_and_ner_hints_to_every_configurable_
 
 
 def test_the_output_shape_is_generated_and_matches_the_hand_written_models():
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     schema = ms.default_schema()
     for group, legacy in (("discourse", cb.DiscourseMetadataResponseModel), ("quotation", cb.QuotationMetadataResponseModel), ("indexing", cb.IndexMetadataResponseModel)):
@@ -909,8 +909,8 @@ def test_editing_or_deleting_a_saved_schema_never_changes_an_existing_build(tmp_
         sys.modules["chromadb"] = types.SimpleNamespace()
 
     import app.system_store as system_store_module
-    from app import corpus_builder as cb
-    from app import corpus_repository as corpus_repository_module
+    from app.corpus import corpus_builder as cb
+    from app.corpus import corpus_repository as corpus_repository_module
     from app.persistence import SQLiteSystemRepository
 
     schemas = SchemaStore(tmp_path)

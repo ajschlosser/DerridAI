@@ -32,7 +32,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .corpus_cli_config import (
+from ..corpus_cli_config import (
     AutomaticReviewConfig,
     CorpusProcessingConfig,
     EnrichmentConfig,
@@ -42,20 +42,20 @@ from .corpus_cli_config import (
     PublicationConfig,
     SourceConfig,
 )
-from .pipelines.compatibility import (
+from ..pipelines.compatibility import (
     PIPELINE_CONTRACT_VERSION,
     pipeline_strategy_requirements,
     validate_pipeline_contract_version,
     validate_pipeline_strategy_requirements,
 )
-from .pipelines.models import (
+from ..pipelines.models import (
     InputBinding,
     PipelineConfigOverrideSet,
     PipelineDefinition,
     PipelineStageDefinition,
 )
-from .pipelines.overrides import resolve_pipeline_config
-from .pipelines.service import pipeline_hash, pipeline_service
+from ..pipelines.overrides import resolve_pipeline_config
+from ..pipelines.service import pipeline_hash, pipeline_service
 
 RUN_ENVELOPE_FORMAT = "derridai-corpus-run"
 RUN_ENVELOPE_VERSION = 2
@@ -334,7 +334,7 @@ def _binding_for_feature(
     use_system_assignments: bool,
 ) -> CorpusPipelineBinding:
     if use_system_assignments:
-        from .pipelines.manager import pipeline_manager
+        from ..pipelines.manager import pipeline_manager
 
         resolved = pipeline_manager.resolve(feature)
         definition = PipelineDefinition.model_validate(resolved["pipeline"])
@@ -342,7 +342,7 @@ def _binding_for_feature(
             resolved.get("pipeline_hash") or pipeline_hash(definition)
         )
     else:
-        from .pipelines.defaults import built_in_assignment, built_in_pipeline
+        from ..pipelines.defaults import built_in_assignment, built_in_pipeline
 
         assignment = built_in_assignment(feature)
         if assignment is None:

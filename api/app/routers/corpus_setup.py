@@ -40,7 +40,11 @@ from fastapi.responses import FileResponse
 from ..celf_queries import source_documents as document_queries
 from ..celf_queries.access import AccessContext, InvalidQuery, NotFound
 from ..config import settings
-from ..corpus_builder import CORPUS_PROFILES, pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.corpus_builder import (
+    CORPUS_PROFILES,
+    pdf_corpus_builds,
+    pdf_corpus_repository,
+)
 from ..http_auth import require_admin
 from ..llm_tools import run_pdf_llm
 from ..models import (

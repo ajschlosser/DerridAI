@@ -34,8 +34,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app import corpus_builder as cb  # noqa: E402
-from app.corpus_publication import serialize_public_record  # noqa: E402
+from app.corpus import corpus_builder as cb  # noqa: E402
+from app.corpus.corpus_publication import serialize_public_record  # noqa: E402
 from app.evidence_suggestions import (  # noqa: E402
     PRECEDENT_LEXICAL_METHOD,
     PRECEDENT_SEMANTIC_METHOD,
@@ -288,7 +288,7 @@ def test_kept_batch_does_not_rank_candidates_or_access_the_embedder(tmp_path, mo
         raise AssertionError("closed precedent fields must not perform candidate ranking")
 
     monkeypatch.setattr(manager, "_precedent_embedder", unexpected)
-    monkeypatch.setattr("app.corpus_editorial_memory.rank_candidates", unexpected)
+    monkeypatch.setattr("app.corpus.corpus_editorial_memory.rank_candidates", unexpected)
     result = manager.record_precedents(build_id, "t")["fields"]
     assert result["discourse_role"]["candidates_pending"] is True
     assert result["speaker"]["items"] == []

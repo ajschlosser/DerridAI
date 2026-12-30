@@ -75,7 +75,7 @@ def test_nothing_found_offers_nothing():
 
 def test_extraction_records_the_outline_and_inference(tmp_path):
     import fitz
-    from app.corpus_builder import extract_source_document
+    from app.corpus.corpus_builder import extract_source_document
 
     pdf = fitz.open()
     for text in ("Title", "Preface\nThanks to everyone.", "Chapter One\nThe argument begins."):
@@ -105,7 +105,7 @@ def test_bookmarks_after_the_front_matter_agree_with_a_numbering_restart():
 def test_an_older_asset_gets_the_inference_when_first_read(tmp_path):
     import json
 
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     blocks = [{"block_id": f"b{i}", "page": p, "text": t, "type": "body"} for i, (p, t) in enumerate([(1, "Title"), (2, "Preface"), (3, "Chapter One"), (3, "The argument begins here.")])]

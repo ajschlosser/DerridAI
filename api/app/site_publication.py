@@ -35,7 +35,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from .corpus_publication import serialize_public_record, validate_publication_record
+from .corpus.corpus_publication import (
+    serialize_public_record,
+    validate_publication_record,
+)
 from .locales.en_us import EN_US
 from .services import store
 from .site_embeddings import (

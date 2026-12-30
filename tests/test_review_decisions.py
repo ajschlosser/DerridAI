@@ -40,8 +40,8 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import corpus_builder as cb
-from app import corpus_review_actions as review_actions
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_review_actions as review_actions
 
 pytestmark = pytest.mark.usefixtures("isolated_metadata_projection")
 

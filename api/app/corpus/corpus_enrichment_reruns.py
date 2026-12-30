@@ -34,8 +34,26 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any
 
-from .concurrency import PROVIDER_CONCURRENCY_CEILING, bounded_as_completed
-from .config import settings
+from ..concurrency import PROVIDER_CONCURRENCY_CEILING, bounded_as_completed
+from ..config import settings
+from ..enrichment_cycles import (
+    CONFIDENCE_FIELDS,
+    MAX_PASSES,
+    resolve_conflict,
+    same_value,
+)
+from ..enrichment_ledger import RECORD_RUN
+from ..field_assertions import (
+    create_model_assertion,
+    current_assertion_by_name,
+    migrate_record_assertions,
+    project_record_assertions,
+    reopen_assertion,
+    reset_fields_for_evaluation,
+    store_assertion,
+)
+from ..metadata.metadata_schema import MetadataSchema, default_schema
+from ..operation_events import note_record_metadata
 from .corpus_enrichment_feedback import enrichment_informational_event
 from .corpus_enrichment_helpers import (
     _enrichment_pass_indices,
@@ -48,24 +66,6 @@ from .corpus_record_quality import iso_now
 from .corpus_review_actions import _serialize_record_mutation
 from .corpus_review_state import _sync_record_metadata_state
 from .corpus_reviewer_helpers import _metadata_issue_type_for_field
-from .enrichment_cycles import (
-    CONFIDENCE_FIELDS,
-    MAX_PASSES,
-    resolve_conflict,
-    same_value,
-)
-from .enrichment_ledger import RECORD_RUN
-from .field_assertions import (
-    create_model_assertion,
-    current_assertion_by_name,
-    migrate_record_assertions,
-    project_record_assertions,
-    reopen_assertion,
-    reset_fields_for_evaluation,
-    store_assertion,
-)
-from .metadata.metadata_schema import MetadataSchema, default_schema
-from .operation_events import note_record_metadata
 
 
 class EnrichmentRerunsMixin:

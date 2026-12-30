@@ -31,8 +31,8 @@ from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/"api"))
-from app import corpus_builder as cb
-from app import corpus_segmentation_execution as cse
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_segmentation_execution as cse
 
 
 def _blocks(n=20, chars=180):

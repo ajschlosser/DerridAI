@@ -52,7 +52,7 @@ from pydantic import (
     model_validator,
 )
 
-from ..corpus_metadata import (
+from ..corpus.corpus_metadata import (
     ATTRIBUTION_EVIDENCE_FIELDS,
     DISCOURSE_ROLE_DEFINITIONS,
     DISCOURSE_ROLES,

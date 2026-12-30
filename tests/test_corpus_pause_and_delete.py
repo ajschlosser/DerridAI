@@ -24,7 +24,7 @@ import pytest
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app import corpus_builder as cb  # noqa: E402
+from app.corpus import corpus_builder as cb  # noqa: E402
 
 
 @pytest.fixture()

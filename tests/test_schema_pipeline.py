@@ -30,8 +30,8 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-from app import corpus_builder as cb
 from app.config import APP_VERSION
+from app.corpus import corpus_builder as cb
 from app.field_assertions import (
     create_memory_assertion,
     current_assertion_by_name,
@@ -792,7 +792,7 @@ def test_enrichment_evidence_is_bound_to_the_recovery_pipeline_identity(tmp_path
 
 
 def test_failed_evidence_recovery_pipeline_stays_visible_and_pending_review(tmp_path, monkeypatch, caplog):
-    from app import corpus_metadata_enrichment_execution as enrichment
+    from app.corpus import corpus_metadata_enrichment_execution as enrichment
 
     def unavailable(**_kwargs):
         raise KeyError("evidence_recovery")
@@ -872,7 +872,7 @@ def test_review_fields_come_from_the_schema(tmp_path):
 
 
 def test_record_review_state_prefers_explicit_schema_over_stale_profile():
-    from app.corpus_review_state import _sync_record_metadata_state
+    from app.corpus.corpus_review_state import _sync_record_metadata_state
     from app.field_assertions import create_unresolved_assertion
 
     schema = notes_schema()

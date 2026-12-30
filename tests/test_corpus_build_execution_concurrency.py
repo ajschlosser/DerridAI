@@ -86,9 +86,9 @@ except ModuleNotFoundError:
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app import corpus_build_manager as cbm
-from app import corpus_builder as cb  # noqa: E402
 from app.config import APP_VERSION  # noqa: E402
+from app.corpus import corpus_build_manager as cbm
+from app.corpus import corpus_builder as cb  # noqa: E402
 
 # Every bounded wait in this module. Generous enough for a slow loaded CI
 # machine, short enough that a genuine deadlock fails the test quickly.

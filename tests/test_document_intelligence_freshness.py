@@ -25,11 +25,11 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from app import corpus_build_manager as cbm
-from app import corpus_builder as cb
-from app import corpus_document_context as context
-from app import corpus_metadata_enrichment_execution as execution
 from app import document_intelligence as di
+from app.corpus import corpus_build_manager as cbm
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_document_context as context
+from app.corpus import corpus_metadata_enrichment_execution as execution
 from app.record_semantic_map import record_semantic_map
 from app.semantic_content_graph import build_semantic_content_graph
 from test_review_queues import install_repo, ready_record

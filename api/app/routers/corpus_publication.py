@@ -30,7 +30,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
-from ..corpus_builder import pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.corpus_builder import pdf_corpus_builds, pdf_corpus_repository
 from ..models import PdfCorpusPublishRequest
 
 # No tags here on purpose: the corpus façade's APIRouter carries

@@ -33,7 +33,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from .. import experiment
-from ..corpus_reviewer_helpers import _second_opinion_owed
+from ..corpus.corpus_reviewer_helpers import _second_opinion_owed
 from ..field_assertions import (
     current_assertions,
     migrate_record_assertions,

@@ -28,7 +28,7 @@ from test_review_queues import cb, install_repo, ready_record
 
 # isort: split
 # The repository fixture installs the optional Chroma stub before app imports.
-from app import corpus_review_queue as queue
+from app.corpus import corpus_review_queue as queue
 from app.reviewer_context import current_reviewer
 
 

@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import APP_VERSION
-from ..corpus_builder import PdfCorpusBuildManager, PdfCorpusRepository
+from ..corpus.corpus_builder import PdfCorpusBuildManager, PdfCorpusRepository
 from ..enrichment_benchmark import build_enrichment_benchmark_fixture
 from ..enrichment_benchmark_result import build_enrichment_benchmark_result
 from ..enrichment_ledger import RECORD_RUN

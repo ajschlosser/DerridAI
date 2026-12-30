@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import json
 
-from app import corpus_build_manager as cbm
-from app import corpus_builder as cb
-from app import corpus_metadata_enrichment_execution as execution
-from app.corpus_models import CORPUS_PROFILES, PROFILE_VERSION
+from app.corpus import corpus_build_manager as cbm
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_metadata_enrichment_execution as execution
+from app.corpus.corpus_models import CORPUS_PROFILES, PROFILE_VERSION
 from app.metadata.metadata_enrichment_benchmark import run_fixed_case
 from app.metadata.metadata_schema import default_schema
 from pydantic import BaseModel

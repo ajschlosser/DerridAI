@@ -58,5 +58,5 @@ def test_hot_native_paths_reuse_bounded_process_wide_executors() -> None:
 
 
 def test_corpus_builder_does_not_keep_duplicate_semantic_graphs_in_process_memory() -> None:
-    source = (ROOT / "api" / "app" / "corpus_builder.py").read_text(encoding="utf-8")
+    source = (ROOT / "api" / "app" / "corpus" / "corpus_builder.py").read_text(encoding="utf-8")
     assert "_semantic_graph_cache" not in source

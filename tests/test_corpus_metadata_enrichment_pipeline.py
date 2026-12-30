@@ -32,9 +32,11 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from app import corpus_build_manager as cbm
-from app import corpus_builder as cb
-from app.corpus_metadata_enrichment_execution import _materialized_family_fingerprint
+from app.corpus import corpus_build_manager as cbm
+from app.corpus import corpus_builder as cb
+from app.corpus.corpus_metadata_enrichment_execution import (
+    _materialized_family_fingerprint,
+)
 from app.llm_failures import ProviderRequestError
 from app.pipelines import manager as manager_module
 from app.pipelines import store as store_module

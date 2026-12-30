@@ -38,8 +38,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from ..corpus_builder import pdf_corpus_builds, pdf_corpus_repository
-from ..corpus_review_state import _queue_counts
+from ..corpus.corpus_builder import pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.corpus_review_state import _queue_counts
 from ..http_auth import require_admin
 from ..llm import TouchupFailure
 from ..metadata.metadata_adjudication_cache import clear as clear_adjudication_cache

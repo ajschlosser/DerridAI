@@ -36,11 +36,66 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
-from . import experiment, operation_events, provider_engines
-from .autofill import decide as decide_autofill
-from .autofill import in_audit_sample
-from .concurrency import provider_capacity_key, provider_limit
-from .config import APP_VERSION
+from .. import experiment, operation_events, provider_engines
+from ..autofill import decide as decide_autofill
+from ..autofill import in_audit_sample
+from ..concurrency import provider_capacity_key, provider_limit
+from ..config import APP_VERSION
+from ..document_intelligence import (
+    current_quotations as document_intelligence_quotations,
+)
+from ..document_intelligence import (
+    prompt_hints as document_intelligence_prompt_hints,
+)
+from ..enrichment_ledger import (
+    AUTOFILLED,
+    CALL,
+    PROPOSED,
+)
+from ..evidence_suggestions import (
+    evidence_cascade_llm_enabled,
+    evidence_mode,
+)
+from ..field_assertions import (
+    current_assertion_by_name,
+    current_assertions,
+    migrate_record_assertions,
+    reopen_assertion,
+)
+from ..llm_failures import failure_disposition
+from ..metadata.metadata_adjudication_cache import (
+    suggestions as adjudication_suggestions,
+)
+from ..metadata.metadata_candidates import (
+    apply_indexing_nlp_candidates,
+    is_direct_nlp_indexing_candidate,
+)
+from ..metadata.metadata_failure_recovery import plan_metadata_recovery
+from ..metadata.metadata_precedents_cache import CACHE_KEY as PRECEDENTS_CACHE_KEY
+from ..metadata.metadata_precedents_cache import build_precedents_cache
+from ..metadata.metadata_provider_health import metadata_provider_health
+from ..metadata.metadata_request_coalescer import MetadataRequestCoalescer
+from ..metadata.metadata_schema import (
+    CORE_FIELDS,
+    CORE_GROUP,
+    MetadataSchema,
+    build_group_prompt,
+    default_schema,
+    normalize_legacy_cardinality,
+    response_model_for,
+)
+from ..nlp_annotations import prompt_hints
+from ..pipelines.corpus_metadata_enrichment import (
+    EnrichmentSession,
+    stage_attempts,
+)
+from ..pipelines.evidence_recovery import (
+    MISSING_SOURCE_DOCUMENT,
+    ClosedChoiceAnswer,
+    execute_evidence_recovery,
+)
+from ..run_guidance import find_guidance_matches, format_group_guidance
+from ..source.source_embeddings import SourceEmbeddingProjection
 from .corpus_citations import _citation_strings
 from .corpus_llm_helpers import (
     StructuredOutputError,
@@ -70,61 +125,6 @@ from .corpus_reviewer_helpers import (
     _scrub_sealed_field,
 )
 from .corpus_segmentation import _apply_manifest_metadata
-from .document_intelligence import (
-    current_quotations as document_intelligence_quotations,
-)
-from .document_intelligence import (
-    prompt_hints as document_intelligence_prompt_hints,
-)
-from .enrichment_ledger import (
-    AUTOFILLED,
-    CALL,
-    PROPOSED,
-)
-from .evidence_suggestions import (
-    evidence_cascade_llm_enabled,
-    evidence_mode,
-)
-from .field_assertions import (
-    current_assertion_by_name,
-    current_assertions,
-    migrate_record_assertions,
-    reopen_assertion,
-)
-from .llm_failures import failure_disposition
-from .metadata.metadata_adjudication_cache import (
-    suggestions as adjudication_suggestions,
-)
-from .metadata.metadata_candidates import (
-    apply_indexing_nlp_candidates,
-    is_direct_nlp_indexing_candidate,
-)
-from .metadata.metadata_failure_recovery import plan_metadata_recovery
-from .metadata.metadata_precedents_cache import CACHE_KEY as PRECEDENTS_CACHE_KEY
-from .metadata.metadata_precedents_cache import build_precedents_cache
-from .metadata.metadata_provider_health import metadata_provider_health
-from .metadata.metadata_request_coalescer import MetadataRequestCoalescer
-from .metadata.metadata_schema import (
-    CORE_FIELDS,
-    CORE_GROUP,
-    MetadataSchema,
-    build_group_prompt,
-    default_schema,
-    normalize_legacy_cardinality,
-    response_model_for,
-)
-from .nlp_annotations import prompt_hints
-from .pipelines.corpus_metadata_enrichment import (
-    EnrichmentSession,
-    stage_attempts,
-)
-from .pipelines.evidence_recovery import (
-    MISSING_SOURCE_DOCUMENT,
-    ClosedChoiceAnswer,
-    execute_evidence_recovery,
-)
-from .run_guidance import find_guidance_matches, format_group_guidance
-from .source.source_embeddings import SourceEmbeddingProjection
 
 logger = logging.getLogger(__name__)
 

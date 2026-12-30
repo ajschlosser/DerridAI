@@ -146,8 +146,8 @@ def test_html_page_anchors_become_markers():
 
 
 def test_saved_text_asset_carries_detection_and_records_get_printed_pages(tmp_path):
-    from app import corpus_builder as cb
-    from app.corpus_segmentation import _construct_records
+    from app.corpus import corpus_builder as cb
+    from app.corpus.corpus_segmentation import _construct_records
 
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     text = "\n\n".join(["Preface. " * 30, "[31]", PAGE, "[32]", PAGE, "[33]", PAGE])
@@ -160,7 +160,7 @@ def test_saved_text_asset_carries_detection_and_records_get_printed_pages(tmp_pa
 
 
 def test_turning_detection_off_yields_a_separate_asset(tmp_path):
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     text = doc([f"[{n}]" for n in range(1, 6)])
@@ -231,7 +231,7 @@ def test_candidates_are_short_lines_with_context_and_are_bounded():
 
 
 def test_the_chooser_asks_the_configured_model_for_ids(monkeypatch, tmp_path):
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     manager = cb.PdfCorpusBuildManager(cb.PdfCorpusRepository(tmp_path / "repo"), max_workers=1)
     seen = {}
@@ -247,7 +247,7 @@ def test_the_chooser_asks_the_configured_model_for_ids(monkeypatch, tmp_path):
 
 
 def test_asking_the_llm_makes_a_distinct_asset(tmp_path):
-    from app import corpus_builder as cb
+    from app.corpus import corpus_builder as cb
 
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
     text = "Just prose. " * 60

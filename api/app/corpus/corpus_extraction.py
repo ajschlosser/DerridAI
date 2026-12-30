@@ -32,10 +32,10 @@ from typing import Any
 
 import fitz
 
-from .main_text_start import infer_main_text_start
-from .raster_quality import assess_page_raster
-from .source.source_media import native_text_ocr_threshold
-from .source.source_quality import assess_extracted_source
+from ..main_text_start import infer_main_text_start
+from ..raster_quality import assess_page_raster
+from ..source.source_media import native_text_ocr_threshold
+from ..source.source_quality import assess_extracted_source
 
 
 def safe_filename(value: str) -> str:
@@ -285,7 +285,7 @@ def extract_source_document(
 # Embed a reviewer-supplied image as a one-page PDF so it can travel through
 # the same OCR path as document pages.
 def _image_bytes_to_pdf(data: bytes, filename: str) -> bytes:
-    from .source.source_safety import validate_image
+    from ..source.source_safety import validate_image
 
     validate_image(data)
     filetype = "png" if data.startswith(b"\x89PNG") or str(filename).lower().endswith(".png") else "jpeg"

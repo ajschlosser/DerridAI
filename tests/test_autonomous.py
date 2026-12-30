@@ -81,8 +81,8 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-from app import corpus_builder as cb  # noqa: E402
 from app.config import APP_VERSION  # noqa: E402
+from app.corpus import corpus_builder as cb  # noqa: E402
 
 
 def _setup(tmp_path: Path):

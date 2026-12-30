@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-from app.corpus_segmentation import _apply_manifest_metadata, _construct_records
+from app.corpus.corpus_segmentation import _apply_manifest_metadata, _construct_records
 from app.field_assertions import (
     create_human_assertion,
     current_assertion_by_name,

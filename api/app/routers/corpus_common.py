@@ -42,7 +42,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..concurrency import provider_limit
-from ..corpus_builder import PdfCorpusBuildManager
+from ..corpus.corpus_builder import PdfCorpusBuildManager
 from ..models import PdfCorpusRecordRerun
 from ..provider_engines import default_concurrency
 from ..provider_profile_options import profile_generation_options

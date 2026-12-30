@@ -38,7 +38,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 
 from ..celf_queries import document_intelligence_reads as intelligence_reads
 from ..celf_queries.access import AccessContext, NotFound
-from ..corpus_builder import SemanticProjectionUnavailable, pdf_corpus_builds
+from ..corpus.corpus_builder import SemanticProjectionUnavailable, pdf_corpus_builds
 from ..http_auth import require_admin
 from ..system_store import system_store
 

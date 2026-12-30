@@ -33,7 +33,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-from app import corpus_build_manager as cbm
+from app.corpus import corpus_build_manager as cbm
 from app.field_assertions import (
     create_human_assertion,
     create_model_assertion,

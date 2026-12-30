@@ -28,6 +28,7 @@ from collections.abc import Callable
 from dataclasses import asdict
 from typing import Any
 
+from ..reviewer_context import current_reviewer
 from .corpus_review_aggregates import record_review_aggregate
 from .corpus_review_queue import (
     QueueFilter,
@@ -35,7 +36,6 @@ from .corpus_review_queue import (
 )
 from .corpus_review_state import _effective_disposition, _queue_counts
 from .corpus_reviewer_helpers import _present_for_reviewer, _scrub_canonical_transport
-from .reviewer_context import current_reviewer
 
 CONTRACT = "corpus-review-projection-v2"
 COUNT_KEYS = tuple(_queue_counts([]))

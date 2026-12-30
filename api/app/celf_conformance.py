@@ -20,7 +20,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from .corpus_publication import serialize_public_record, validate_publication_record
+from .corpus.corpus_publication import (
+    serialize_public_record,
+    validate_publication_record,
+)
 from .field_assertions import current_assertions
 
 _SOURCE_INTEGRITY_KEYS = (

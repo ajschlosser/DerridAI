@@ -41,10 +41,10 @@ try:
 except ImportError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-from app import corpus_builder as cb
-from app import corpus_repository as cr
-from app.corpus_builder import PdfCorpusRepository, _image_bytes_to_pdf
-from app.corpus_segmentation import _construct_records
+from app.corpus import corpus_builder as cb
+from app.corpus import corpus_repository as cr
+from app.corpus.corpus_builder import PdfCorpusRepository, _image_bytes_to_pdf
+from app.corpus.corpus_segmentation import _construct_records
 from app.rag import _citation_strings
 from app.source import source_audio as audio
 from app.source import source_gutenberg as gutenberg

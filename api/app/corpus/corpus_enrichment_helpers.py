@@ -27,16 +27,16 @@ import json
 import re
 from typing import Any
 
-from .corpus_metadata import MANIFEST_INHERITED_FIELDS
-from .corpus_record_quality import iso_now
-from .corpus_review_state import _effective_disposition
-from .field_assertions import (
+from ..field_assertions import (
     current_assertion_by_name,
     current_assertions,
     migrate_record_assertions,
     project_record_assertions,
     store_assertion,
 )
+from .corpus_metadata import MANIFEST_INHERITED_FIELDS
+from .corpus_record_quality import iso_now
+from .corpus_review_state import _effective_disposition
 
 
 def _semantic_atoms(blocks: list[dict[str, Any]]) -> list[dict[str, Any]]:

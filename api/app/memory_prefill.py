@@ -73,7 +73,7 @@ def _key(value: Any) -> str:
 
 def _allowed(schema: Any, field: str, value: Any) -> bool:
     """Would the schema accept ``value`` for ``field``? Closed vocabularies are enforced."""
-    from .corpus_metadata import DISCOURSE_ROLES, REGION_TYPES
+    from .corpus.corpus_metadata import DISCOURSE_ROLES, REGION_TYPES
 
     if value in (None, "", []):
         return False

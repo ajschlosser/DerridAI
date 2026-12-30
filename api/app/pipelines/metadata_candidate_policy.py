@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..celf_queries.access import AccessContext, reviewer_scope
-from ..corpus_llm_helpers import _llm_config, _stage_limits, _stage_timeouts
-from ..corpus_reviewer_helpers import _second_opinion_owed
+from ..corpus.corpus_llm_helpers import _llm_config, _stage_limits, _stage_timeouts
+from ..corpus.corpus_reviewer_helpers import _second_opinion_owed
 from ..metadata import metadata_adjudication_cache
 from ..metadata.metadata_exemplar_projection import derive_record_metadata_exemplars
 from ..metadata.metadata_schema import MetadataSchema, default_schema

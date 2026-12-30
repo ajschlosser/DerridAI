@@ -84,7 +84,7 @@ class CorpusQueueRow:
 
     @classmethod
     def from_presented_record(cls, record: dict[str, Any]) -> CorpusQueueRow:
-        from ...corpus_review_state import _review_issue_codes
+        from ...corpus.corpus_review_state import _review_issue_codes
 
         text = str(record.get("text") or "")
         return cls(

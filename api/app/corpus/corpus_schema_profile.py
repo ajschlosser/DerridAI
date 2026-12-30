@@ -34,12 +34,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from .config import settings
+from ..config import settings
+from ..enrichment_ledger import RESUMED, SUSPENDED
+from ..enrichment_metrics import compute as compute_enrichment_metrics
+from ..metadata.metadata_schema import MetadataSchema, default_schema
 from .corpus_metadata import FIXED_HUMAN_EDITABLE_METADATA_FIELDS
 from .corpus_reviewer_helpers import _allowed_for
-from .enrichment_ledger import RESUMED, SUSPENDED
-from .enrichment_metrics import compute as compute_enrichment_metrics
-from .metadata.metadata_schema import MetadataSchema, default_schema
 
 
 class SchemaProfileMixin:

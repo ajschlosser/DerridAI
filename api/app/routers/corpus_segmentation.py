@@ -35,7 +35,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
-from ..corpus_builder import pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.corpus_builder import pdf_corpus_builds, pdf_corpus_repository
 from ..models import (
     PdfCorpusBoundaryAdjudication,
     PdfCorpusManifestPatch,

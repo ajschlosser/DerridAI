@@ -23,7 +23,7 @@ from fastapi import APIRouter, HTTPException, Request
 from ..auth import AuthUser
 from ..config import settings
 from ..content_filter import enforce_researcher_text
-from ..corpus_builder import pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.corpus_builder import pdf_corpus_builds, pdf_corpus_repository
 from ..http_auth import request_user
 from ..models import (
     LLMJobCreate,

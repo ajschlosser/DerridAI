@@ -27,13 +27,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from .corpus_metadata import REVIEW_METADATA_FIELDS
-from .corpus_record_quality import iso_now
-from .field_assertions import (
+from ..field_assertions import (
     current_assertion_by_name,
     current_assertions,
     migrate_record_assertions,
 )
+from .corpus_metadata import REVIEW_METADATA_FIELDS
+from .corpus_record_quality import iso_now
 
 
 def _effective_disposition(record: dict[str, Any]) -> str:

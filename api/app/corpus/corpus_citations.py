@@ -21,8 +21,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .bibliography import _mla_author_name, _mla_citation
-from .research.research_semantics import (
+from ..bibliography import _mla_author_name, _mla_citation
+from ..research.research_semantics import (
     SPEAKER_ID,
     semantic_text,
     source_author,
@@ -49,7 +49,7 @@ def _citation_strings(record: dict[str, Any]) -> tuple[str, str]:
     timed_spans = [span for span in record.get("source_spans") or []
                    if span.get("locator_kind") == "time"]
     if timed_spans:
-        from .source.source_audio import _timestamp_label
+        from ..source.source_audio import _timestamp_label
 
         pages = "; ".join(
             _timestamp_label(float(span["start"]), float(span["end"]))
@@ -121,7 +121,7 @@ def mla_works_cited_entry(record: dict[str, Any]) -> str:
 def _mla_locator(record: dict[str, Any]) -> str:
     timed = [span for span in record.get("source_spans") or [] if span.get("locator_kind") == "time"]
     if timed:
-        from .source.source_audio import _timestamp_label
+        from ..source.source_audio import _timestamp_label
 
         return "; ".join(_timestamp_label(float(span["start"]), float(span["end"])) for span in timed)
     start, end = record.get("page_start"), record.get("page_end")

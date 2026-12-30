@@ -29,7 +29,7 @@ from . import provider_engines
 from .chroma_store import ChromaStore
 from .claim_memory import ClaimMemoryIndex
 from .config import settings
-from .corpus_citations import (
+from .corpus.corpus_citations import (
     _citation_strings,
     mla_in_text,
     mla_works_cited,
