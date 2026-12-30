@@ -55,9 +55,13 @@ export const useI18nStore = defineStore("i18n", () => {
   const loading = ref(false);
 
   // The bundled English defaults load as their own chunk (see i18n/englishDefault).
-  // When they arrive after the legacy DOM has been rendered, re-render so keys that
-  // fell through to the fallback pick up their copy — mirroring the renderView()
-  // refresh that setLocale performs after loading a dictionary.
+  // This subscription is also the app-start trigger for that fetch: it runs while
+  // the store initializes, so the table is normally in flight before the first view
+  // needs it, without blocking rendering — even in a session whose backend
+  // dictionary covers every key. When the defaults arrive after the legacy DOM has
+  // been rendered, re-render so keys that fell through to the fallback pick up their
+  // copy — mirroring the renderView() refresh that setLocale performs after loading
+  // a dictionary.
   let legacyViewRendered = false;
   onEnglishDefaultsReady(() => {
     if (legacyViewRendered && document.querySelector("#main")) renderView();
