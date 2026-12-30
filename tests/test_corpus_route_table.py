@@ -16,9 +16,9 @@
 
 """Pin the corpus API's URL contract.
 
-The corpus router (``api/app/routers/corpus.py``) is being decomposed into
-per-workspace modules — setup, segmentation, build, metadata, review,
-semantics, publication, and diagnostics — composed behind a thin façade.
+The corpus API is decomposed into per-workspace modules — setup,
+segmentation, build, metadata, review, semantics, publication, and
+diagnostics — composed behind a thin façade (``routers/corpus.py``).
 The split must preserve every URL, handler name, and deprecation flag
 byte-for-byte: the frontend corpus clients, the path-keyed second-opinion
 middleware, and the admin-only route policy all depend on the exact route

@@ -601,7 +601,7 @@ Every slice follows the pattern of sections 4.14–4.18 unless a subsection belo
 
 #### 8.6.1 Already decided
 
-- `corpus_builder.py` `page_marker_chooser` (`page_marker_choice`, two attempts, ingestion time, called from `routers/corpus.py`): its own small slice with the standard pattern.
+- `corpus_builder.py` `page_marker_chooser` (`page_marker_choice`, two attempts, ingestion time, called from `routers/corpus_setup.py`): its own small slice with the standard pattern.
 - `corpus_builder.py` `_llm_text_noise_pass` (`derridai_text_noise`, per flagged record during a build): its own small `text_noise` slice. Open one session for the pass (one trace), like the segmentation second reader. An unresolvable assignment keeps the deterministic scores and adds one build warning.
 - `corpus_manifest_workflow.py` `preview_schema_group` (run=true): send it through the existing `corpus_metadata_enrichment` pipeline (`EnrichmentSession`), not a new feature, so a schema preview runs like a build.
 

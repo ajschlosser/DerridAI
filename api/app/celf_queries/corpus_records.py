@@ -17,7 +17,8 @@
 """Corpus Builder review reads for the GraphQL façade.
 
 Administrator-only, matching ``/api/pdf/*`` (route policy in ``middleware.py``).
-REST reaches the corpus repository directly (``routers/corpus.py``); the
+REST reaches the corpus repository directly (the corpus workspace routers
+in ``routers/``); the
 ``stored_*`` functions here are the GraphQL entry points over the same
 repository, reading its persisted reviewer-safe review-queue projections
 (``corpus_queue_projection``) instead of rescanning the build's Records.
