@@ -93,6 +93,12 @@ export interface RagSettingsDraft {
   auto_grade: boolean;
 }
 
+/** Draft mutation patch for the Settings retrieval-shaped forms. `k`
+ * deliberately accepts the raw input string mid-edit, mirroring the
+ * `v-model.number` behavior of the inline control it replaced; validation
+ * rejects non-numeric drafts on save. */
+export type RagDraftPatch = Partial<RagSettingsDraft> & { k?: number | string };
+
 export interface AppearanceSettingsDraft {
   ui_color_theme: ColorTheme;
   ui_color_scheme: ColorScheme;

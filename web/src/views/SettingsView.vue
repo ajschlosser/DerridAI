@@ -68,6 +68,7 @@ import SettingsDataPanel from "../components/settings/SettingsDataPanel.vue";
 import SettingsNav from "../components/settings/SettingsNav.vue";
 import SettingsOverview from "../components/settings/SettingsOverview.vue";
 import SettingsPreferencesPanel from "../components/settings/SettingsPreferencesPanel.vue";
+import SettingsResearchPanel from "../components/settings/SettingsResearchPanel.vue";
 import SettingsServicesPanel from "../components/settings/SettingsServicesPanel.vue";
 import SettingsTroubleshootingPanel from "../components/settings/SettingsTroubleshootingPanel.vue";
 import SettingsSearch, { type SettingsSearchHit } from "../components/settings/SettingsSearch.vue";
@@ -90,6 +91,7 @@ import {
   validateRag,
   type AppearanceSettingsDraft,
   type EmbeddingSettingsDraft,
+  type RagDraftPatch,
   type RagSettingsDraft,
   type ReviewSettingsDraft,
   type SaveStatus,
@@ -484,6 +486,13 @@ function saveReview() {
     reviewSaved.value = cloneJson(reviewDraft.value);
   });
 }
+/** The review section's save button is a compound action: persist the review
+ * defaults, then persist the retrieval draft too when the auto-grade
+ * checkbox made it dirty. */
+function saveReviewWithRag() {
+  saveReview();
+  if (ragDirty.value) saveRag();
+}
 function saveEmbedding() {
   void saveGroup("embedding", async () => {
     embeddingDraft.value = normalizeEmbedding(embeddingDraft.value);
@@ -500,6 +509,9 @@ function saveEmbedding() {
     embeddingSaved.value = cloneJson(normalized);
     void testEmbedding();
   });
+}
+function applyRagDraftPatch(patch: RagDraftPatch) {
+  ragDraft.value = { ...ragDraft.value, ...patch } as RagSettingsDraft;
 }
 function saveRag() {
   ragDraft.value = normalizeRag(ragDraft.value);
@@ -875,173 +887,20 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
           @reset-appearance="resetAppearance"
           @navigate="go"
         />
-        <div v-show="section === 'research'" id="settings-section-research">
-          <SettingsSection
-            v-if="isAdmin"
-            section-id="research"
-            :title="i18n.t('settings.research_title')"
-            :description="i18n.t('settings.research_help')"
-            :persistence="persistKind('browser')"
-            :status="groupStatus.rag"
-            :status-label="statusLabel(groupStatus.rag)"
-          >
-            <UiField
-              :label="i18n.t('settings.rag_response_language')"
-              :hint="i18n.t('settings.rag_response_language_help')"
-            >
-              <select
-                id="settings-field-rag-response-language"
-                class="control"
-                v-model="ragDraft.response_language"
-              >
-                <option value="auto">{{ i18n.t("settings.lang_auto") }}</option>
-                <option value="en">{{ i18n.t("settings.lang_en") }}</option>
-                <option value="fr">{{ i18n.t("settings.lang_fr") }}</option>
-              </select>
-            </UiField>
-            <template #actions>
-              <UiButton
-                variant="primary"
-                :label="i18n.t('settings.save_research')"
-                @click="saveRag"
-              />
-              <UiButton icon="spark" :label="i18n.t('nav.rag')" @click="go('/rag', 'rag')" />
-            </template>
-          </SettingsSection>
-          <SettingsSection
-            v-else
-            section-id="research"
-            :title="i18n.t('settings.researcher_workspace')"
-            :description="i18n.t('settings.researcher_workspace_help')"
-            :persistence="persistKind('readonly')"
-            status="readonly"
-            :status-label="statusLabel('readonly')"
-          >
-            <div class="config-actions">
-              <UiButton
-                v-if="auth.can('page.dashboard')"
-                icon="dashboard"
-                :label="i18n.t('nav.home')"
-                @click="go('/', 'home')"
-              />
-              <UiButton
-                v-if="auth.can('page.annotations')"
-                icon="record"
-                :label="i18n.t('nav.annotations')"
-                @click="go('/annotations', 'annotations')"
-              />
-              <UiButton
-                v-if="auth.can('page.semantic_map')"
-                icon="map"
-                :label="i18n.t('nav.semantic_map')"
-                @click="go('/semantic-map', 'semanticmap')"
-              />
-              <UiButton
-                v-if="auth.can('page.research')"
-                icon="spark"
-                :label="i18n.t('nav.rag')"
-                @click="go('/rag', 'rag')"
-              />
-            </div>
-            <p
-              v-if="
-                !auth.can('page.dashboard') &&
-                !auth.can('page.annotations') &&
-                !auth.can('page.research')
-              "
-              class="note"
-            >
-              {{ i18n.t("permissions.no_workspace_shortcuts") }}
-            </p>
-          </SettingsSection>
-        </div>
 
-        <div v-if="isAdmin" v-show="section === 'research'" id="settings-section-review">
-          <SettingsSection
-            section-id="review"
-            :title="i18n.t('settings.review_title')"
-            :description="i18n.t('settings.review_help')"
-            :persistence="persistKind('browser')"
-            :status="groupStatus.review"
-            :status-label="statusLabel(groupStatus.review)"
-          >
-            <div class="config-grid">
-              <div class="settings-group-label field-full">
-                <h3>{{ i18n.t("settings.review_execution_title") }}</h3>
-                <p>{{ i18n.t("settings.review_execution_help") }}</p>
-              </div>
-              <UiField
-                :label="i18n.t('settings.default_provider')"
-                :hint="i18n.t('settings.default_provider_help')"
-              >
-                <select
-                  id="settings-field-review-provider"
-                  class="control"
-                  v-model="reviewDraft.default_provider_profile"
-                >
-                  <option v-if="!profiles.length" value="">
-                    {{ i18n.t("settings.not_configured") }}
-                  </option>
-                  <option v-for="profile in profiles" :key="profile.id" :value="profile.id">
-                    {{ profile.name || profile.id }} ·
-                    {{
-                      profile.type === "ollama" ? "Ollama" : i18n.t("settings.openai_compatible")
-                    }}
-                  </option>
-                </select>
-              </UiField>
-              <UiField :label="i18n.t('settings.review_preset')">
-                <select
-                  id="settings-field-review-preset"
-                  class="control"
-                  v-model="reviewDraft.default_review_preset"
-                >
-                  <option value="text">{{ i18n.t("settings.preset_text") }}</option>
-                  <option value="attribution">{{ i18n.t("settings.preset_attribution") }}</option>
-                  <option value="semantic">{{ i18n.t("settings.preset_semantic") }}</option>
-                </select>
-              </UiField>
-              <UiField
-                :label="i18n.t('settings.run_mode')"
-                :hint="i18n.t('settings.run_mode_help')"
-              >
-                <select
-                  id="settings-field-review-mode"
-                  class="control"
-                  v-model="reviewDraft.default_llm_run_mode"
-                >
-                  <option value="foreground">{{ i18n.t("settings.run_foreground") }}</option>
-                  <option value="background">{{ i18n.t("settings.run_background") }}</option>
-                </select>
-              </UiField>
-              <div class="settings-group-label field-full">
-                <h3>{{ i18n.t("settings.evaluation_defaults_title") }}</h3>
-                <p>{{ i18n.t("settings.evaluation_defaults_help") }}</p>
-              </div>
-              <label class="check-item field-full"
-                ><input
-                  id="settings-field-rag-auto-grade"
-                  type="checkbox"
-                  v-model="ragDraft.auto_grade"
-                /><span
-                  >{{ i18n.t("settings.rag_auto_grade")
-                  }}<small>{{ i18n.t("settings.rag_auto_grade_help") }}</small></span
-                ></label
-              >
-            </div>
-            <template #actions>
-              <UiButton
-                variant="primary"
-                icon="check"
-                :label="i18n.t('settings.save_review')"
-                @click="
-                  saveReview();
-                  if (ragDirty) saveRag();
-                "
-              />
-            </template>
-          </SettingsSection>
-        </div>
+        <SettingsResearchPanel
+          v-if="section === 'research'"
+          :review-draft="reviewDraft"
+          :rag-draft="ragDraft"
+          :profiles="profiles"
+          :is-admin="isAdmin"
+          :group-status="groupStatus"
+          @update-review-draft="reviewDraft = $event"
+          @update-rag-draft="applyRagDraftPatch"
+          @save-rag="saveRag"
+          @save-review="saveReviewWithRag"
+          @navigate="go"
+        />
 
         <SettingsServicesPanel
           v-if="isAdmin && section === 'services'"
