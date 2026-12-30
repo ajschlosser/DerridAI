@@ -270,10 +270,23 @@ async function clearQuery() {
   }
   await load({ refresh: false, autoRun: false });
 }
-async function updateMmrOption(key: "fetch_k" | "lambda_mult", value: number) {
-  searchWorkspace.setSearchMmrOptions({ [key]: value });
-  await load({ refresh: false, autoRun: false });
+/**
+ * Builds one of the view's uniform workspace commands: apply the workspace
+ * mutation, then re-read the snapshot so the view renders the new state.
+ * The re-read turns off the optional store refresh and the automatic
+ * database search: the mutation already describes the search state the
+ * reviewer asked for, and re-running either step would do work the command
+ * did not ask for.
+ */
+function workspaceCommand<A extends unknown[]>(apply: (...args: A) => void) {
+  return async (...args: A) => {
+    apply(...args);
+    await load({ refresh: false, autoRun: false });
+  };
 }
+const updateMmrOption = workspaceCommand((key: "fetch_k" | "lambda_mult", value: number) =>
+  searchWorkspace.setSearchMmrOptions({ [key]: value }),
+);
 async function changeScope(next: SearchScope) {
   searchTicket += 1;
   searchPhase.value = "idle";
@@ -285,22 +298,16 @@ async function changeScope(next: SearchScope) {
   if (next === "database" && !applied.has_database && applied.capabilities.can_manage_database)
     openDatabaseCreationFromResearch();
 }
-async function changeStore(value: string) {
-  searchWorkspace.setSearchStore(value);
-  await load({ refresh: false, autoRun: false });
-}
-async function changeMethod(value: SearchMethod) {
-  searchWorkspace.setSearchMethod(value);
-  await load({ refresh: false, autoRun: false });
-}
-async function changeLayout(value: SearchLayout) {
-  searchWorkspace.setSearchLayout(value);
-  await load({ refresh: false, autoRun: false });
-}
-async function changePageSize(value: number) {
-  searchWorkspace.setSearchPageSize(value);
-  await load({ refresh: false, autoRun: false });
-}
+const changeStore = workspaceCommand((value: string) => searchWorkspace.setSearchStore(value));
+const changeMethod = workspaceCommand((value: SearchMethod) =>
+  searchWorkspace.setSearchMethod(value),
+);
+const changeLayout = workspaceCommand((value: SearchLayout) =>
+  searchWorkspace.setSearchLayout(value),
+);
+const changePageSize = workspaceCommand((value: number) =>
+  searchWorkspace.setSearchPageSize(value),
+);
 async function changePage(page: number) {
   searchWorkspace.setSearchPage(page);
   await load({ refresh: false, autoRun: false });
@@ -308,21 +315,13 @@ async function changePage(page: number) {
     .querySelector(".search-results-panel")
     ?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
-async function sortBy(key: string) {
-  searchWorkspace.setSearchSort(key);
-  await load({ refresh: false, autoRun: false });
-}
-async function toggleFacet(field: string, value: string) {
-  searchWorkspace.toggleSearchFacet(field, value);
-  await load({ refresh: false, autoRun: false });
-}
-async function removeFacet(field: string, value: string) {
-  await toggleFacet(field, value);
-}
-async function clearFacets() {
-  searchWorkspace.clearSearchFacetFilters();
-  await load({ refresh: false, autoRun: false });
-}
+const sortBy = workspaceCommand((key: string) => searchWorkspace.setSearchSort(key));
+const toggleFacet = workspaceCommand((field: string, value: string) =>
+  searchWorkspace.toggleSearchFacet(field, value),
+);
+// Removing a facet chip deselects that value — the same toggle operation.
+const removeFacet = toggleFacet;
+const clearFacets = workspaceCommand(() => searchWorkspace.clearSearchFacetFilters());
 async function clearAll() {
   query.value = "";
   updateSearchQuery("", { replace: true });
@@ -347,32 +346,26 @@ async function addAdvancedFilter() {
   newFilterValue.value = "";
   await load({ refresh: false, autoRun: false });
 }
-async function removeAdvancedFilter(filter: SearchFilter) {
-  searchWorkspace.removeSearchAdvancedFilter(filter.id);
-  await load({ refresh: false, autoRun: false });
-}
+const removeAdvancedFilter = workspaceCommand((filter: SearchFilter) =>
+  searchWorkspace.removeSearchAdvancedFilter(filter.id),
+);
 
 async function resultAction(result: SearchResult, action: string) {
   await searchWorkspace.searchResultAction(result.key, action);
   if (action === "evidence" || action === "select") await load({ refresh: false, autoRun: false });
 }
-async function toggleResultSelected(result: SearchResult, selected: boolean) {
-  searchWorkspace.setSearchResultSelected(result.key, selected);
-  await load({ refresh: false, autoRun: false });
-}
-async function togglePageSelected(selected: boolean) {
-  searchWorkspace.setSearchPageSelected(resultKeys.value, selected);
-  await load({ refresh: false, autoRun: false });
-}
+const toggleResultSelected = workspaceCommand((result: SearchResult, selected: boolean) =>
+  searchWorkspace.setSearchResultSelected(result.key, selected),
+);
+const togglePageSelected = workspaceCommand((selected: boolean) =>
+  searchWorkspace.setSearchPageSelected(resultKeys.value, selected),
+);
 async function selectionAction(action: string) {
   searchWorkspace.runSearchSelectionAction(action);
   if (action === "clear") searchWorkspace.clearSearchSelection();
   await load({ refresh: false, autoRun: false });
 }
-async function clearSelection() {
-  searchWorkspace.clearSearchSelection();
-  await load({ refresh: false, autoRun: false });
-}
+const clearSelection = workspaceCommand(() => searchWorkspace.clearSearchSelection());
 
 function openColumns() {
   if (!snapshot.value) return;
@@ -380,10 +373,7 @@ function openColumns() {
   columnsDialog.value?.open();
 }
 // The columns dialog closes itself when its choice is applied.
-async function saveColumns() {
-  searchWorkspace.setSearchColumns(draftColumns.value);
-  await load({ refresh: false, autoRun: false });
-}
+const saveColumns = workspaceCommand(() => searchWorkspace.setSearchColumns(draftColumns.value));
 // Reset restores the default columns (an empty choice) and closes the dialog.
 async function resetColumns() {
   searchWorkspace.setSearchColumns([]);
