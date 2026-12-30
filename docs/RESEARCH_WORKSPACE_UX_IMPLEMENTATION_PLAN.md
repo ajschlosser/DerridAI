@@ -52,7 +52,7 @@ Make a single Research workspace in which a researcher can find an inquiry, read
 | Thread answers | `ResearchThreadAnswer.vue` first renders a plain `<p>` with marker replacement; `ResearchAnswerWorkspace.vue` has structured headings/lists/citations | Answer format varies between threaded and standalone research; audit repeats answer |
 | Research evidence | `ResearchResultPresentation.vue` couples answer and `ResearchEvidencePanel.vue`; a thread nests this inside `details` | Citation inspection can require an additional, duplicated workspace |
 | Composer | `ResearchComposer.vue` `compact` mode hides most scope/settings controls | Follow-up effective execution settings can be difficult to discover |
-| Persistence | `api/app/research_thread_store.py`, `researchThreadsApi`, owner-scoped queries, immutable per-attempt result keys | Reuse existing contracts; no new thread storage needed for initial phases |
+| Persistence | `api/app/research/research_thread_store.py`, `researchThreadsApi`, owner-scoped queries, immutable per-attempt result keys | Reuse existing contracts; no new thread storage needed for initial phases |
 
 The original [Research Threads Implementation Plan](RESEARCH_THREADS_IMPLEMENTATION_PLAN.md) covers data and backend workflow. This plan is specifically a follow-on interaction/design migration. Verify the latest branch before each phase.
 

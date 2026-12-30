@@ -1518,7 +1518,7 @@ Backend:
 - api/app/pipelines/corpus_metadata_enrichment.py — bridge to new execution-policy strategy.
 - api/app/pipelines/registry.py — register new server-owned strategies/settings.
 - api/app/pipelines/defaults.py — add new built-in versions only when ready.
-- api/app/corpus_metadata_enrichment_execution.py — adapt candidate/validator integration.
+- api/app/corpus/corpus_metadata_enrichment_execution.py — adapt candidate/validator integration.
 - api/app/models.py — request/response contracts as needed.
 - api/app/routers/ — policy CRUD/read APIs.
 - api/app/system_store.py or focused execution-policy persistence module — durable policy/run state.

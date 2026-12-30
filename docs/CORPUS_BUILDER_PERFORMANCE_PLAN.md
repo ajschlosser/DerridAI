@@ -47,7 +47,7 @@ The post-#448 continuation closes the remaining initial handoff read/write gap: 
 
 Initial enrichment queue setup now uses optimistic reconciliation of current canonical topology instead of conditional per-Record preparation writes. Queue-state/counter computation runs outside review/writer locks; a guarded commit writes only changed rows in one batch and publishes counters together afterward. Concurrent Record changes trigger bounded recomputation; cancellation prevents the candidate commit, and current settle requests and completed family checkpoints survive initialization. Other optional preparation stages retain their three-way merge path. Three synthetic scheduler samples per size at 1,000 and 10,000 Records complete with zero full-store saves; timings and unmatched-baseline limitations are recorded in the tracker. Snapshot/commit work remains corpus-scoped, summaries remain separately durable, and no end-to-end or save-tail improvement is established.
 
-Code: `api/app/corpus_builder.py`, `corpus_enrichment_helpers.py`, `corpus_enrichment_reruns.py`.
+Code: `api/app/corpus/corpus_builder.py`, `api/app/corpus/corpus_enrichment_helpers.py`, `api/app/corpus/corpus_enrichment_reruns.py`.
 
 Acceptance: no per-record full-store save during ordinary build enrichment; restart reads committed records even if JSONL is dirty; human edits survive; final JSONL agrees with authoritative SQLite state. Test crash/restart, stale completion, concurrent edits, cancellation, failure fallback, and publication. Measure both I/O work and wall time.
 
