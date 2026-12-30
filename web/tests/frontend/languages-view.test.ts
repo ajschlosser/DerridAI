@@ -25,6 +25,7 @@
 
 import { flushPromises, mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
+import { defineComponent, h } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const api = vi.hoisted(() => ({
@@ -69,7 +70,16 @@ vi.mock("vue-router", () => ({
   useRouter: () => ({ replace: router.replace }),
 }));
 
+// Pass-through spy: the real toast keeps its module-state behavior, and tests
+// can count calls without rendering the notification surface.
+vi.mock("../../src/composables/notifications", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/composables/notifications")>();
+  return { ...actual, toast: vi.fn(actual.toast) };
+});
+
 import LanguagesView from "../../src/views/LanguagesView.vue";
+import { toast } from "../../src/composables/notifications";
+import { useLanguageDictionary } from "../../src/composables/useLanguageDictionary";
 import type { LanguageInfo } from "../../src/api/system";
 
 const EN_DICTIONARY: Record<string, string> = {
@@ -458,5 +468,202 @@ describe("Languages workspace", () => {
     expect(card.get(".locale-time-preview strong").text()).not.toBe("");
     const zones = card.findAll(".locale-preference-field select")[1].findAll("option");
     expect(zones[0].attributes("value")).toBe("auto");
+  });
+});
+
+describe("dictionary save races", () => {
+  /** A save request the test controls: it stays pending until resolve() runs. */
+  function deferredSave() {
+    let resolve!: (value: unknown) => void;
+    const pending = new Promise((res) => {
+      resolve = res;
+    });
+    api.system.updateLanguage.mockImplementationOnce(() => pending);
+    return { resolve };
+  }
+
+  function firstEditorValue(wrapper: Wrapper) {
+    const row = wrapper.get(".language-target-cell textarea");
+    return (row.element as HTMLTextAreaElement).value;
+  }
+
+  it("keeps edits made while a save is in flight and stays dirty against the stored state", async () => {
+    const wrapper = await mountAndTrack();
+    const save = deferredSave();
+    setNativeValue(wrapper.get(".language-target-cell textarea"), "First edit");
+    await flushPromises();
+    const saveButton = buttonByText(wrapper, "Save dictionary");
+    await saveButton.trigger("click");
+    await flushPromises();
+    // While the request is pending the save control is disabled...
+    expect((saveButton.element as HTMLButtonElement).disabled).toBe(true);
+
+    // ...but the editor stays usable, and those later edits must survive.
+    setNativeValue(wrapper.get(".language-target-cell textarea"), "Second edit");
+    await flushPromises();
+
+    save.resolve({
+      code: "en-US",
+      name: "English",
+      flag: "🇺🇸",
+      dictionary: { ...EN_DICTIONARY, "app.name": "First edit" },
+    });
+    await flushPromises();
+
+    // The request carried the snapshot taken when the save started.
+    expect(api.system.updateLanguage).toHaveBeenCalledWith(
+      "en-US",
+      expect.objectContaining({
+        dictionary: expect.objectContaining({ "app.name": "First edit" }),
+      }),
+    );
+    // The response must not clobber the newer edit, and the dictionary stays
+    // dirty because the newer edit is not what the server stored.
+    expect(firstEditorValue(wrapper)).toBe("Second edit");
+    expect(wrapper.find(".unsaved-dot").exists()).toBe(true);
+  });
+
+  it("keeps a name edit made in place while a save is in flight", async () => {
+    const wrapper = await mountAndTrack();
+    const deferred = deferredSave();
+    setNativeValue(wrapper.get(".language-target-cell textarea"), "Stored value");
+    await flushPromises();
+    await buttonByText(wrapper, "Save dictionary").trigger("click");
+    await flushPromises();
+
+    // Rename in place while the save is pending: v-model mutates the loaded
+    // object without replacing it, so object identity cannot see the edit.
+    await wrapper.get(".language-identity-card input").setValue("Renamed language");
+    await flushPromises();
+
+    deferred.resolve({
+      code: "en-US",
+      name: "English",
+      flag: "🇺🇸",
+      dictionary: { ...EN_DICTIONARY, "app.name": "Stored value" },
+    });
+    await flushPromises();
+
+    // The request carried the name as it stood when the save started; the
+    // later rename survives the response instead of being reverted and
+    // marked saved.
+    expect(api.system.updateLanguage).toHaveBeenCalledWith(
+      "en-US",
+      expect.objectContaining({ name: "English" }),
+    );
+    expect((wrapper.get(".language-identity-card input").element as HTMLInputElement).value).toBe(
+      "Renamed language",
+    );
+    expect(wrapper.find(".unsaved-dot").exists()).toBe(true);
+  });
+
+  it("keeps the newly selected locale when an in-flight save resolves after a discard-switch", async () => {
+    const wrapper = await mountAndTrack();
+    const save = deferredSave();
+    setNativeValue(wrapper.get(".language-target-cell textarea"), "Unsaved edit");
+    await flushPromises();
+    await buttonByText(wrapper, "Save dictionary").trigger("click");
+    await flushPromises();
+
+    // Switching while dirty opens the confirmation; discarding loads the other
+    // locale while the first save is still pending.
+    await wrapper.findAll(".language-locale-card")[1].trigger("click");
+    await flushPromises();
+    buttonIn(dialogById("unsaved-language-title"), "Discard & switch").click();
+    await flushPromises();
+    expect(wrapper.get(".language-editor-hero").text()).toContain("Français");
+
+    save.resolve({
+      code: "en-US",
+      name: "English",
+      flag: "🇺🇸",
+      dictionary: { ...EN_DICTIONARY, "app.name": "Unsaved edit" },
+    });
+    await flushPromises();
+
+    // The stale response belongs to the dictionary the view has left.
+    expect(wrapper.get(".language-editor-hero").text()).toContain("Français");
+    expect(firstEditorValue(wrapper)).toBe("DerridAI");
+  });
+
+  it("surfaces a failed save and keeps the edits and the dirty indicator", async () => {
+    const wrapper = await mountAndTrack();
+    api.system.updateLanguage.mockRejectedValueOnce(new Error("Backend unavailable"));
+    setNativeValue(wrapper.get(".language-target-cell textarea"), "Unsaved edit");
+    await flushPromises();
+    await buttonByText(wrapper, "Save dictionary").trigger("click");
+    await flushPromises();
+
+    expect(wrapper.get(".language-alert.error").text()).toContain("Backend unavailable");
+    expect(wrapper.find(".unsaved-dot").exists()).toBe(true);
+    expect(firstEditorValue(wrapper)).toBe("Unsaved edit");
+    // The save control is usable again.
+    expect((buttonByText(wrapper, "Save dictionary").element as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it("does not toast a disposed view but still notifies global listeners", async () => {
+    const wrapper = await mountAndTrack();
+    const seen: CustomEvent[] = [];
+    const listener = (event: Event) => {
+      seen.push(event as CustomEvent);
+    };
+    window.addEventListener("derridai:languages-changed", listener);
+    const save = deferredSave();
+    setNativeValue(wrapper.get(".language-target-cell textarea"), "Unsaved edit");
+    await flushPromises();
+    await buttonByText(wrapper, "Save dictionary").trigger("click");
+    await flushPromises();
+    const toastsBefore = vi.mocked(toast).mock.calls.length;
+
+    wrapper.unmount();
+    activeWrapper = null;
+    save.resolve({ code: "en-US", name: "English", flag: "🇺🇸", dictionary: EN_DICTIONARY });
+    await flushPromises();
+    window.removeEventListener("derridai:languages-changed", listener);
+
+    // The save succeeded server-side, so global surfaces still hear about it...
+    expect(seen.filter((event) => event.detail?.source === "language-save")).toHaveLength(1);
+    // ...but the dead view gets no success toast.
+    expect(vi.mocked(toast).mock.calls.length).toBe(toastsBefore);
+  });
+
+  it("skips the locale refresh when the owning view is gone", async () => {
+    setActivePinia(createPinia());
+    const deferred = deferredSave();
+    const refreshLanguages = vi.fn(async () => {});
+    let workspace!: ReturnType<typeof useLanguageDictionary>;
+    mount(
+      defineComponent({
+        setup() {
+          workspace = useLanguageDictionary({
+            setError: vi.fn(),
+            refreshLanguages,
+            isActive: () => false,
+          });
+          return () => h("div");
+        },
+      }),
+    );
+    workspace.current.value = {
+      code: "en-US",
+      name: "English",
+      flag: "🇺🇸",
+      dictionary: EN_DICTIONARY,
+    };
+
+    const pending = workspace.save();
+    deferred.resolve({
+      code: "en-US",
+      name: "English",
+      flag: "🇺🇸",
+      dictionary: EN_DICTIONARY,
+    });
+    await pending;
+
+    // The composable's own deps spy is the only honest observation point:
+    // a disposed view's refs are unobservable, but its refresh must not run.
+    expect(refreshLanguages).not.toHaveBeenCalled();
   });
 });

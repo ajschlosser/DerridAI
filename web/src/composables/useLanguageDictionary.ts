@@ -42,6 +42,8 @@ export interface LanguageDictionaryDeps {
   setError: (message: string) => void;
   /** Re-read the installed-locale list after a save changes names or flags. */
   refreshLanguages: () => Promise<void>;
+  /** False once the owning view is gone; a completed save stops writing to it. */
+  isActive: () => boolean;
 }
 
 /**
@@ -165,13 +167,16 @@ export function useLanguageDictionary(deps: LanguageDictionaryDeps) {
   );
   const dirty = computed(() => Boolean(current.value) && snapshotCurrent() !== baseline.value);
 
+  function snapshotOf(dictionary: LanguageDictionary) {
+    return JSON.stringify({
+      name: dictionary.name,
+      flag: dictionary.flag,
+      dictionary: dictionary.dictionary,
+    });
+  }
   function snapshotCurrent() {
     if (!current.value) return "";
-    return JSON.stringify({
-      name: current.value.name,
-      flag: current.value.flag,
-      dictionary: current.value.dictionary,
-    });
+    return snapshotOf(current.value);
   }
   function describeKey(key: string) {
     const [prefix] = key.split(".");
@@ -272,30 +277,57 @@ export function useLanguageDictionary(deps: LanguageDictionaryDeps) {
     current.value = { ...current.value, dictionary: next };
   }
   async function save() {
-    if (!current.value) return false;
+    if (!current.value || saving.value) return false;
+    // The request carries a snapshot of the dictionary as it stands when the
+    // save starts. What happens to the editor while the request is in flight
+    // decides how the response may be applied.
+    const anchor = current.value;
+    const anchorCode = anchor.code;
+    // A content snapshot, not just the object reference: v-model edits to the
+    // name and flag mutate the loaded object in place and keep its reference,
+    // so identity alone cannot tell whether the editor moved on while the
+    // request ran. The serialized snapshot is an immutable value taken now.
+    const anchorSnapshot = snapshotOf(anchor);
+    const payload = {
+      name: anchor.name,
+      flag: flagFor(anchorCode, anchor.flag),
+      // Every current edit path replaces the dictionary object; the copy
+      // keeps the snapshot independent even if a future one mutates in place.
+      dictionary: { ...anchor.dictionary },
+    };
     saving.value = true;
     deps.setError("");
     try {
-      current.value = await systemApi.updateLanguage(current.value.code, {
-        name: current.value.name,
-        flag: flagFor(current.value.code, current.value.flag),
-        dictionary: current.value.dictionary,
-      });
-      if (current.value.code === "en-US")
-        referenceDictionary.value = { ...current.value.dictionary };
-      baseline.value = snapshotCurrent();
-      await deps.refreshLanguages();
+      const result = await systemApi.updateLanguage(anchorCode, payload);
+      // The server stored the snapshot. Global surfaces (the i18n store's
+      // installed-language list) hear about it even if this view is gone.
       window.dispatchEvent(
         new CustomEvent("derridai:languages-changed", {
-          detail: { source: "language-save", code: current.value.code },
+          detail: { source: "language-save", code: anchorCode },
         }),
       );
+      if (!deps.isActive()) return true;
+      if (result.code === "en-US") referenceDictionary.value = { ...result.dictionary };
+      if (snapshotCurrent() === anchorSnapshot) {
+        // The editor still holds exactly what the save started from: adopt
+        // the server's state, including any normalization, and mark it clean.
+        current.value = result;
+        baseline.value = snapshotCurrent();
+      } else if (current.value?.code === anchorCode) {
+        // The editor kept this dictionary but moved on while the save ran.
+        // The newer edits stay; the baseline moves to what the server stored
+        // so the dirty flag keeps comparing against the truth.
+        baseline.value = snapshotOf(result);
+      }
+      // Otherwise the editor moved to a different dictionary (or was torn
+      // down) while the save ran; that state owns itself.
+      await deps.refreshLanguages();
       toast(i18n.t("language.saved"), {
         tone: "success",
       });
       return true;
     } catch (exc) {
-      deps.setError(exc instanceof Error ? exc.message : String(exc));
+      if (deps.isActive()) deps.setError(exc instanceof Error ? exc.message : String(exc));
       return false;
     } finally {
       saving.value = false;

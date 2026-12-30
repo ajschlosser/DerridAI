@@ -130,6 +130,7 @@ const {
     error.value = message;
   },
   refreshLanguages,
+  isActive: () => !disposed,
 });
 
 // The policy workspace keeps its own state; the view drives locale changes into it and
@@ -788,7 +789,7 @@ onUnmounted(() => {
               {{ i18n.t("ui.cancel") }}</button
             ><button class="btn" type="button" @click="discardAndSwitch">
               {{ i18n.t("language.discard_switch") }}</button
-            ><button class="btn primary" type="button" @click="saveAndSwitch">
+            ><button class="btn primary" type="button" :disabled="saving" @click="saveAndSwitch">
               {{ i18n.t("language.save_switch") }}
             </button>
           </div>
