@@ -19,12 +19,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
-import PdfWorkerUrl from "pdfjs-dist/legacy/build/pdf.worker.mjs?url";
+import { ensurePdfWorker, guardWorkerFailure, whenPdfWorkerFails } from "../domain/pdfWorkerSetup";
 import { useI18nStore } from "../stores/i18n";
 import type { SourceBlock } from "../api/pdfCorpus";
 import UiLoadingState from "./ui/UiLoadingState.vue";
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = PdfWorkerUrl;
 const props = withDefaults(
   defineProps<{
     pdfUrl: string;
@@ -53,6 +52,10 @@ const shell = ref<HTMLElement | null>(null);
 const loading = ref(false);
 const error = ref("");
 let loadingTask: pdfjsLib.PDFDocumentLoadingTask | null = null;
+// The worker-death signal captured alongside loadingTask: a task whose worker
+// died never settles (and its destroy hangs waiting for a "Terminate" reply
+// that never arrives), so both awaits race this signal.
+let loadingFailure: Promise<Error> | null = null;
 let pdfDocument: pdfjsLib.PDFDocumentProxy | null = null;
 let renderTask: pdfjsLib.RenderTask | null = null;
 let documentGeneration = 0;
@@ -102,11 +105,16 @@ async function cancelRender() {
   }
 }
 async function destroyDocument() {
-  documentGeneration += 1;
+  // Superseding and unmounting bump documentGeneration at the call site, so a
+  // resumed operation can tell it was superseded before starting any load.
   renderGeneration += 1;
   lastRenderedPage = 0;
   lastRenderedWidth = 0;
   displayedPage.value = 0;
+  // Teardown always ends the document session: leaving the spinner or an old
+  // error on screen after a close/unmount would misreport the viewer state.
+  loading.value = false;
+  error.value = "";
   const node = canvas.value;
   if (node) {
     node.width = 0;
@@ -115,13 +123,19 @@ async function destroyDocument() {
   await cancelRender().catch(() => {});
   const task = loadingTask;
   const doc = pdfDocument;
+  const failure = loadingFailure;
   loadingTask = null;
   pdfDocument = null;
+  loadingFailure = null;
   if (task) {
     try {
-      await task.destroy?.();
-    } catch (exc) {
-      void exc;
+      // A dead worker makes this destroy hang on its "Terminate" round-trip;
+      // the captured signal belongs to the task's own worker generation, so
+      // racing it unblocks teardown without waiting on a newer generation.
+      await guardWorkerFailure(task.destroy?.() ?? Promise.resolve(), failure);
+    } catch {
+      // The worker death is already surfaced by the operation that owned the
+      // task; teardown only needs to move on.
     }
   } else if (doc) {
     try {
@@ -132,15 +146,29 @@ async function destroyDocument() {
   }
 }
 async function loadDocument() {
-  await destroyDocument();
+  // The operation token and the requested URL are captured synchronously, so
+  // "the latest call wins" holds regardless of the order operations resume in
+  // after the await boundaries below.
   const token = ++documentGeneration;
-  if (!props.pdfUrl) return;
+  const requestedUrl = props.pdfUrl;
+  await destroyDocument();
+  if (token !== documentGeneration) return;
+  if (!requestedUrl) return;
   error.value = "";
   loading.value = true;
   try {
-    const task = pdfjsLib.getDocument({ url: props.pdfUrl, withCredentials: true });
+    await ensurePdfWorker();
+    // The worker initialization may have been slow enough for a newer call (or
+    // an unmount) to supersede this one, or for the URL to change without a
+    // newer call having started yet. Only the current operation for the
+    // current URL may initiate a document load.
+    if (token !== documentGeneration || requestedUrl !== props.pdfUrl) return;
+    const task = pdfjsLib.getDocument({ url: requestedUrl, withCredentials: true });
     loadingTask = task;
-    const doc = await task.promise;
+    // Captured in the same synchronous block as getDocument: pdf.js never
+    // settles a loading task whose worker died mid-load.
+    loadingFailure = whenPdfWorkerFails();
+    const doc = await guardWorkerFailure(task.promise, loadingFailure);
     if (token !== documentGeneration) {
       await doc.destroy?.();
       return;
@@ -231,6 +259,9 @@ onMounted(() => {
 onBeforeUnmount(async () => {
   resizeObserver?.disconnect();
   resizeObserver = null;
+  // Supersede any in-flight load so a resumed operation cannot start a
+  // document load for a component that no longer exists.
+  documentGeneration += 1;
   await destroyDocument();
 });
 </script>

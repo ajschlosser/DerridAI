@@ -19,7 +19,7 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { systemApi, type LanguageInfo } from "../api/system";
-import { englishDefault, COMMON_KEY_ALIASES } from "../i18n/englishDefault";
+import { englishDefault, COMMON_KEY_ALIASES, onEnglishDefaultsReady } from "../i18n/englishDefault";
 import { setTranslationDictionary } from "../domain/sharedTranslate";
 import { renderView } from "../domain/sharedNavigation";
 import {
@@ -53,6 +53,19 @@ export const useI18nStore = defineStore("i18n", () => {
   const dictionary = ref<Record<string, string>>({});
   const baseDictionary = ref<Record<string, string>>({});
   const loading = ref(false);
+
+  // The bundled English defaults load as their own chunk (see i18n/englishDefault).
+  // This subscription is also the app-start trigger for that fetch: it runs while
+  // the store initializes, so the table is normally in flight before the first view
+  // needs it, without blocking rendering — even in a session whose backend
+  // dictionary covers every key. When the defaults arrive after the legacy DOM has
+  // been rendered, re-render so keys that fell through to the fallback pick up their
+  // copy — mirroring the renderView() refresh that setLocale performs after loading
+  // a dictionary.
+  let legacyViewRendered = false;
+  onEnglishDefaultsReady(() => {
+    if (legacyViewRendered && document.querySelector("#main")) renderView();
+  });
 
   function t(key: string, fallback?: string) {
     const commonKey = COMMON_KEY_ALIASES[key];
@@ -129,7 +142,10 @@ export const useI18nStore = defineStore("i18n", () => {
         name: data.name,
         flag: data.flag,
       });
-      if (document.querySelector("#main")) renderView();
+      if (document.querySelector("#main")) {
+        renderView();
+        legacyViewRendered = true;
+      }
     } finally {
       loading.value = false;
     }

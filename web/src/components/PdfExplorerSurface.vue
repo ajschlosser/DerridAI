@@ -56,6 +56,7 @@ import { reviewKey } from "../domain/evidenceSelection";
 import { enhanceCollapsibles } from "../domain/collapsiblePanels";
 import { persistCurrentPdfAsset } from "../domain/pdfAssetPersistence";
 import { loadPdfMetadata } from "../domain/pdfMetadata";
+import { ensurePdfWorker, guardWorkerFailure, whenPdfWorkerFails } from "../domain/pdfWorkerSetup";
 import { navigateTo, syncUrl } from "../domain/sharedNavigation";
 import { fullCitation } from "../domain/citations";
 import { highlight } from "../domain/recordFormatting";
@@ -274,9 +275,16 @@ async function onFileChange(event: Event) {
     pdf.extractError = "";
     pdf.extractionSource = "";
     try {
+      await ensurePdfWorker();
       const pdfjsLib = await import("pdfjs-dist/legacy/build/pdf.mjs");
-      pdf.doc = await pdfjsLib.getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise;
-      const metadata = await loadPdfMetadata(pdf.doc, file.name);
+      // Captured in the same synchronous block as the load: a worker that dies
+      // mid-load leaves the loading task (and the metadata read) pending
+      // forever, which would strand the "opening" state. Racing the death
+      // signal lets the open finish with a visible error instead.
+      const failure = whenPdfWorkerFails();
+      const task = pdfjsLib.getDocument({ data: new Uint8Array(buffer.slice(0)) });
+      pdf.doc = await guardWorkerFailure(task.promise, failure);
+      const metadata = await guardWorkerFailure(loadPdfMetadata(pdf.doc, file.name), failure);
       pdf.title = metadata.title || pdf.title;
       pdf.author = metadata.author || "";
     } catch (error: Any) {

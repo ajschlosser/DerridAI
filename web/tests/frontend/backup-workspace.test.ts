@@ -16,11 +16,17 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "../../src/composables/notifications";
 import { openMessageDialog } from "../../src/composables/messageDialog";
 import { createBackupWorkspace } from "../../src/domain/backupWorkspace";
-import { englishDefault } from "../../src/i18n/englishDefault";
+import { englishDefault, ensureEnglishDefaults } from "../../src/i18n/englishDefault";
+
+// The tr stub below falls through to the bundled English defaults, which load as
+// their own chunk; wait for them before any copy-dependent assertion.
+beforeAll(async () => {
+  await ensureEnglishDefaults();
+});
 
 vi.mock("../../src/composables/notifications", () => ({ toast: vi.fn() }));
 vi.mock("../../src/composables/messageDialog", () => ({ openMessageDialog: vi.fn() }));
