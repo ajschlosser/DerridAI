@@ -18,7 +18,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 <script setup lang="ts">
 import { toast } from "../composables/notifications";
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { searchWorkspace } from "../domain/sharedSearchWorkspace";
 import { setSearchQueryDraft, updateSearchQuery } from "../domain/sharedSearchQuery";
@@ -45,8 +45,6 @@ import SearchSelectionBar from "../components/search/SearchSelectionBar.vue";
 import HighlightedText from "../components/search/HighlightedText.vue";
 import UiTableColumnsDialog from "../components/ui/UiTableColumnsDialog.vue";
 import type {
-  RecentSearchEntry,
-  SavedSearchView,
   SearchFilter,
   SearchLayout,
   SearchMethod,
@@ -56,6 +54,7 @@ import type {
 } from "../types/search";
 import UiMenu from "../components/ui/UiMenu.vue";
 import UiTooltip from "../components/ui/UiTooltip.vue";
+import { useSavedSearches } from "../composables/useSavedSearches";
 import { useSearchFilterSchema } from "../composables/useSearchFilterSchema";
 import { forwardVerticalWheelToDocument } from "../composables/forwardVerticalWheelToDocument";
 
@@ -92,12 +91,7 @@ let searchTicket = 0;
 const query = ref("");
 const facetDrawerOpen = ref(false);
 const columnsDialog = ref<{ open: () => void; close: () => void } | null>(null);
-const viewsDialog = ref<HTMLDialogElement | null>(null);
-const saveDialog = ref<HTMLDialogElement | null>(null);
 const advancedOpen = ref(false);
-const saveViewName = ref("");
-const savedViews = ref<SavedSearchView[]>([]);
-const recentSearches = ref<RecentSearchEntry[]>([]);
 const draftColumns = ref<string[]>([]);
 const expandedText = reactive(new Set<string>());
 const columnWidths = reactive<Record<string, number>>(loadColumnWidths());
@@ -225,44 +219,6 @@ function persistColumnWidths() {
     // Browser storage is a convenience only; quota/privacy failures must not block Search.
   }
 }
-function loadSavedState() {
-  try {
-    savedViews.value =
-      JSON.parse(
-        localStorage.getItem(accountStorageKey("derridai.search.savedViews.v1")) || "[]",
-      ) || [];
-  } catch {
-    savedViews.value = [];
-  }
-  try {
-    recentSearches.value =
-      JSON.parse(localStorage.getItem(accountStorageKey("derridai.search.recent.v1")) || "[]") ||
-      [];
-  } catch {
-    recentSearches.value = [];
-  }
-}
-function persistSavedViews() {
-  try {
-    localStorage.setItem(
-      accountStorageKey("derridai.search.savedViews.v1"),
-      JSON.stringify(savedViews.value.slice(0, 40)),
-    );
-  } catch {
-    // Browser storage is a convenience only; quota/privacy failures must not block Search.
-  }
-}
-function persistRecent() {
-  try {
-    localStorage.setItem(
-      accountStorageKey("derridai.search.recent.v1"),
-      JSON.stringify(recentSearches.value.slice(0, 12)),
-    );
-  } catch {
-    // Browser storage is a convenience only; quota/privacy failures must not block Search.
-  }
-}
-
 function accessWithdrawn(cause: unknown) {
   return (
     Boolean(cause) &&
@@ -504,83 +460,37 @@ async function resetColumns() {
   await load({ refresh: false, autoRun: false });
 }
 
-function openSavedViews() {
-  loadSavedState();
-  viewsDialog.value?.showModal();
-  void nextTick(() => viewsDialog.value?.querySelector<HTMLElement>("button")?.focus());
-}
-function closeSavedViews() {
-  viewsDialog.value?.close();
-}
-function openSaveView() {
-  saveViewName.value = "";
-  saveDialog.value?.showModal();
-  void nextTick(() => saveDialog.value?.querySelector<HTMLInputElement>("input")?.focus());
-}
-function closeSaveView() {
-  saveDialog.value?.close();
-}
-function saveCurrentView() {
-  const name = saveViewName.value.trim();
-  if (!name) return;
-  const href = searchWorkspace.getSearchShareHref();
-  const now = new Date().toISOString();
-  const existing = savedViews.value.find(
-    (item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase(),
-  );
-  if (existing) {
-    existing.href = href;
-    existing.updated_at = now;
-  } else
-    savedViews.value.unshift({
-      id: crypto.randomUUID(),
-      name,
-      href,
-      created_at: now,
-      updated_at: now,
-    });
-  persistSavedViews();
-  closeSaveView();
-  toast(i18n.t("search.view_saved"), { tone: "success" });
-}
-async function openSavedView(view: SavedSearchView | RecentSearchEntry) {
-  viewsDialog.value?.close();
+const {
+  saveViewName,
+  savedViews,
+  recentSearches,
+  viewsDialog,
+  saveDialog,
+  loadSavedState,
+  openSavedViews,
+  closeSavedViews,
+  openSaveView,
+  closeSaveView,
+  saveCurrentView,
+  openSavedView,
+  removeSavedView,
+  copyLink,
+  recordRecentSearch,
+  onDialogCancel,
+} = useSavedSearches({
+  accountStorageKey,
+  snapshot,
+  query,
+  hasFilters,
+  restoreSavedView,
+});
+
+async function restoreSavedView(href: string) {
   searchTicket += 1;
   searchPhase.value = "idle";
   // A restored view describes a different search; its results are not yet known.
   shownQuery.value = null;
-  await readSnapshot(() => Promise.resolve(searchWorkspace.restoreSearchViewFromHref(view.href)));
-}
-function removeSavedView(id: string) {
-  savedViews.value = savedViews.value.filter((item) => item.id !== id);
-  persistSavedViews();
-}
-async function copyLink() {
-  try {
-    await navigator.clipboard.writeText(searchWorkspace.getSearchShareHref());
-    toast(i18n.t("search.link_copied"), { tone: "success" });
-  } catch (exc) {
-    toast(exc instanceof Error ? exc.message : String(exc), { tone: "danger" });
-  }
-}
-function recordRecentSearch() {
-  if (!snapshot.value) return;
-  const q = query.value.trim();
-  if (!q && !hasFilters.value) return;
-  const href = searchWorkspace.getSearchShareHref();
-  const entry: RecentSearchEntry = {
-    id: crypto.randomUUID(),
-    query: q || i18n.t("search.filtered_view"),
-    scope: snapshot.value.scope,
-    method: snapshot.value.method,
-    href,
-    created_at: new Date().toISOString(),
-  };
-  recentSearches.value = [
-    entry,
-    ...recentSearches.value.filter((item) => item.href !== href),
-  ].slice(0, 12);
-  persistRecent();
+  await readSnapshot(() => Promise.resolve(searchWorkspace.restoreSearchViewFromHref(href)));
 }
 
 function displayValue(value: unknown) {
@@ -651,10 +561,6 @@ function toggleText(key: string) {
 }
 function similarityPercent(result: SearchResult) {
   return result.similarity == null ? null : Math.round(result.similarity * 100);
-}
-function onDialogCancel(event: Event, dialog: HTMLDialogElement | null) {
-  event.preventDefault();
-  dialog?.close();
 }
 
 function onBrowserHistoryNavigation() {
