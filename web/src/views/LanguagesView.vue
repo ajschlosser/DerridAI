@@ -20,30 +20,22 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { toast } from "../composables/notifications";
 import { useLanguageContentPolicy } from "../composables/useLanguageContentPolicy";
 import { useLanguageDictionary } from "../composables/useLanguageDictionary";
+import { useLanguageInstall } from "../composables/useLanguageInstall";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { systemApi, type LanguageInfo, type ProviderProfile } from "../api/system";
-import { jobsApi, type JobSummary } from "../api/jobs";
 import { useI18nStore } from "../stores/i18n";
-import { registerExternalJob } from "../domain/jobsActions";
-import {
-  flagFor,
-  localeDisplayName,
-  providerGeneration,
-  regionFlagForLocale,
-  translationRiskForModel,
-} from "../domain/languageWorkspace";
+import { flagFor } from "../domain/languageWorkspace";
 import { navigateTo } from "../domain/sharedNavigation";
 import {
   getProviderProfilesForUi,
   getDefaultProviderProfileId,
 } from "../domain/sharedProviderProfiles";
-import { followResource } from "../realtime/follow";
 import LanguageFlag from "../components/LanguageFlag.vue";
-import ProviderProfileSelect from "../components/ProviderProfileSelect.vue";
 import CountryFlagPicker from "../components/languages/CountryFlagPicker.vue";
 import LanguageWorkspaceHeader from "../components/languages/LanguageWorkspaceHeader.vue";
 import LanguagePolicyCard from "../components/languages/LanguagePolicyCard.vue";
+import LanguageInstallDialog from "../components/languages/LanguageInstallDialog.vue";
 import LanguageStringEditor from "../components/languages/LanguageStringEditor.vue";
 import LanguageLocaleRail from "../components/languages/LanguageLocaleRail.vue";
 import LocalePreferencesCard from "../components/languages/LocalePreferencesCard.vue";
@@ -59,18 +51,15 @@ const selectedCode = ref(String(route.query.locale || i18n.locale || "en-US"));
 const providerProfiles = ref<ProviderProfile[]>([]);
 const selectedProviderId = ref("");
 const loading = ref(true);
-const installing = ref(false);
 const error = ref("");
 const readError = ref("");
 const workspaceReady = ref(false);
 let dictionaryRequest = 0;
 let disposed = false;
-const installOpen = ref(false);
 const installCloseConfirm = ref(false);
 const manageProvidersConfirm = ref(false);
 const headerRef = ref<InstanceType<typeof LanguageWorkspaceHeader> | null>(null);
-const installCodeInput = ref<HTMLInputElement | null>(null);
-const installDialog = ref<HTMLElement | null>(null);
+const installDialogRef = ref<InstanceType<typeof LanguageInstallDialog> | null>(null);
 const installCloseDialog = ref<HTMLElement | null>(null);
 const manageProvidersDialog = ref<HTMLElement | null>(null);
 const unsavedDialog = ref<HTMLElement | null>(null);
@@ -78,13 +67,6 @@ const deleteDialog = ref<HTMLElement | null>(null);
 let confirmationReturnFocus: HTMLElement | null = null;
 const pendingDelete = ref<LanguageInfo | null>(null);
 const pendingLocaleCode = ref("");
-const install = ref({ code: "", name: "", flag: "🌐" });
-const installAutoName = ref("");
-const installFlagTouched = ref(false);
-const installJob = ref<JobSummary | null>(null);
-const resumeJobId = ref("");
-const translationRiskAcknowledged = ref(false);
-let stopInstallFollow: (() => void) | undefined;
 
 const selectedProvider = computed(
   () =>
@@ -92,63 +74,10 @@ const selectedProvider = computed(
     providerProfiles.value[0] ||
     null,
 );
-const installProgress = computed(() => {
-  const total = Number(installJob.value?.total || 0);
-  const completed = Number(installJob.value?.completed || 0);
-  return total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
-});
-const installCodeExists = computed(() => {
-  const candidate = install.value.code.trim().replaceAll("_", "-").toLowerCase();
-  return (
-    Boolean(candidate) &&
-    languages.value.some((item) => item.code.replaceAll("_", "-").toLowerCase() === candidate)
-  );
-});
-const installDraftDirty = computed(() =>
-  Boolean(
-    install.value.code.trim() ||
-      install.value.name.trim() ||
-      (install.value.flag && install.value.flag !== "🌐"),
-  ),
-);
-const modelTranslationRisk = computed(() =>
-  translationRiskForModel(String(selectedProvider.value?.model || "")),
-);
-const modelTranslationRiskMessage = computed(() => {
-  const risk = modelTranslationRisk.value;
-  if (!risk) return "";
-  if (risk.kind === "embedding")
-    return i18n.tf("language.model_translation_risk_embedding", { model: risk.label });
-  if (risk.kind === "code")
-    return i18n.tf("language.model_translation_risk_code", { model: risk.label });
-  if (risk.kind === "language")
-    return i18n.tf("language.model_translation_risk_language", { model: risk.label });
-  return i18n.tf("language.model_translation_risk_small", { model: risk.label });
-});
-const resumableInstallJob = computed(() => {
-  const job = installJob.value;
-  if (!job || !["failed", "cancelled"].includes(job.status)) return null;
-  return job.result?.resumable ? job : null;
-});
-const installFailureCount = computed(() =>
-  Number(installJob.value?.result?.failed_count || installJob.value?.result?.fallback_count || 0),
-);
-const installPartialCount = computed(() =>
-  Number(
-    installJob.value?.result?.partial_key_count ||
-      installJob.value?.result?.translated_count ||
-      installJob.value?.completed ||
-      0,
-  ),
-);
 const pendingPolicyCount = computed(
   () => languages.value.filter((item) => !item.content_policy_ready).length,
 );
 
-function setInstallFlag(value: string) {
-  install.value.flag = value;
-  installFlagTouched.value = true;
-}
 function refreshProviderProfiles() {
   providerProfiles.value = (getProviderProfilesForUi() || []) as ProviderProfile[];
   const preferred = getDefaultProviderProfileId() || "";
@@ -228,6 +157,44 @@ const {
     error.value = message;
   },
   refreshLanguages,
+});
+
+// The install workspace owns the draft, the model-risk gate, and the background
+// translation job. The view keeps the shell around it: opening the dialog from the
+// header or the ?install= route parameter, the close and manage-provider
+// confirmations, and focus management.
+const {
+  installOpen,
+  installing,
+  install,
+  installJob,
+  resumeJobId,
+  translationRiskAcknowledged,
+  installProgress,
+  installCodeExists,
+  installDraftDirty,
+  modelTranslationRisk,
+  modelTranslationRiskMessage,
+  resumableInstallJob,
+  installFailureCount,
+  installPartialCount,
+  setInstallFlag,
+  openInstallDialog,
+  openResumeDialog,
+  restoreLanguageTranslationJob,
+  installLanguage,
+} = useLanguageInstall({
+  setError: (message) => {
+    error.value = message;
+  },
+  refreshLanguages,
+  loadLocale: (code) => load(code),
+  languages,
+  selectedProvider,
+  selectedProviderId,
+  providerProfiles,
+  statusFilter,
+  adoptPolicyJob: adoptJob,
 });
 
 function syncRouteState() {
@@ -329,76 +296,6 @@ async function saveAndSwitch() {
     if (code) await load(code);
   }
 }
-/** Read the translation job once; true when it has settled. */
-async function checkInstallJob(jobId: string): Promise<boolean> {
-  try {
-    const job = await jobsApi.get(jobId);
-    installJob.value = job;
-    if (["completed", "failed", "cancelled"].includes(job.status)) {
-      if (job.status === "completed") {
-        await refreshLanguages();
-        window.dispatchEvent(
-          new CustomEvent("derridai:languages-changed", {
-            detail: { source: "language-install", jobId },
-          }),
-        );
-        const code = String(job.result?.code || job.request?.code || "");
-        if (code) await load(code);
-        const fallbackCount = Number(job.result?.fallback_count || job.result?.failed_count || 0);
-        if (fallbackCount > 0) {
-          statusFilter.value = "review";
-          toast(
-            i18n.tf("language.installed_with_fallbacks", {
-              count: fallbackCount.toLocaleString(i18n.locale),
-            }),
-            { tone: "warning" },
-          );
-        } else {
-          toast(i18n.t("language.translation_complete"), { tone: "success" });
-        }
-        resumeJobId.value = "";
-      } else if (job.status === "failed") {
-        error.value = i18n.tf("language.translation_failed_detail", {
-          message: job.stage_detail || i18n.t("language.translation_failed"),
-        });
-      } else if (job.result?.resumable) {
-        toast(i18n.t("language.partial_translation_restored"), { tone: "info" });
-      }
-      return true;
-    }
-  } catch {
-    // Transient read failure: the next event or fallback poll retries.
-  }
-  return false;
-}
-function monitorInstall(jobId: string) {
-  stopInstallFollow?.();
-  let done = false;
-  // Realtime job events drive refreshes; REST polling only while the socket is unavailable.
-  stopInstallFollow = followResource({
-    topic: `job:${jobId}`,
-    immediate: true,
-    isDone: () => done,
-    refresh: async () => {
-      done = await checkInstallJob(jobId);
-    },
-  });
-}
-
-function openInstallDialog(code = "") {
-  resumeJobId.value = "";
-  const normalized = code.trim().replaceAll("_", "-");
-  const name = normalized ? localeDisplayName(normalized, i18n.locale) : "";
-  install.value = {
-    code: normalized,
-    name,
-    flag: normalized ? regionFlagForLocale(normalized) || "🌐" : "🌐",
-  };
-  installAutoName.value = name;
-  installFlagTouched.value = Boolean(normalized);
-  translationRiskAcknowledged.value = false;
-  installOpen.value = true;
-}
 
 function requestCloseInstall() {
   if (installing.value) return;
@@ -413,143 +310,6 @@ function requestCloseInstall() {
 function discardInstallDraft() {
   installCloseConfirm.value = false;
   installOpen.value = false;
-}
-
-function openResumeDialog() {
-  const job = resumableInstallJob.value;
-  if (!job) return;
-  const result = (job.result || {}) as Record<string, unknown>;
-  const request = (job.request || {}) as Record<string, unknown>;
-  const code = String(result.code || request.code || "");
-  if (
-    !code ||
-    languages.value.some(
-      (item) =>
-        item.code.replaceAll("_", "-").toLowerCase() === code.replaceAll("_", "-").toLowerCase(),
-    )
-  ) {
-    error.value = i18n.t("language.resume_no_longer_needed");
-    return;
-  }
-  install.value = {
-    code,
-    name: String(result.name || request.name || localeDisplayName(code, i18n.locale)),
-    flag: String(result.flag || request.flag || regionFlagForLocale(code) || "🌐"),
-  };
-  installAutoName.value = install.value.name;
-  installFlagTouched.value = true;
-  resumeJobId.value = job.id;
-  const priorProfileId = String(job.provider_profile_id || "");
-  if (priorProfileId && providerProfiles.value.some((item) => item.id === priorProfileId))
-    selectedProviderId.value = priorProfileId;
-  translationRiskAcknowledged.value = false;
-  error.value = "";
-  installOpen.value = true;
-}
-
-async function restoreLanguageTranslationJob() {
-  try {
-    const data = await jobsApi.list();
-    const summary = data.jobs.find(
-      (job) =>
-        job.mode === "language_dictionary" &&
-        ["queued", "running", "cancelling", "failed", "cancelled"].includes(job.status),
-    );
-    const policySummary = data.jobs.find(
-      (job) =>
-        job.mode === "language_content_policy" &&
-        ["queued", "running", "cancelling"].includes(job.status),
-    );
-    if (policySummary) {
-      const job = await jobsApi.get(policySummary.id);
-      adoptJob(job);
-    }
-    if (!summary) return;
-    const job = await jobsApi.get(summary.id);
-    const code = String(job.result?.code || job.request?.code || "");
-    if (
-      code &&
-      languages.value.some(
-        (item) =>
-          item.code.replaceAll("_", "-").toLowerCase() === code.replaceAll("_", "-").toLowerCase(),
-      ) &&
-      ["failed", "cancelled"].includes(job.status)
-    )
-      return;
-    installJob.value = job;
-    if (!["failed", "cancelled", "completed"].includes(job.status)) monitorInstall(job.id);
-  } catch {
-    // Job recovery is a convenience; a transient Operations failure must not block the page.
-  }
-}
-
-async function installLanguage() {
-  const profile = selectedProvider.value;
-  if (!profile) {
-    error.value = i18n.t("language.provider_profile_required");
-    return;
-  }
-  if (installCodeExists.value) {
-    error.value = i18n.t("language.locale_already_installed");
-    return;
-  }
-  if (modelTranslationRisk.value && !translationRiskAcknowledged.value) {
-    error.value = i18n.t("language.model_translation_risk_ack_required");
-    return;
-  }
-  installing.value = true;
-  error.value = "";
-  try {
-    const model = String(profile.model || "").trim();
-    if (!model) throw new Error(i18n.t("language.provider_model_required"));
-    const status = await systemApi.researcherProviderStatus({
-      id: profile.id,
-      type: profile.type,
-      base_url: profile.base_url || undefined,
-      api_key: profile.api_key || undefined,
-    });
-    if (!status.available)
-      throw new Error(
-        i18n.tf("language.provider_unavailable", {
-          message: status.error || i18n.t("language.provider_unavailable_short"),
-        }),
-      );
-    const created = await systemApi.installLanguage({
-      code: install.value.code.trim(),
-      name: install.value.name.trim() || localeDisplayName(install.value.code.trim(), i18n.locale),
-      flag: install.value.flag.trim() || regionFlagForLocale(install.value.code) || "🌐",
-      resume_job_id: resumeJobId.value || undefined,
-      provider: profile.type,
-      model,
-      base_url: profile.base_url || undefined,
-      api_key: profile.api_key || undefined,
-      generation: providerGeneration(profile),
-      provider_profile_id: profile.id,
-      max_concurrent_requests: profile.max_concurrent_requests || 1,
-    });
-    const wasResume = Boolean(resumeJobId.value);
-    installOpen.value = false;
-    installJob.value = created;
-    registerExternalJob(created);
-    toast(
-      i18n.t(
-        wasResume ? "language.translation_resumed" : "language.translation_started_modern",
-        wasResume
-          ? "Translation resumed from the retained partial dictionary."
-          : "Translation started. DerridAI is translating the English interface set before installing the locale.",
-      ),
-      { tone: "success" },
-    );
-    resumeJobId.value = "";
-    monitorInstall(created.id);
-    install.value = { code: "", name: "", flag: "🌐" };
-    installAutoName.value = "";
-    installFlagTouched.value = false;
-  } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc);
-  } finally {
-    installing.value = false;
-  }
 }
 
 function requestManageProviders() {
@@ -617,21 +377,11 @@ watch(
     requestLoad(requested);
   },
 );
-watch(selectedProviderId, () => {
-  translationRiskAcknowledged.value = false;
-});
-watch(
-  () => selectedProvider.value?.model,
-  () => {
-    translationRiskAcknowledged.value = false;
-  },
-);
-
 watch(installOpen, async (open) => {
   if (open) {
     refreshProviderProfiles();
     await nextTick();
-    installCodeInput.value?.focus();
+    installDialogRef.value?.focusCodeInput();
   } else if (!manageProvidersConfirm.value) headerRef.value?.focusInstall?.();
 });
 
@@ -651,25 +401,6 @@ watch(pendingDelete, async (item) => {
   if (item) await focusDialog(deleteDialog.value);
   else restoreConfirmationFocus();
 });
-
-watch(
-  () => install.value.code,
-  (code) => {
-    const value = code.trim();
-    if (!value) {
-      if (install.value.name === installAutoName.value) install.value.name = "";
-      installAutoName.value = "";
-      if (!installFlagTouched.value) install.value.flag = "🌐";
-      return;
-    }
-    const suggestedName = localeDisplayName(value, i18n.locale);
-    if (!install.value.name.trim() || install.value.name === installAutoName.value) {
-      install.value.name = suggestedName;
-      installAutoName.value = suggestedName;
-    }
-    if (!installFlagTouched.value) install.value.flag = regionFlagForLocale(value);
-  },
-);
 
 async function initialize() {
   if (disposed) return;
@@ -711,7 +442,6 @@ onMounted(() => void initialize());
 onUnmounted(() => {
   disposed = true;
   dictionaryRequest += 1;
-  stopInstallFollow?.();
 });
 </script>
 
@@ -940,194 +670,29 @@ onUnmounted(() => {
     </section>
 
     <Teleport to="body">
-      <div
+      <LanguageInstallDialog
         v-if="installOpen"
-        class="workflow-overlay language-modal-overlay"
-        role="presentation"
-        @mousedown.self="requestCloseInstall"
-        @keydown.esc.stop.prevent="requestCloseInstall"
-        @keydown="trapFocus($event, installDialog)"
-      >
-        <section
-          ref="installDialog"
-          class="workflow-dialog language-install-dialog modern-language-dialog"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="language-install-title"
-          aria-describedby="language-install-description"
-        >
-          <header class="workflow-dialog-header">
-            <div class="workflow-heading">
-              <span class="workflow-icon" aria-hidden="true">🌐</span>
-              <div>
-                <p>{{ i18n.t("language.install_kicker") }}</p>
-                <h2 id="language-install-title">
-                  {{ i18n.t("language.install_dictionary_modern") }}
-                </h2>
-                <span id="language-install-description">{{
-                  i18n.t("language.install_help_modern")
-                }}</span>
-              </div>
-            </div>
-            <UiTooltip
-              :text="i18n.t('ui.close')"
-              trigger-mode="content"
-              :content-focusable="false"
-              placement="bottom"
-            >
-              <button
-                class="icon-btn workflow-close"
-                type="button"
-                :aria-label="i18n.t('ui.close')"
-                @click="requestCloseInstall"
-              >
-                ×
-              </button>
-            </UiTooltip>
-          </header>
-          <form class="workflow-form language-install-form" @submit.prevent="installLanguage">
-            <section class="language-install-source">
-              <span class="language-install-source-icon">🇺🇸</span>
-              <div>
-                <b>{{ i18n.t("language.english_source_set") }}</b
-                ><small>{{
-                  i18n.tf("language.source_key_count", {
-                    count: Object.keys(referenceDictionary).length.toLocaleString(i18n.locale),
-                  })
-                }}</small>
-              </div>
-              <span class="source-lock"
-                ><AppIcon name="lock" />{{ i18n.t("language.canonical") }}</span
-              >
-            </section>
-            <section class="workflow-section">
-              <div class="workflow-section-copy">
-                <b>{{ i18n.t("language.identity_section") }}</b
-                ><span>{{ i18n.t("language.identity_section_help_modern") }}</span>
-              </div>
-              <div class="workflow-fields workflow-identity-fields">
-                <label class="workflow-field"
-                  ><span class="language-field-label"
-                    >{{ i18n.t("language.locale_code") }}
-                    <UiTooltip
-                      :text="i18n.t('language.locale_code_help_modern')"
-                      placement="bottom" /></span
-                  ><input
-                    ref="installCodeInput"
-                    v-model="install.code"
-                    class="control"
-                    required
-                    autocomplete="off"
-                    spellcheck="false"
-                    placeholder="de-DE"
-                    :disabled="Boolean(resumeJobId)" /></label
-                ><label class="workflow-field"
-                  ><span class="language-field-label"
-                    >{{ i18n.t("language.name") }}
-                    <UiTooltip :text="i18n.t('language.name_help')" placement="bottom" /></span
-                  ><input
-                    v-model="install.name"
-                    class="control"
-                    autocomplete="off"
-                    placeholder="Deutsch (Deutschland)" /></label
-                ><CountryFlagPicker
-                  :model-value="install.flag"
-                  :locale-code="install.code"
-                  :label="i18n.t('language.locale_icon')"
-                  :help="i18n.t('language.flag_library_help')"
-                  @update:model-value="setInstallFlag"
-                />
-              </div>
-            </section>
-            <section v-if="resumeJobId" class="language-resume-notice" role="status">
-              <AppIcon name="history" /><span
-                ><b>{{ i18n.t("language.resuming_partial") }}</b
-                ><small>{{
-                  i18n.tf("language.resuming_partial_help", {
-                    count: installPartialCount.toLocaleString(i18n.locale),
-                  })
-                }}</small></span
-              >
-            </section>
-            <section class="workflow-section">
-              <div class="workflow-section-copy">
-                <b>{{ i18n.t("language.translation_section") }}</b
-                ><span>{{ i18n.t("language.translation_section_help_modern") }}</span>
-              </div>
-              <div class="workflow-provider-area">
-                <ProviderProfileSelect
-                  v-model="selectedProviderId"
-                  :profiles="providerProfiles"
-                  :default-profile-id="getDefaultProviderProfileId() || ''"
-                  :label="i18n.t('language.provider_profile')"
-                  :help="i18n.t('language.provider_profile_help')"
-                  :empty-title="i18n.t('language.no_provider_profiles')"
-                  :empty-help="i18n.t('language.no_provider_profiles_help')"
-                  :manage-label="i18n.t('language.manage_providers')"
-                  :model-not-set-label="i18n.t('language.model_not_set')"
-                  :default-label="i18n.t('ui.default')"
-                  :concurrent-label="i18n.t('language.concurrent_requests')"
-                  :context-label="i18n.t('providers.context_tokens')"
-                  @manage="requestManageProviders"
-                />
-                <aside
-                  v-if="modelTranslationRisk"
-                  class="language-model-warning"
-                  role="note"
-                  aria-live="polite"
-                >
-                  <AppIcon name="warning" />
-                  <div>
-                    <b>{{ i18n.t("language.model_translation_risk_title") }}</b>
-                    <p>{{ modelTranslationRiskMessage }}</p>
-                    <label
-                      ><input v-model="translationRiskAcknowledged" type="checkbox" /><span>{{
-                        i18n.t("language.model_translation_risk_ack")
-                      }}</span></label
-                    >
-                  </div>
-                </aside>
-              </div>
-            </section>
-            <section class="language-install-assurance">
-              <div>
-                <AppIcon name="check" /><span
-                  ><b>{{ i18n.t("language.atomic_install") }}</b
-                  ><small>{{ i18n.t("language.atomic_install_help") }}</small></span
-                >
-              </div>
-              <div>
-                <AppIcon name="history" /><span
-                  ><b>{{ i18n.t("language.background_translation") }}</b
-                  ><small>{{ i18n.t("language.background_translation_help_modern") }}</small></span
-                >
-              </div>
-            </section>
-            <footer class="workflow-actions">
-              <button type="button" class="btn" @click="requestCloseInstall">
-                {{ i18n.t("ui.cancel") }}</button
-              ><button
-                class="btn primary"
-                :disabled="
-                  installing ||
-                  !install.code.trim() ||
-                  !selectedProvider ||
-                  installCodeExists ||
-                  Boolean(modelTranslationRisk && !translationRiskAcknowledged)
-                "
-              >
-                {{
-                  installing
-                    ? i18n.t("language.checking_provider")
-                    : resumeJobId
-                      ? i18n.t("language.resume_translation")
-                      : i18n.t("language.translate_install")
-                }}
-              </button>
-            </footer>
-          </form>
-        </section>
-      </div>
+        ref="installDialogRef"
+        v-model:code="install.code"
+        v-model:name="install.name"
+        v-model:selected-provider-id="selectedProviderId"
+        v-model:translation-risk-acknowledged="translationRiskAcknowledged"
+        :flag="install.flag"
+        :resume-job-id="resumeJobId"
+        :install-partial-count="installPartialCount"
+        :source-key-count="Object.keys(referenceDictionary).length"
+        :provider-profiles="providerProfiles"
+        :default-provider-profile-id="getDefaultProviderProfileId() || ''"
+        :model-translation-risk="Boolean(modelTranslationRisk)"
+        :model-translation-risk-message="modelTranslationRiskMessage"
+        :installing="installing"
+        :install-code-exists="installCodeExists"
+        :provider-selected="Boolean(selectedProvider)"
+        @request-close="requestCloseInstall"
+        @submit="installLanguage"
+        @manage-providers="requestManageProviders"
+        @flag-selected="setInstallFlag"
+      />
 
       <div
         v-if="installCloseConfirm"
@@ -1413,80 +978,6 @@ onUnmounted(() => {
   gap: 7px;
   flex-wrap: wrap;
 }
-.language-resume-notice {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
-  gap: 9px;
-  align-items: start;
-  margin: 14px 20px 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--soft);
-  color: var(--text-2);
-}
-.language-resume-notice :deep(svg) {
-  width: 17px;
-  height: 17px;
-  margin-top: 1px;
-}
-.language-resume-notice span {
-  display: grid;
-  gap: 2px;
-}
-.language-resume-notice b {
-  font-size: 0.8125rem;
-}
-.language-resume-notice small {
-  font-size: 0.8125rem;
-  line-height: 1.4;
-  color: var(--text-2);
-}
-.language-model-warning {
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr);
-  gap: 9px;
-  align-items: start;
-  margin-top: 10px;
-  padding: 11px 12px;
-  border: 1px solid var(--tone-warn-edge);
-  border-radius: 10px;
-  background: var(--tone-warn-bg);
-  color: var(--tone-warn-fg);
-}
-.language-model-warning > :deep(svg) {
-  width: 17px;
-  height: 17px;
-  margin-top: 2px;
-}
-.language-model-warning > div {
-  display: grid;
-  gap: 5px;
-}
-.language-model-warning b {
-  font-size: 0.8125rem;
-}
-.language-model-warning p {
-  margin: 0;
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  color: var(--tone-warn-fg);
-}
-.language-model-warning label {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  font-size: 0.8125rem;
-  font-weight: 700;
-  line-height: 1.35;
-  cursor: pointer;
-}
-.language-model-warning input {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  flex: 0 0 auto;
-}
 .language-studio-grid {
   display: grid;
   grid-template-columns: 270px minmax(0, 1fr);
@@ -1643,83 +1134,6 @@ onUnmounted(() => {
   width: 14px;
   height: 14px;
 }
-.modern-language-dialog {
-  width: min(980px, calc(100vw - 32px));
-}
-.language-install-form {
-  display: grid;
-}
-.language-install-source {
-  display: grid;
-  grid-template-columns: 38px minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: center;
-  margin: 16px 20px 0;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 11px;
-  background: var(--card);
-}
-.language-install-source-icon {
-  font-size: 1.5625rem;
-}
-.language-install-source > div {
-  display: grid;
-  gap: 2px;
-}
-.language-install-source b {
-  font-size: 0.8125rem;
-  color: var(--text-2);
-}
-.language-install-source small {
-  font-size: 0.8125rem;
-  color: var(--muted);
-}
-.source-lock {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--text-2);
-  font-size: 0.8125rem;
-  font-weight: 750;
-}
-.source-lock :deep(svg) {
-  width: 13px;
-  height: 13px;
-}
-.language-install-assurance {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  padding: 14px 20px;
-}
-.language-install-assurance > div {
-  display: grid;
-  grid-template-columns: 26px minmax(0, 1fr);
-  gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--card);
-}
-.language-install-assurance :deep(svg) {
-  width: 17px;
-  height: 17px;
-  color: var(--accent-fg);
-}
-.language-install-assurance span {
-  display: grid;
-  gap: 2px;
-}
-.language-install-assurance b {
-  font-size: 0.8125rem;
-  color: var(--text-2);
-}
-.language-install-assurance small {
-  font-size: 0.8125rem;
-  line-height: 1.4;
-  color: var(--muted);
-}
 .language-confirm-card {
   max-width: 520px;
 }
@@ -1768,9 +1182,6 @@ summary:focus-visible {
   .language-studio-grid {
     grid-template-columns: 1fr;
   }
-  .language-install-assurance {
-    grid-template-columns: 1fr;
-  }
 }
 @media (max-width: 560px) {
   .language-editor-hero {
@@ -1789,15 +1200,6 @@ summary:focus-visible {
   .language-identity-card {
     grid-template-columns: 1fr;
   }
-  .language-install-source {
-    grid-template-columns: 34px 1fr;
-  }
-  .source-lock {
-    grid-column: 1/-1;
-  }
-  .language-install-assurance {
-    padding-inline: 14px;
-  }
 }
 .native-confirm-backdrop {
   position: fixed;
@@ -1807,20 +1209,5 @@ summary:focus-visible {
   display: grid;
   place-items: center;
   padding: 20px;
-}
-.workflow-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 480;
-  display: grid;
-  place-items: center;
-  padding: 24px;
-  background: rgba(15, 23, 42, 0.46);
-  backdrop-filter: blur(4px);
-}
-@media (max-width: 780px) {
-  .workflow-overlay {
-    padding: 10px;
-  }
 }
 </style>
