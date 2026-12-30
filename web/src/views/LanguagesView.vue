@@ -30,6 +30,13 @@ import {
 import { jobsApi, type JobSummary } from "../api/jobs";
 import { useI18nStore } from "../stores/i18n";
 import { registerExternalJob } from "../domain/jobsActions";
+import {
+  flagFor,
+  localeDisplayName,
+  providerGeneration,
+  regionFlagForLocale,
+  translationRiskForModel,
+} from "../domain/languageWorkspace";
 import { navigateTo } from "../domain/sharedNavigation";
 import {
   getProviderProfilesForUi,
@@ -256,35 +263,6 @@ const browserLocaleInstalled = computed(() =>
   Boolean(i18n.browserLocale && !i18n.missingBrowserLocale),
 );
 
-function translationRiskForModel(model: string) {
-  const id = model.trim().toLowerCase();
-  if (!id || id === "auto") return null;
-  if (
-    /(?:bge(?:-|_)|nomic[-_.]?embed|mxbai[-_.]?embed|all[-_.]?minilm|e5[-_.]|gte[-_.]|rerank|cross[-_.]?encoder)/i.test(
-      id,
-    )
-  ) {
-    return { kind: "embedding", label: model };
-  }
-  if (
-    /(?:codegemma|codellama|starcoder|deepseek[^/:]*coder|qwen[^/:]*coder|granite[^/:]*code)/i.test(
-      id,
-    )
-  ) {
-    return { kind: "code", label: model };
-  }
-  if (/(?:phi[-_. ]?[34]?[-_. ]?mini|tinyllama|smollm|orca[-_. ]?mini|stablelm)/i.test(id)) {
-    return { kind: "language", label: model };
-  }
-  const size = id.match(/(?:^|[^0-9])(\d+(?:\.\d+)?)b(?:[^a-z]|$)/i);
-  if (size && Number(size[1]) <= 4.5) return { kind: "small", label: model };
-  return null;
-}
-
-// A language's flag is plain stored data; nothing here depends on which language it is.
-function flagFor(_code: string, stored = "🌐") {
-  return stored || "🌐";
-}
 function snapshotCurrent() {
   if (!current.value) return "";
   return JSON.stringify({
@@ -313,24 +291,6 @@ function sourceValue(key: string) {
   return isCanonical.value
     ? current.value?.dictionary?.[key] || referenceDictionary.value[key] || ""
     : referenceDictionary.value[key] || "";
-}
-function localeDisplayName(code: string) {
-  try {
-    return new Intl.DisplayNames([i18n.locale], { type: "language" }).of(code) || code;
-  } catch {
-    return code;
-  }
-}
-function regionFlagForLocale(code: string) {
-  try {
-    const region = new Intl.Locale(code.replaceAll("_", "-")).region;
-    if (!region || !/^[A-Z]{2}$/i.test(region)) return "🌐";
-    return region
-      .toUpperCase()
-      .replace(/[A-Z]/g, (char) => String.fromCodePoint(127397 + char.charCodeAt(0)));
-  } catch {
-    return "🌐";
-  }
 }
 function setInstallFlag(value: string) {
   install.value.flag = value;
@@ -593,24 +553,6 @@ async function saveAndSwitch() {
     if (code) await load(code);
   }
 }
-function providerGeneration(profile: ProviderProfile) {
-  const value = (key: string) => profile[key];
-  return {
-    num_ctx: value("num_ctx") || undefined,
-    num_predict: value("metadata_num_predict") || value("num_predict") || undefined,
-    think: value("think") ?? undefined,
-    temperature: value("temperature") ?? 0,
-    top_k: value("top_k") ?? 0,
-    top_p: value("top_p") ?? 1,
-    min_p: value("min_p") || undefined,
-    repeat_penalty: value("repeat_penalty") || undefined,
-    seed: value("seed") || undefined,
-    mirostat: value("mirostat") ?? 0,
-    mirostat_eta: value("mirostat_eta") || undefined,
-    mirostat_tau: value("mirostat_tau") || undefined,
-    keep_alive: value("keep_alive") || undefined,
-  };
-}
 /** Read the translation job once; true when it has settled. */
 async function checkInstallJob(jobId: string): Promise<boolean> {
   try {
@@ -670,7 +612,7 @@ function monitorInstall(jobId: string) {
 function openInstallDialog(code = "") {
   resumeJobId.value = "";
   const normalized = code.trim().replaceAll("_", "-");
-  const name = normalized ? localeDisplayName(normalized) : "";
+  const name = normalized ? localeDisplayName(normalized, i18n.locale) : "";
   install.value = {
     code: normalized,
     name,
@@ -715,7 +657,7 @@ function openResumeDialog() {
   }
   install.value = {
     code,
-    name: String(result.name || request.name || localeDisplayName(code)),
+    name: String(result.name || request.name || localeDisplayName(code, i18n.locale)),
     flag: String(result.flag || request.flag || regionFlagForLocale(code) || "🌐"),
   };
   installAutoName.value = install.value.name;
@@ -798,7 +740,7 @@ async function installLanguage() {
       );
     const created = await systemApi.installLanguage({
       code: install.value.code.trim(),
-      name: install.value.name.trim() || localeDisplayName(install.value.code.trim()),
+      name: install.value.name.trim() || localeDisplayName(install.value.code.trim(), i18n.locale),
       flag: install.value.flag.trim() || regionFlagForLocale(install.value.code) || "🌐",
       resume_job_id: resumeJobId.value || undefined,
       provider: profile.type,
@@ -957,7 +899,7 @@ watch(
       if (!installFlagTouched.value) install.value.flag = "🌐";
       return;
     }
-    const suggestedName = localeDisplayName(value);
+    const suggestedName = localeDisplayName(value, i18n.locale);
     if (!install.value.name.trim() || install.value.name === installAutoName.value) {
       install.value.name = suggestedName;
       installAutoName.value = suggestedName;
