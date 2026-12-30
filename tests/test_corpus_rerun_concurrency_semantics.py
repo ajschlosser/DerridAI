@@ -57,7 +57,6 @@ from app.models import (  # noqa: E402
     PdfCorpusRecordRerun,
     PdfCorpusTextTouchupRequest,
 )
-from app.routers.corpus import touchup_pdf_corpus_record_text  # noqa: E402
 from app.routers.corpus_metadata import (  # noqa: E402
     preview_metadata_schema_group,
     rerun_pdf_corpus_metadata_enrichment,
@@ -65,6 +64,7 @@ from app.routers.corpus_metadata import (  # noqa: E402
     retry_pdf_corpus_metadata,
     run_pdf_corpus_autonomous,
 )
+from app.routers.corpus_review import touchup_pdf_corpus_record_text  # noqa: E402
 from app.routers.corpus_segmentation import (  # noqa: E402
     confirm_pdf_corpus_manifest,
     regenerate_pdf_corpus_manifest,
@@ -544,7 +544,7 @@ def test_text_touchup_omitted_concurrency_keeps_its_own_single_slot_default(monk
     repo = _repo(tmp_path)
     build = _build(repo, request=_stored_request(8))
     manager, _submissions = _stubbed_manager(repo, monkeypatch)
-    monkeypatch.setattr("app.routers.corpus.pdf_corpus_builds", manager)
+    monkeypatch.setattr("app.routers.corpus_review.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
     def fake_touchup(build_id, record_id, request, instructions="", text_override=None):

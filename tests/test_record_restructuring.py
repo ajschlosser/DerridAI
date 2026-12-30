@@ -750,7 +750,7 @@ def test_record_context_is_bounded_by_a_character_budget(tmp_path):
 
 
 def test_context_route_reads_from_the_repository(tmp_path, monkeypatch):
-    from app.routers import corpus as routes
+    from app.routers import corpus_review as routes
 
     repo, bid, manager = _manager(tmp_path)
     monkeypatch.setattr(routes, "pdf_corpus_repository", repo)

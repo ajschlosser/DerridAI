@@ -183,7 +183,6 @@ def source_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(document_queries, "capture_store", links)
     monkeypatch.setattr(source_routes, "pdf_corpus_repository", repo)
     monkeypatch.setattr(source_routes, "capture_store", links)
-    monkeypatch.setattr(corpus_routes, "pdf_corpus_repository", repo)
     monkeypatch.setattr(corpus_setup, "pdf_corpus_repository", repo)
     return repo, asset
 

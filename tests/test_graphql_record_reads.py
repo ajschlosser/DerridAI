@@ -52,6 +52,7 @@ from app.routers import corpus as corpus_routes  # noqa: E402
 from app.routers import (
     corpus_common,  # noqa: E402
     corpus_metadata,  # noqa: E402
+    corpus_review,  # noqa: E402
 )
 
 USERS = {
@@ -116,7 +117,7 @@ def _record(record_id: str, **overrides) -> dict:
 @pytest.fixture()
 def build(tmp_path, monkeypatch):
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
-    monkeypatch.setattr(corpus_routes, "pdf_corpus_repository", repo)
+    monkeypatch.setattr(corpus_review, "pdf_corpus_repository", repo)
     monkeypatch.setattr(corpus_metadata, "pdf_corpus_repository", repo)
     monkeypatch.setattr(corpus_queries, "pdf_corpus_repository", repo)
 
