@@ -43,6 +43,7 @@ from .corpus_document_manifest import (
     compile_document_manifest_pipeline,
 )
 from .corpus_metadata_enrichment import ENRICHMENT, compile_enrichment_pipeline
+from .corpus_page_markers import PAGE_MARKER_CHOICE, compile_page_markers_pipeline
 from .corpus_reviewer_evidence_choice import (
     REVIEWER_EVIDENCE_CHOICE,
     compile_reviewer_evidence_choice_pipeline,
@@ -117,6 +118,9 @@ PURPOSE_ADAPTERS: dict[str, PurposeAdapter] = {
     ),
     "corpus_text_touchup": PurposeAdapter(
         compile_text_touchup_pipeline, frozenset({TEXT_TOUCHUP.strategy})
+    ),
+    "corpus_page_markers": PurposeAdapter(
+        compile_page_markers_pipeline, frozenset({PAGE_MARKER_CHOICE.strategy})
     ),
 }
 

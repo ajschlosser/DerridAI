@@ -1097,6 +1097,38 @@ BUILT_IN_PIPELINES: tuple[PipelineDefinition, ...] = (
         ],
     ),
     _pipeline(
+        pipeline_id="corpus.page_markers.current",
+        version=1,
+        name="Corpus page markers — current",
+        purpose="corpus_page_markers",
+        status="active",
+        entry_stage_ids=["primary"],
+        notes=(
+            "During source ingestion, when deterministic page-number "
+            "detection finds no printed sequence, asks the configured "
+            "primary provider which candidate lines are page numbers, with "
+            "two attempts. When those fail or time out and a review provider "
+            "is configured, the review provider gets two attempts of its "
+            "own. The answer is verified deterministically afterwards; a "
+            "failed or unresolvable pass leaves the detection result "
+            "unchanged."
+        ),
+        stages=[
+            {
+                "id": "primary",
+                "strategy": "llm.page_marker_choice",
+                "config": {"provider_role": "primary", "attempts": 2},
+                "on_error": "review",
+                "on_timeout": "review",
+            },
+            {
+                "id": "review",
+                "strategy": "llm.page_marker_choice",
+                "config": {"provider_role": "review", "attempts": 2},
+            },
+        ],
+    ),
+    _pipeline(
         pipeline_id="corpus.reviewer_evidence_choice.current",
         version=1,
         name="Reviewer evidence choice — current",
@@ -1199,6 +1231,13 @@ BUILT_IN_ASSIGNMENTS: tuple[PipelineAssignment, ...] = (
     PipelineAssignment(
         feature="corpus_text_touchup",
         pipeline_id="corpus.text_touchup.current",
+        pipeline_version=1,
+        source="built_in",
+        override_allowed=True,
+    ),
+    PipelineAssignment(
+        feature="corpus_page_markers",
+        pipeline_id="corpus.page_markers.current",
         pipeline_version=1,
         source="built_in",
         override_allowed=True,

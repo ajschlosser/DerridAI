@@ -344,6 +344,7 @@ from .operation_events import (
 from .page_markers import DETECTOR_VERSION as PAGE_DETECTOR_VERSION
 from .persistence_errors import PersistenceBusyError
 from .pipelines.corpus_document_manifest import DocumentManifestSession
+from .pipelines.corpus_page_markers import PageMarkerChoiceSession
 from .pipelines.corpus_text_touchup import TextTouchupSession
 from .record_semantic_map import semantic_index
 from .reviewer_context import current_reviewer
@@ -3858,6 +3859,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
 
     def page_marker_chooser(self, request: dict[str, Any]) -> Any:
         """A callable that asks the configured model which candidate lines are printed page numbers."""
+        roles = _provider_roles(request)
 
         def ask(candidates: list[dict[str, Any]]) -> list[int]:
             listing = "\n".join(
@@ -3871,10 +3873,32 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 "the text. If you are not confident, return an empty list.\n\n"
                 f"{listing}\n\nAnswer as JSON: {{\"page_marker_ids\": [ids]}}"
             )
-            result = self._chat_json(
-                request, prompt, response_model=PageMarkerChoiceModel, max_tokens=1200,
-                schema_name="page_marker_choice", attempts=2,
+            def invoke(role: str, attempts: int, escalated: bool) -> dict[str, Any]:
+                if role not in roles:
+                    raise LookupError("No review provider is configured for this build.")
+                return self._chat_json(
+                    request, prompt, response_model=PageMarkerChoiceModel, max_tokens=1200,
+                    schema_name="page_marker_choice", attempts=attempts,
+                    roles=(role,), escalated=escalated,
+                )
+
+            # One trace per detection. Every failure, including an unresolvable
+            # pipeline, propagates: the ingestion caller keeps the deterministic
+            # detection result and records why the model pass failed.
+            session = (
+                PageMarkerChoiceSession.open(request)
+                if request.get("_pipeline_bindings")
+                else PageMarkerChoiceSession.open()
             )
+            try:
+                result = session.run(invoke, response_contract="page_marker_choice", providers=roles)
+            except InterruptedError:
+                session.finish(cancelled=True)
+                raise
+            except Exception:
+                session.finish()
+                raise
+            session.finish()
             return [int(i) for i in result.get("page_marker_ids") or []]
 
         return ask

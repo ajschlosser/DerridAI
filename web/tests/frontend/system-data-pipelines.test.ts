@@ -421,6 +421,7 @@ describe("System Data Pipeline Studio", () => {
     ["corpus_segmentation", "corpus.segmentation.custom", "Segmentation"],
     ["corpus_document_manifest", "corpus.document_manifest.custom", "Document manifest"],
     ["corpus_text_touchup", "corpus.text_touchup.custom", "Text touch-up"],
+    ["corpus_page_markers", "corpus.page_markers.custom", "Page markers"],
     [
       "corpus_reviewer_evidence_choice",
       "corpus.reviewer_evidence_choice.custom",

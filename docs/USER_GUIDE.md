@@ -818,6 +818,14 @@ When **let a model help find page numbers** is on, an import uses the selected
 provider profile the same way a build does; a profile the server cannot resolve
 fails the import with that reason rather than being ignored.
 
+How that model call runs is set by the pipeline assigned to _Page markers_ in
+Pipeline Studio. The built-in `corpus.page_markers.current@1` gives two attempts
+to the primary provider and two to the review provider when one is configured. A
+clone can change attempts, let the review provider answer first, or drop
+escalation, but not the prompt or the deterministic verification of the chosen
+sequence. If the pipeline cannot be resolved no model is asked and detection
+keeps its deterministic result.
+
 Text, HTML, Word, and RTF sources receive page numbers even when the file has
 no PDF pages. Gutenberg and Wikisource page anchors (including Wikisource
 `pagenum` marks) are used when they are present. Wikisource DjVu scan pages are

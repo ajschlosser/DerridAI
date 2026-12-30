@@ -548,6 +548,20 @@ PIPELINE_PURPOSES: tuple[PipelinePurposeSpec, ...] = (
         override_allowed=True,
         required_guarantees=["backend_validation", "reviewer_approval"],
     ),
+    PipelinePurposeSpec(
+        purpose_id="corpus_page_markers",
+        category="corpus",
+        label="Page markers",
+        description="Asks a chat model which candidate lines are printed page numbers when deterministic detection finds no sequence.",
+        consuming_feature="corpus_page_markers",
+        consumer="Source ingestion → Page-number detection",
+        input_semantics="Candidate lines with the lines before and after them.",
+        output_semantics="Selected line IDs, verified as a plausible increasing page sequence.",
+        authority_semantics="A model selection is advisory: deterministic verification decides the pages, and a failed pass leaves the detection result unchanged.",
+        output_type="model_output",
+        override_allowed=True,
+        required_guarantees=["backend_validation"],
+    ),
 )
 
 
@@ -570,6 +584,7 @@ PURPOSE_RUN_INPUTS: dict[str, tuple[RunInputSpec, ...]] = {
     "corpus_document_manifest": (_CONTEXT,),
     "corpus_segmentation": (_CONTEXT,),
     "corpus_text_touchup": (_CONTEXT,),
+    "corpus_page_markers": (_CONTEXT,),
 }
 
 

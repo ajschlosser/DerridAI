@@ -41,6 +41,7 @@
         "llm.document_manifest": "inspect_only",
         "llm.generate_answer": "supported",
         "llm.grade_rag": "supported",
+        "llm.page_marker_choice": "inspect_only",
         "llm.reviewer_evidence_choice": "inspect_only",
         "llm.structured_metadata": "inspect_only",
         "llm.text_touchup": "inspect_only",
@@ -116,6 +117,7 @@
         "llm.document_manifest": "output_contract",
         "llm.generate_answer": "output_contract",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "output_contract",
         "llm.reviewer_evidence_choice": "output_contract",
         "llm.structured_metadata": "output_contract",
         "llm.text_touchup": "output_contract",
@@ -190,6 +192,7 @@
         "llm.document_manifest": "output_contract",
         "llm.generate_answer": "output_contract",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "output_contract",
         "llm.reviewer_evidence_choice": "output_contract",
         "llm.structured_metadata": "output_contract",
         "llm.text_touchup": "output_contract",
@@ -264,6 +267,7 @@
         "llm.document_manifest": "output_contract",
         "llm.generate_answer": "output_contract",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "output_contract",
         "llm.reviewer_evidence_choice": "output_contract",
         "llm.structured_metadata": "output_contract",
         "llm.text_touchup": "output_contract",
@@ -339,6 +343,7 @@
         "llm.document_manifest": "inspect_only",
         "llm.generate_answer": "inspect_only",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "inspect_only",
         "llm.reviewer_evidence_choice": "supported",
         "llm.structured_metadata": "inspect_only",
         "llm.text_touchup": "inspect_only",
@@ -412,6 +417,7 @@
         "llm.document_manifest": "output_contract",
         "llm.generate_answer": "output_contract",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "output_contract",
         "llm.reviewer_evidence_choice": "output_contract",
         "llm.structured_metadata": "output_contract",
         "llm.text_touchup": "output_contract",
@@ -485,6 +491,7 @@
         "llm.document_manifest": "output_contract",
         "llm.generate_answer": "output_contract",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "output_contract",
         "llm.reviewer_evidence_choice": "output_contract",
         "llm.structured_metadata": "output_contract",
         "llm.text_touchup": "output_contract",
@@ -558,6 +565,7 @@
         "llm.document_manifest": "output_contract",
         "llm.generate_answer": "output_contract",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "output_contract",
         "llm.reviewer_evidence_choice": "output_contract",
         "llm.structured_metadata": "output_contract",
         "llm.text_touchup": "output_contract",
@@ -632,6 +640,7 @@
         "llm.document_manifest": "inspect_only",
         "llm.generate_answer": "inspect_only",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "inspect_only",
         "llm.reviewer_evidence_choice": "inspect_only",
         "llm.structured_metadata": "supported",
         "llm.text_touchup": "inspect_only",
@@ -705,6 +714,7 @@
         "llm.document_manifest": "output_contract",
         "llm.generate_answer": "output_contract",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "output_contract",
         "llm.reviewer_evidence_choice": "output_contract",
         "llm.structured_metadata": "output_contract",
         "llm.text_touchup": "output_contract",
@@ -778,6 +788,7 @@
         "llm.document_manifest": "output_contract",
         "llm.generate_answer": "output_contract",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "output_contract",
         "llm.reviewer_evidence_choice": "output_contract",
         "llm.structured_metadata": "output_contract",
         "llm.text_touchup": "output_contract",
@@ -851,6 +862,7 @@
         "llm.document_manifest": "supported",
         "llm.generate_answer": "inspect_only",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "inspect_only",
         "llm.reviewer_evidence_choice": "inspect_only",
         "llm.structured_metadata": "inspect_only",
         "llm.text_touchup": "inspect_only",
@@ -925,6 +937,7 @@
         "llm.document_manifest": "inspect_only",
         "llm.generate_answer": "inspect_only",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "inspect_only",
         "llm.reviewer_evidence_choice": "inspect_only",
         "llm.structured_metadata": "inspect_only",
         "llm.text_touchup": "inspect_only",
@@ -999,9 +1012,84 @@
         "llm.document_manifest": "inspect_only",
         "llm.generate_answer": "inspect_only",
         "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "inspect_only",
         "llm.reviewer_evidence_choice": "inspect_only",
         "llm.structured_metadata": "inspect_only",
         "llm.text_touchup": "supported",
+        "normalize.collection_relevance": "output_contract",
+        "pack.evidence_context": "inspect_only",
+        "pack.metadata_precedents": "inspect_only",
+        "query.evidence_field": "output_contract",
+        "query.passthrough": "output_contract",
+        "query.research_contextualize": "output_contract",
+        "query.research_decompose": "output_contract",
+        "rerank.cross_encoder": "output_contract",
+        "rerank.lexical_fallback": "output_contract",
+        "retrieve.chroma_similarity": "output_contract",
+        "retrieve.claim_memory": "output_contract",
+        "retrieve.lexical_bm25": "output_contract",
+        "retrieve.memory_lexical_fallback": "output_contract",
+        "retrieve.metadata_exemplars": "output_contract",
+        "retrieve.response_memory": "output_contract",
+        "retrieve.selected_evidence": "output_contract",
+        "retrieve.source_cosine": "output_contract",
+        "retrieve.store_filter": "output_contract",
+        "retrieve.store_keyword": "output_contract",
+        "retrieve.token_overlap": "output_contract",
+        "select.memory_hints": "output_contract",
+        "select.metadata_quotas": "output_contract",
+        "select.mmr": "output_contract",
+        "select.source_diversity": "output_contract",
+        "select.top_k": "output_contract",
+        "validate.citation_binding": "inspect_only",
+        "validate.evidence_support": "output_contract",
+        "validate.provenance": "output_contract"
+      }
+    },
+    {
+      "purpose_id": "corpus_page_markers",
+      "category": "corpus",
+      "label": "Page markers",
+      "description": "Asks a chat model which candidate lines are printed page numbers when deterministic detection finds no sequence.",
+      "consuming_feature": "corpus_page_markers",
+      "consumer": "Source ingestion → Page-number detection",
+      "input_semantics": "Candidate lines with the lines before and after them.",
+      "output_semantics": "Selected line IDs, verified as a plausible increasing page sequence.",
+      "authority_semantics": "A model selection is advisory: deterministic verification decides the pages, and a failed pass leaves the detection result unchanged.",
+      "output_type": "model_output",
+      "assignment_scope": "system",
+      "override_allowed": true,
+      "required_guarantees": [
+        "backend_validation"
+      ],
+      "run_inputs": [
+        {
+          "name": "context",
+          "data_type": "context_packet"
+        }
+      ],
+      "label_key": "pipelines.purpose.corpus_page_markers.label",
+      "description_key": "pipelines.purpose.corpus_page_markers.description",
+      "consumer_key": "pipelines.purpose.corpus_page_markers.consumer",
+      "input_key": "pipelines.purpose.corpus_page_markers.input",
+      "output_key": "pipelines.purpose.corpus_page_markers.output",
+      "authority_key": "pipelines.purpose.corpus_page_markers.authority",
+      "strategy_fit": {
+        "context.research_thread": "output_contract",
+        "fallback.metadata_precedents_lexical": "inspect_only",
+        "filter.metadata_scope": "output_contract",
+        "filter.research_scope": "output_contract",
+        "fusion.metadata_hybrid": "output_contract",
+        "fusion.rrf": "output_contract",
+        "llm.boundary_classification": "inspect_only",
+        "llm.closed_choice_evidence": "output_contract",
+        "llm.document_manifest": "inspect_only",
+        "llm.generate_answer": "inspect_only",
+        "llm.grade_rag": "output_contract",
+        "llm.page_marker_choice": "supported",
+        "llm.reviewer_evidence_choice": "inspect_only",
+        "llm.structured_metadata": "inspect_only",
+        "llm.text_touchup": "inspect_only",
         "normalize.collection_relevance": "output_contract",
         "pack.evidence_context": "inspect_only",
         "pack.metadata_precedents": "inspect_only",
@@ -2291,6 +2379,84 @@
       "description_key": "pipelines.strategy.llm_grade_rag.description",
       "phase": "evaluate",
       "effect_note": "evaluation"
+    },
+    {
+      "strategy_id": "llm.page_marker_choice",
+      "version": 1,
+      "family": "llm",
+      "scholarly_effect": "generation",
+      "label": "Page marker choice",
+      "description": "When deterministic detection finds no printed sequence, ask a chat model which candidate lines are printed page numbers. Every selection is then verified as a plausible increasing page run; a failed or unverified answer leaves the deterministic result in place. The stage chooses which configured provider answers and how many attempts it gets.",
+      "input_type": "context_packet",
+      "output_type": "model_output",
+      "deterministic": false,
+      "invokes_llm": true,
+      "capabilities": [
+        "chat_model",
+        "structured_output"
+      ],
+      "config_schema": {
+        "type": "object",
+        "properties": {
+          "provider_role": {
+            "type": "string",
+            "enum": [
+              "primary",
+              "review"
+            ],
+            "default": "primary"
+          },
+          "attempts": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4,
+            "default": 2
+          }
+        }
+      },
+      "inputs": [
+        {
+          "name": "context",
+          "data_type": "context_packet",
+          "required": true,
+          "multiple": false,
+          "accepts_constant": false,
+          "minimum": null,
+          "maximum": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "answer",
+          "data_type": "model_output",
+          "required": true,
+          "multiple": false,
+          "accepts_constant": false,
+          "minimum": null,
+          "maximum": null
+        }
+      ],
+      "complexity": {
+        "time": "O(P + g)",
+        "space": "O(P + g)",
+        "variables": [
+          "P",
+          "g"
+        ],
+        "driver": "llm_generation",
+        "model_calls": "attempts",
+        "scales_with_scope": false,
+        "order": 7,
+        "cardinality": {
+          "rule": "fixed",
+          "config_key": null,
+          "default": 1
+        }
+      },
+      "label_key": "pipelines.strategy.llm_page_marker_choice.label",
+      "description_key": "pipelines.strategy.llm_page_marker_choice.description",
+      "phase": "generate",
+      "effect_note": "generation"
     },
     {
       "strategy_id": "llm.reviewer_evidence_choice",
