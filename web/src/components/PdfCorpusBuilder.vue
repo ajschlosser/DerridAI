@@ -85,8 +85,8 @@ import { useCorpusProviderConfiguration } from "../features/corpus-builder/compo
 import { useCorpusBuildLifecycleController } from "../features/corpus-builder/composables/useCorpusBuildLifecycleController";
 import { useCorpusReviewNavigation } from "../features/corpus-builder/composables/useCorpusReviewNavigation";
 import { useCorpusPublicationRemediation } from "../features/corpus-builder/composables/useCorpusPublicationRemediation";
+import { useCorpusBuilderDrafts } from "../features/corpus-builder/composables/useCorpusBuilderDrafts";
 import { useAuthStore } from "../stores/auth";
-import { accountScopedBrowserStorageKey } from "../domain/browserStorageScope";
 import {
   useCorpusReviewRecords,
   type ReviewTarget,
@@ -463,6 +463,33 @@ const {
   () => selectedProviderId.value,
   (profileId) => directProfilePayload(profileId),
 );
+const { restoreBuilderDraft, persistBuilderDraft, metadataDraftKey, textDraftKey } =
+  useCorpusBuilderDrafts({
+    currentBuild,
+    schemaId,
+    selectedAssetId,
+    selectedProviderId,
+    manualProvider,
+    manualModel,
+    manualBaseUrl,
+    useProfileDefaults,
+    generationOverrides,
+    concurrencyOverride,
+    setConcurrencyOverride,
+    stageLimits,
+    stageTimeouts,
+    recordSizing,
+    enrichmentMode,
+    semanticIndexing,
+    documentIntelligenceProfile,
+    documentNlpProvider,
+    documentNlpIncludeEvents,
+    autoCleanText,
+    llmTouchupDuringEnrichment,
+    noiseUnusableThreshold,
+    llmAssessTextNoise,
+    getUser: () => auth.user,
+  });
 const syntheticRecordPagesAvailable = computed(() => {
   const asset = selectedAsset.value;
   if (!asset) return false;
@@ -994,126 +1021,6 @@ const metadataFamilyOptions = computed(
       },
     ],
 );
-const DRAFT_KEY = "derridai.pdf-corpus-builder.draft.v2";
-const builderDraftStorageKey = () => accountScopedBrowserStorageKey(DRAFT_KEY, auth.user);
-function restoreBuilderDraft() {
-  try {
-    const raw = localStorage.getItem(builderDraftStorageKey());
-    if (!raw) return;
-    const draft = JSON.parse(raw) as Record<string, unknown>;
-    if (typeof draft.selectedProviderId === "string")
-      selectedProviderId.value = draft.selectedProviderId;
-    if (typeof draft.schemaId === "string") schemaId.value = draft.schemaId;
-    if (typeof draft.selectedAssetId === "string") selectedAssetId.value = draft.selectedAssetId;
-    if (
-      typeof draft.manualProvider === "string" &&
-      (draft.manualProvider === "ollama" || draft.manualProvider === "openai")
-    )
-      manualProvider.value = draft.manualProvider;
-    if (typeof draft.manualModel === "string") manualModel.value = draft.manualModel;
-    if (typeof draft.manualBaseUrl === "string") manualBaseUrl.value = draft.manualBaseUrl;
-    if (typeof draft.useProfileDefaults === "boolean")
-      useProfileDefaults.value = draft.useProfileDefaults;
-    if (draft.generationOverrides && typeof draft.generationOverrides === "object")
-      generationOverrides.value = { ...draft.generationOverrides };
-    if (draft.stageLimits && typeof draft.stageLimits === "object")
-      stageLimits.value = { ...stageLimits.value, ...draft.stageLimits };
-    if (draft.stageTimeouts && typeof draft.stageTimeouts === "object")
-      stageTimeouts.value = { ...stageTimeouts.value, ...draft.stageTimeouts };
-    if (draft.recordSizing && typeof draft.recordSizing === "object")
-      recordSizing.value = { ...recordSizing.value, ...draft.recordSizing };
-    // Only an explicit, profile-scoped override is restored. Older drafts saved
-    // the effective value, which is indistinguishable from a profile-derived
-    // default; restoring that as an override would pin a stale number against
-    // a freshly selected profile. Deriving from the profile is the correct
-    // default, and the next field edit recaptures explicit intent.
-    const draftOverride = draft.concurrencyOverride;
-    if (draftOverride && typeof draftOverride === "object") {
-      const override = draftOverride as Record<string, unknown>;
-      if (typeof override.profileId === "string" && Number.isFinite(Number(override.value)))
-        setConcurrencyOverride(override.profileId, Number(override.value));
-    }
-    if (draft.enrichmentMode === "fast" || draft.enrichmentMode === "deep")
-      enrichmentMode.value = draft.enrichmentMode;
-    if (typeof draft.semanticIndexing === "boolean")
-      semanticIndexing.value = draft.semanticIndexing;
-    if (
-      draft.documentIntelligenceProfile === "none" ||
-      draft.documentIntelligenceProfile === "general" ||
-      draft.documentIntelligenceProfile === "fiction" ||
-      draft.documentIntelligenceProfile === "scholarly"
-    )
-      documentIntelligenceProfile.value = draft.documentIntelligenceProfile;
-    if (
-      draft.documentNlpProvider === "auto" ||
-      draft.documentNlpProvider === "spacy" ||
-      draft.documentNlpProvider === "booknlp"
-    )
-      documentNlpProvider.value = draft.documentNlpProvider;
-    if (typeof draft.documentNlpIncludeEvents === "boolean")
-      documentNlpIncludeEvents.value = draft.documentNlpIncludeEvents;
-    if (typeof draft.autoCleanText === "boolean") autoCleanText.value = draft.autoCleanText;
-    if (typeof draft.llmTouchupDuringEnrichment === "boolean")
-      llmTouchupDuringEnrichment.value = draft.llmTouchupDuringEnrichment;
-    if (Number.isFinite(Number(draft.noiseUnusableThreshold)))
-      noiseUnusableThreshold.value = Math.max(
-        0,
-        Math.min(100, Number(draft.noiseUnusableThreshold)),
-      );
-    if (typeof draft.llmAssessTextNoise === "boolean")
-      llmAssessTextNoise.value = draft.llmAssessTextNoise;
-  } catch {
-    /* ignore stale browser drafts */
-  }
-}
-function persistBuilderDraft() {
-  if (currentBuild.value) return;
-  try {
-    localStorage.setItem(
-      builderDraftStorageKey(),
-      JSON.stringify({
-        selectedProviderId: selectedProviderId.value,
-        schemaId: schemaId.value,
-        selectedAssetId: selectedAssetId.value,
-        manualProvider: manualProvider.value,
-        manualModel: manualModel.value,
-        manualBaseUrl: manualBaseUrl.value,
-        useProfileDefaults: useProfileDefaults.value,
-        generationOverrides: generationOverrides.value,
-        stageLimits: stageLimits.value,
-        stageTimeouts: stageTimeouts.value,
-        recordSizing: recordSizing.value,
-        // Persist the explicit override, not the effective value: the effective
-        // value is derived from the selected profile and would pin a stale
-        // number across sessions and profile changes.
-        concurrencyOverride: concurrencyOverride.value,
-        enrichmentMode: enrichmentMode.value,
-        semanticIndexing: semanticIndexing.value,
-        documentIntelligenceProfile: documentIntelligenceProfile.value,
-        documentNlpProvider: documentNlpProvider.value,
-        documentNlpIncludeEvents: documentNlpIncludeEvents.value,
-        autoCleanText: autoCleanText.value,
-        llmTouchupDuringEnrichment: llmTouchupDuringEnrichment.value,
-        noiseUnusableThreshold: noiseUnusableThreshold.value,
-        llmAssessTextNoise: llmAssessTextNoise.value,
-      }),
-    );
-  } catch {
-    /* storage may be unavailable */
-  }
-}
-function metadataDraftKey(buildId: string, recordId: string) {
-  return accountScopedBrowserStorageKey(
-    `derridai.pdf-corpus.metadata-draft.${buildId}.${recordId}`,
-    auth.user,
-  );
-}
-function textDraftKey(buildId: string, recordId: string) {
-  return accountScopedBrowserStorageKey(
-    `derridai.pdf-corpus.text-draft.${buildId}.${recordId}`,
-    auth.user,
-  );
-}
 const {
   open: ingestWarningOpen,
   maybeOpen: maybeOpenIngestWarning,
