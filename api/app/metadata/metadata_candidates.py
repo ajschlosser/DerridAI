@@ -29,13 +29,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from .field_assertions import (
+from ..field_assertions import (
     create_nlp_assertion,
     current_assertion_by_name,
     migrate_record_assertions,
     project_record_assertions,
 )
-from .nlp_annotations import current_field_candidates
+from ..nlp_annotations import current_field_candidates
 
 DIRECT_NER_INDEXING_SEMANTICS: dict[str, frozenset[str]] = {
     "derridai.indexing.persons": frozenset({"PERSON"}),

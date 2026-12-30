@@ -25,7 +25,7 @@ from app.llm_failures import (
     ProviderRequestError,
     failure_disposition,
 )
-from app.metadata_failure_recovery import (
+from app.metadata.metadata_failure_recovery import (
     due_recovery_families,
     pending_recovery_families,
     plan_metadata_recovery,

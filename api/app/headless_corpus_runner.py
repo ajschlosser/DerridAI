@@ -40,7 +40,7 @@ from .corpus_run_config import (
     CorpusRunConfigV2,
     migrate_v1_config,
 )
-from .metadata_schema import MetadataSchema
+from .metadata.metadata_schema import MetadataSchema
 
 RunProfile = Literal["research", "celf"]
 ProgressCallback = Callable[[dict[str, Any]], None]

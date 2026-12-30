@@ -41,7 +41,7 @@ from app.evidence_suggestions import (  # noqa: E402
     PRECEDENT_SEMANTIC_METHOD,
     record_source_blocks,
 )
-from app.metadata_precedents_cache import CACHE_KEY, cached_field  # noqa: E402
+from app.metadata.metadata_precedents_cache import CACHE_KEY, cached_field  # noqa: E402
 from app.reviewer_context import current_reviewer  # noqa: E402
 
 PRECEDENT_EVIDENCE = "For Levinas, responsibility precedes the freedom of the subject."

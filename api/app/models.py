@@ -29,7 +29,7 @@ from pydantic import (
 )
 
 from .enrichment_cycles import MAX_PASSES
-from .metadata_schema import MetadataSchema
+from .metadata.metadata_schema import MetadataSchema
 from .pipelines.models import PipelineConfigOverrideSet
 from .research.research_filters import (
     normalize_document_filter,

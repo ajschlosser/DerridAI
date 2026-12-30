@@ -19,7 +19,7 @@
 from __future__ import annotations
 
 import pytest
-from app.metadata_schema import (
+from app.metadata.metadata_schema import (
     MetadataSchema,
     SchemaField,
     default_schema,

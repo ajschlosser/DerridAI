@@ -92,17 +92,19 @@ from .field_assertions import (
     reopen_assertion,
 )
 from .llm_failures import failure_disposition
-from .metadata_adjudication_cache import suggestions as adjudication_suggestions
-from .metadata_candidates import (
+from .metadata.metadata_adjudication_cache import (
+    suggestions as adjudication_suggestions,
+)
+from .metadata.metadata_candidates import (
     apply_indexing_nlp_candidates,
     is_direct_nlp_indexing_candidate,
 )
-from .metadata_failure_recovery import plan_metadata_recovery
-from .metadata_precedents_cache import CACHE_KEY as PRECEDENTS_CACHE_KEY
-from .metadata_precedents_cache import build_precedents_cache
-from .metadata_provider_health import metadata_provider_health
-from .metadata_request_coalescer import MetadataRequestCoalescer
-from .metadata_schema import (
+from .metadata.metadata_failure_recovery import plan_metadata_recovery
+from .metadata.metadata_precedents_cache import CACHE_KEY as PRECEDENTS_CACHE_KEY
+from .metadata.metadata_precedents_cache import build_precedents_cache
+from .metadata.metadata_provider_health import metadata_provider_health
+from .metadata.metadata_request_coalescer import MetadataRequestCoalescer
+from .metadata.metadata_schema import (
     CORE_FIELDS,
     CORE_GROUP,
     MetadataSchema,

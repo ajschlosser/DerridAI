@@ -27,12 +27,12 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any
 
-from .. import metadata_adjudication_cache
 from ..celf_queries.access import AccessContext, reviewer_scope
 from ..corpus_llm_helpers import _llm_config, _stage_limits, _stage_timeouts
 from ..corpus_reviewer_helpers import _second_opinion_owed
-from ..metadata_exemplar_projection import derive_record_metadata_exemplars
-from ..metadata_schema import MetadataSchema, default_schema
+from ..metadata import metadata_adjudication_cache
+from ..metadata.metadata_exemplar_projection import derive_record_metadata_exemplars
+from ..metadata.metadata_schema import MetadataSchema, default_schema
 from ..semantic_identity import canonical_json
 from ..structured_completion import StructuredAttemptContext
 from .metadata_candidate_collection import (

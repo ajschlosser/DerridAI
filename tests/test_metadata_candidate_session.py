@@ -21,7 +21,7 @@ from copy import deepcopy
 import pytest
 from app import document_intelligence
 from app.corpus_document_context import record_fingerprint
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 from app.pipelines.graph_execution import GraphExecutionError
 from app.pipelines.metadata_candidate_collection import candidate_binding
 from app.pipelines.metadata_candidate_session import CandidateRoutingSession

@@ -47,8 +47,8 @@ from .field_assertions import (
     migrate_record_assertions,
     project_record_assertions,
 )
-from .metadata_exemplar_retrieval import DEFAULT_FETCH_K, DEFAULT_MMR_LAMBDA
-from .metadata_exemplars import (
+from .metadata.metadata_exemplar_retrieval import DEFAULT_FETCH_K, DEFAULT_MMR_LAMBDA
+from .metadata.metadata_exemplars import (
     DEFAULT_PROMPT_TOKEN_BUDGET,
     PROMPT_CHARS_PER_TOKEN,
     budget_prompt_examples,
@@ -58,7 +58,7 @@ from .metadata_exemplars import (
     prompt_example_token_estimate,
     reviewed_values,
 )
-from .metadata_precedents_cache import (
+from .metadata.metadata_precedents_cache import (
     cached_field,
     precedent_mode,
     rank_candidates,

@@ -52,7 +52,7 @@ from pydantic import (
     model_validator,
 )
 
-from .corpus_metadata import (
+from ..corpus_metadata import (
     ATTRIBUTION_EVIDENCE_FIELDS,
     DISCOURSE_ROLE_DEFINITIONS,
     DISCOURSE_ROLES,
@@ -63,7 +63,7 @@ from .corpus_metadata import (
     SOURCE_BOUND_FIELDS,
     STANCE_VALUES,
 )
-from .semantic_identity import CollectionSemantics, EquivalenceMode, EquivalenceProfile
+from ..semantic_identity import CollectionSemantics, EquivalenceMode, EquivalenceProfile
 
 __all__ = ["CollectionSemantics", "EquivalenceMode", "EquivalenceProfile"]
 

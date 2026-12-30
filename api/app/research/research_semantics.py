@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..field_assertions import current_assertions
-from ..metadata_schema import DOCUMENT_FIELDS, SEMANTIC_COMPATIBILITY_IDS
+from ..metadata.metadata_schema import DOCUMENT_FIELDS, SEMANTIC_COMPATIBILITY_IDS
 
 SOURCE_AUTHOR_ID = "derridai.document.document_author"
 QUOTED_AUTHOR_ID = "derridai.quotation.author"

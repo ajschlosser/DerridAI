@@ -64,7 +64,7 @@ from .field_assertions import (
     reset_fields_for_evaluation,
     store_assertion,
 )
-from .metadata_schema import MetadataSchema, default_schema
+from .metadata.metadata_schema import MetadataSchema, default_schema
 from .operation_events import note_record_metadata
 
 

@@ -191,19 +191,19 @@ from .llm_failures import (
 )
 from .llm_transport import chat_complete
 from .memory_prefill import prefill_records
-from .metadata_exemplar_projection import (
+from .metadata.metadata_exemplar_projection import (
     dirty_metadata_exemplar_build_ids,
     project_build_metadata_exemplars,
     record_projection_result,
 )
-from .metadata_exemplar_retrieval import ChromaMetadataExemplarIndex
-from .metadata_failure_recovery import (
+from .metadata.metadata_exemplar_retrieval import ChromaMetadataExemplarIndex
+from .metadata.metadata_failure_recovery import (
     next_record_recovery_delay,
     pending_recovery_families,
     queue_due_recoveries,
 )
-from .metadata_schema import MetadataSchema
-from .metadata_schema_store import SchemaStore
+from .metadata.metadata_schema import MetadataSchema
+from .metadata.metadata_schema_store import SchemaStore
 from .models import (
     WorkMetadataRequest,
     WorkMetadataSeed,
@@ -356,7 +356,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # in memory so a reviewer can hot-swap profiles for subsequently scheduled
         # metadata work while the public build manifest remains secret-free.
         self._runtime_requests: dict[str, dict[str, Any]] = {}
-        from .metadata_request_coalescer import MetadataRequestCoalescer
+        from .metadata.metadata_request_coalescer import MetadataRequestCoalescer
 
         self._metadata_request_coalescer = MetadataRequestCoalescer()
         # Semantic projections are persisted as rebuildable System Data. Per-build

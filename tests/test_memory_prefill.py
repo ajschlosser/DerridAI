@@ -29,7 +29,7 @@ from app.field_assertions import (  # noqa: E402
     create_human_assertion,
     current_assertion_by_name,
 )
-from app.metadata_schema import default_schema  # noqa: E402
+from app.metadata.metadata_schema import default_schema  # noqa: E402
 
 ROLE_A, ROLE_B = sorted(DISCOURSE_ROLES)[:2]
 SPAN = "For Levinas, responsibility precedes freedom in every encounter with the other."
@@ -195,8 +195,8 @@ def test_equivalent_values_vote_together_and_offer_a_reviewed_surface():
 
 
 def test_adjudication_cache_dedupes_equivalent_prior_values(monkeypatch):
-    from app import metadata_adjudication_cache as cache
-    from app.metadata_schema import default_schema
+    from app.metadata import metadata_adjudication_cache as cache
+    from app.metadata.metadata_schema import default_schema
     from app.semantic_identity import canonical_value_key
 
     rows = {}

@@ -37,7 +37,7 @@ from .corpus_review_state import (
 )
 from .corpus_reviewer_helpers import _present_for_reviewer
 from .field_assertions import _NON_ASSERTION_FIELDS, _operational_key
-from .metadata_values import is_placeholder
+from .metadata.metadata_values import is_placeholder
 from .reviewer_context import current_reviewer
 
 

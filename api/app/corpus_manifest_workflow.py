@@ -69,7 +69,7 @@ from .field_assertions import (
     migrate_record_assertions,
     project_record_assertions,
 )
-from .metadata_schema import (
+from .metadata.metadata_schema import (
     DEFAULT_SCHEMA_ID,
     DOCUMENT_FIELDS,
     MetadataSchema,
@@ -78,7 +78,7 @@ from .metadata_schema import (
     edit_model,
     response_model_for,
 )
-from .metadata_schema_store import SchemaNotFound
+from .metadata.metadata_schema_store import SchemaNotFound
 
 
 def _validated_work_metadata(schema: MetadataSchema, raw: Any) -> dict[str, Any]:

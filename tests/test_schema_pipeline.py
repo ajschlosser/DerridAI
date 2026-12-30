@@ -31,14 +31,14 @@ except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
 from app import corpus_builder as cb
-from app import metadata_schema as ms
 from app.config import APP_VERSION
 from app.field_assertions import (
     create_memory_assertion,
     current_assertion_by_name,
     project_record_assertions,
 )
-from app.metadata_candidates import apply_indexing_nlp_candidates
+from app.metadata import metadata_schema as ms
+from app.metadata.metadata_candidates import apply_indexing_nlp_candidates
 from app.nlp_annotations import (
     ANNOTATION_VERSION,
     SEMANTIC_IDENTITY_VERSION,

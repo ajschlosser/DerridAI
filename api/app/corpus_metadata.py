@@ -29,8 +29,8 @@ from .field_assertions import (
     migrate_record_assertions,
     project_record_assertions,
 )
-from .metadata_values import clean as clean_value
-from .metadata_values import is_placeholder
+from .metadata.metadata_values import clean as clean_value
+from .metadata.metadata_values import is_placeholder
 
 REGION_TYPES = [
     "front_matter", "main_text", "notes", "bibliography", "index",

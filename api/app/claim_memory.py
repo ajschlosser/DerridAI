@@ -37,7 +37,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from .field_assertions import current_assertions, migrate_record_assertions
-from .metadata_exemplar_retrieval import (
+from .metadata.metadata_exemplar_retrieval import (
     ChromaMetadataExemplarIndex,
     _bounded_query_text,
     _distance_similarity,

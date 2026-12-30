@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ..corpus_builder import pdf_corpus_repository
-from ..metadata_exemplar_projection import projection_backlog
+from ..metadata.metadata_exemplar_projection import projection_backlog
 from ..services import store
 from ..system_metadata_exemplars import MetadataExemplarInspector
 from .access import AccessContext

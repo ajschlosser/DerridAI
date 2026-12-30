@@ -25,7 +25,7 @@ from app.enrichment_benchmark import (
     assert_enrichment_fixture_compatible,
     build_enrichment_benchmark_fixture,
 )
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 
 
 def _record(record_id: str = "r1", *, text: str = "Such genesis is impossible.") -> dict:

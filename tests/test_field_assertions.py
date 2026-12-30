@@ -38,7 +38,7 @@ from app.field_assertions import (
     reset_fields_for_evaluation,
     validate_projection,
 )
-from app.metadata_schema import (
+from app.metadata.metadata_schema import (
     MetadataSchema,
     SchemaField,
     SchemaGroup,

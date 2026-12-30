@@ -29,7 +29,7 @@ from typing import Any
 from ..chroma_store import decode_metadata
 from ..corpus_publication import serialize_public_record
 from ..field_assertions import current_assertions
-from ..metadata_schema import DOCUMENT_FIELDS
+from ..metadata.metadata_schema import DOCUMENT_FIELDS
 
 VALUE_LIMIT = 100
 PAGE_SIZE = 500

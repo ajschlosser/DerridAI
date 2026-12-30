@@ -47,8 +47,11 @@ from app.field_assertions import (
     current_assertion_by_name,
     project_record_assertions,
 )
-from app.metadata_exemplars import build_correction_exemplars, build_metadata_exemplar
-from app.metadata_schema import default_schema
+from app.metadata.metadata_exemplars import (
+    build_correction_exemplars,
+    build_metadata_exemplar,
+)
+from app.metadata.metadata_schema import default_schema
 from app.semantic_identity import SEMANTIC_IDENTITY_VERSION
 
 EVIDENCE = {"block_ids": ["b1"], "confidence": 0.9, "reason": "Named as the speaker."}

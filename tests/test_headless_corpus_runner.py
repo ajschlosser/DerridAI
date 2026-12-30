@@ -24,7 +24,7 @@ from pathlib import Path
 from app.corpus_cli_config import CorpusProcessingConfig
 from app.corpus_run_config import HEADLESS_CORPUS_PIPELINE_FEATURES
 from app.headless_corpus_runner import HeadlessCorpusRunner
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 
 
 class FakeRepository:

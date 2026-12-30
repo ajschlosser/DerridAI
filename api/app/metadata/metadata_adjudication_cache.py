@@ -23,7 +23,7 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from .system_store import system_store
+from ..system_store import system_store
 
 
 def _text_hash(text: str) -> str:

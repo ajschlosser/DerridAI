@@ -35,9 +35,9 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from .evidence_suggestions import record_source_blocks
+from ..evidence_suggestions import record_source_blocks
+from ..pipelines.precedent_remap import RemapSession
 from .metadata_exemplars import prompt_example
-from .pipelines.precedent_remap import RemapSession
 
 CACHE_KEY = "metadata_precedents_cache"
 # Bump when the stored shape or its meaning changes; other versions are ignored and recomputed live.

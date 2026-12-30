@@ -31,7 +31,12 @@ from app.field_assertions import (
     project_record_assertions,
     reset_fields_for_evaluation,
 )
-from app.metadata_schema import MetadataSchema, SchemaField, SchemaGroup, SchemaMember
+from app.metadata.metadata_schema import (
+    MetadataSchema,
+    SchemaField,
+    SchemaGroup,
+    SchemaMember,
+)
 from test_review_queues import install_repo, ready_record
 
 

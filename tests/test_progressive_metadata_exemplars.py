@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app.metadata_exemplars import (
+from app.metadata.metadata_exemplars import (
     budget_prompt_examples,
     build_correction_exemplars,
     build_metadata_exemplar,
@@ -648,7 +648,7 @@ def test_metadata_prompts_receive_only_examples_for_their_family(monkeypatch):
         MetadataEnrichmentExecutionMixin,
     )
     from app.corpus_models import CORPUS_PROFILES, PROFILE_VERSION
-    from app.metadata_schema import default_schema
+    from app.metadata.metadata_schema import default_schema
 
     monkeypatch.setattr(execution, "adjudication_suggestions", lambda **kwargs: {})
 
@@ -1081,7 +1081,7 @@ def test_editorial_memory_zero_precedent_limit_disables_field_examples():
 
 def test_candidate_rows_normalizes_chroma_embeddings_without_numpy_ambiguity():
     """Chroma may wrap an ndarray-like embedding batch in a Python list."""
-    from app.metadata_exemplar_retrieval import _candidate_rows
+    from app.metadata.metadata_exemplar_retrieval import _candidate_rows
 
     class FakeNdArray:
         def __init__(self, data):

@@ -51,11 +51,7 @@ from typing import Any
 import fitz
 from pydantic import ValidationError
 
-from . import (
-    corpus_document_context,
-    corpus_queue_projection,
-    metadata_exemplar_journal,
-)
+from . import corpus_document_context, corpus_queue_projection
 from .config import settings
 from .corpus_extraction import _image_bytes_to_pdf, extract_source_document
 from .corpus_record_quality import iso_now
@@ -74,7 +70,8 @@ from .corpus_reviewer_helpers import (
 from .field_assertions import migrate_record_assertions
 from .language_segmentation import profile_metadata as language_segmentation_profile
 from .main_text_start import infer_main_text_start
-from .metadata_schema import MetadataSchema
+from .metadata import metadata_exemplar_journal
+from .metadata.metadata_schema import MetadataSchema
 from .operation_events import note_corpus_build, note_resource_changed
 from .page_markers import DETECTOR_VERSION as PAGE_DETECTOR_VERSION
 from .persistence_errors import PersistenceBusyError

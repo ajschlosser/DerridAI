@@ -5,6 +5,14 @@
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from __future__ import annotations
 
@@ -42,7 +50,8 @@ def test_env_example_documents_native_runtime_limits() -> None:
 
 
 def test_hot_native_paths_reuse_bounded_process_wide_executors() -> None:
-    from app import cross_encoder, metadata_exemplar_retrieval
+    from app import cross_encoder
+    from app.metadata import metadata_exemplar_retrieval
 
     assert cross_encoder._INFERENCE_EXECUTOR._max_workers == 1
     assert metadata_exemplar_retrieval._EXEMPLAR_QUERY_EXECUTOR._max_workers == 4

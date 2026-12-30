@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from .llm_failures import FailureDisposition, failure_disposition
+from ..llm_failures import FailureDisposition, failure_disposition
 
 DEFAULT_MAX_AUTOMATIC_RECOVERY_ATTEMPTS = 2
 DEFAULT_RECOVERY_BACKOFF_SECONDS = (2.0, 8.0)

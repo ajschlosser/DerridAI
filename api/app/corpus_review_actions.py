@@ -81,8 +81,8 @@ from .field_assertions import (
     project_record_assertions,
     replace_assertion_evidence,
 )
-from .metadata_adjudication_cache import remember as remember_adjudication
-from .metadata_schema import MetadataSchema
+from .metadata.metadata_adjudication_cache import remember as remember_adjudication
+from .metadata.metadata_schema import MetadataSchema
 from .nlp_annotations import annotate_record
 from .pipelines.corpus_reviewer_evidence_choice import ReviewerEvidenceChoiceSession
 from .provenance_memory import persist_record_decision

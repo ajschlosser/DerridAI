@@ -28,7 +28,7 @@ import threading
 import time
 from dataclasses import dataclass
 
-from .llm_failures import FailureDisposition
+from ..llm_failures import FailureDisposition
 
 TRANSIENT_FAILURE_CLASSES = frozenset(
     {"rate_limit", "timeout", "transient_provider", "transport"}

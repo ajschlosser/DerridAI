@@ -22,13 +22,13 @@ import json
 
 import pytest
 from app import corpus_build_manager as cbm
-from app import metadata_schema as ms
 from app.corpus_metadata import (
     ATTRIBUTION_EVIDENCE_FIELDS,
     METADATA_FAMILY_FIELDS,
     REVIEW_METADATA_FIELDS,
 )
-from app.metadata_schema import MetadataSchema, SchemaField, SchemaGroup
+from app.metadata import metadata_schema as ms
+from app.metadata.metadata_schema import MetadataSchema, SchemaField, SchemaGroup
 from app.metadata_schema_profiles import (
     BUILTIN_SCHEMA_IDS,
     FICTION_SCHEMA_ID,
@@ -721,7 +721,7 @@ def test_the_hash_ignores_the_id_but_not_the_content():
 
 # ---- the store ------------------------------------------------------------------------------------------------------
 
-from app.metadata_schema_store import (  # noqa: E402
+from app.metadata.metadata_schema_store import (  # noqa: E402
     SchemaLocked,
     SchemaNotFound,
     SchemaStore,

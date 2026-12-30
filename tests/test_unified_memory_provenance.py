@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from app.metadata_schema import MetadataSchema, SchemaField, SchemaGroup
+from app.metadata.metadata_schema import MetadataSchema, SchemaField, SchemaGroup
 from app.persistence import SQLiteSystemRepository
 from app.provenance_memory import (
     MetadataMemoryBinding,

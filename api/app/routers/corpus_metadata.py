@@ -42,10 +42,12 @@ from ..corpus_builder import pdf_corpus_builds, pdf_corpus_repository
 from ..corpus_review_state import _queue_counts
 from ..http_auth import require_admin
 from ..llm import TouchupFailure
-from ..metadata_adjudication_cache import clear as clear_adjudication_cache
-from ..metadata_adjudication_cache import suggestions as adjudication_suggestions
-from ..metadata_schema import MetadataSchema, SchemaImportError
-from ..metadata_schema_store import SchemaLocked, SchemaNotFound, SchemaStore
+from ..metadata.metadata_adjudication_cache import clear as clear_adjudication_cache
+from ..metadata.metadata_adjudication_cache import (
+    suggestions as adjudication_suggestions,
+)
+from ..metadata.metadata_schema import MetadataSchema, SchemaImportError
+from ..metadata.metadata_schema_store import SchemaLocked, SchemaNotFound, SchemaStore
 from ..models import (
     MetadataSchemaPreview,
     PdfCorpusBulkMetadataPatch,
@@ -347,7 +349,9 @@ def bulk_patch_pdf_corpus_record_metadata(build_id: str, body: PdfCorpusBulkMeta
 @router.get("/api/pdf/corpus-builds/{build_id}/metadata-exemplars/diagnosis")
 def diagnose_pdf_corpus_metadata_exemplars(build_id: str) -> dict[str, Any]:
     """Why a build has (or lacks) metadata exemplars; counts only, no record content."""
-    from ..metadata_exemplar_projection import diagnose_build_metadata_exemplars
+    from ..metadata.metadata_exemplar_projection import (
+        diagnose_build_metadata_exemplars,
+    )
 
     try:
         return diagnose_build_metadata_exemplars(pdf_corpus_repository, build_id)

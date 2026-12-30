@@ -72,7 +72,7 @@ def test_precomputed_is_reported_as_unusable_for_retrieval():
 
 
 def test_metadata_exemplar_index_creates_its_collection_from_the_settings_default():
-    from app.metadata_exemplar_retrieval import ChromaMetadataExemplarIndex
+    from app.metadata.metadata_exemplar_retrieval import ChromaMetadataExemplarIndex
 
     class Store:
         def default_embedding_spec(self):

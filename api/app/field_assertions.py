@@ -34,7 +34,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
-from .metadata_values import is_placeholder
+from .metadata.metadata_values import is_placeholder
 
 logger = logging.getLogger(__name__)
 

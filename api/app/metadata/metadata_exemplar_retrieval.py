@@ -35,15 +35,15 @@ from contextlib import contextmanager
 from functools import wraps
 from typing import Any
 
-from . import operation_events
-from .config import settings
-from .cross_encoder import predict_scores
+from .. import operation_events
+from ..config import settings
+from ..cross_encoder import predict_scores
+from ..retrieval_selection import cosine_similarity, distance_to_relevance, mmr_select
 from .metadata_exemplars import (
     DEFAULT_PROMPT_TOKEN_BUDGET,
     PROMPT_CHARS_PER_TOKEN,
     prompt_example,
 )
-from .retrieval_selection import cosine_similarity, distance_to_relevance, mmr_select
 
 COLLECTION_NAME = "derridai_metadata_exemplars"
 COLLECTION_ROLE = "general"
@@ -556,7 +556,7 @@ class ChromaMetadataExemplarIndex:
 
     def __init__(self, store: Any | None = None, *, collection_name: str = COLLECTION_NAME) -> None:
         if store is None:
-            from .chroma_store import ChromaStore
+            from ..chroma_store import ChromaStore
 
             store = ChromaStore()
         self.store = store
@@ -780,7 +780,7 @@ class ChromaMetadataExemplarIndex:
         self, scope_id: str, record_ids: list[str], exemplars: list[dict[str, Any]],
     ) -> dict[str, int]:
         """Replace complete Record exemplar sets without touching unrelated Records."""
-        from .chroma_store import encode_metadata
+        from ..chroma_store import encode_metadata
 
         wanted_records = sorted(set(record_ids))
         desired = {

@@ -28,8 +28,12 @@ from typing import Any, Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from ..field_assertions import current_assertion_by_name
-from ..metadata_schema import MetadataResponseBase, edit_model, response_model_for
-from ..metadata_values import clean
+from ..metadata.metadata_schema import (
+    MetadataResponseBase,
+    edit_model,
+    response_model_for,
+)
+from ..metadata.metadata_values import clean
 from ..structured_completion import StructuredAttemptContext, complete_structured_json
 from .graph_execution import StageHandler, StageResult
 from .metadata_candidate_collection import (

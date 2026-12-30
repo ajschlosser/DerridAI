@@ -33,7 +33,7 @@ from app.field_assertions import (
     current_assertion_by_name,
     project_record_assertions,
 )
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 from test_enrichment_cycles import make_manager, proposal
 from test_review_queues import install_repo, ready_record
 

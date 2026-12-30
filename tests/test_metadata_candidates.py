@@ -19,8 +19,8 @@
 from __future__ import annotations  # noqa: I001 -- keep candidate-layer module namespaces explicit
 
 import app.field_assertions
-import app.metadata_candidates
-import app.metadata_schema
+import app.metadata.metadata_candidates
+import app.metadata.metadata_schema
 import app.nlp_annotations
 
 
@@ -93,7 +93,7 @@ def _record() -> dict:
 
 def test_safe_direct_ner_indexing_candidates_become_unreviewed_assertions():
     record = _record()
-    summary = app.metadata_candidates.apply_indexing_nlp_candidates(record, app.metadata_schema.default_schema())
+    summary = app.metadata.metadata_candidates.apply_indexing_nlp_candidates(record, app.metadata.metadata_schema.default_schema())
 
     assert summary["resolved_fields"] == ["persons", "works_referenced"]
     assert record["persons"] == ["Rousseau"]
@@ -155,7 +155,7 @@ def test_crowded_direct_ner_set_is_deferred_to_semantic_indexing():
         },
     }
 
-    summary = app.metadata_candidates.apply_indexing_nlp_candidates(record, app.metadata_schema.default_schema())
+    summary = app.metadata.metadata_candidates.apply_indexing_nlp_candidates(record, app.metadata.metadata_schema.default_schema())
 
     assert summary["resolved_fields"] == []
     assert "persons" not in record
@@ -165,7 +165,7 @@ def test_crowded_direct_ner_set_is_deferred_to_semantic_indexing():
 def test_stale_nlp_projection_is_never_promoted():
     record = _record()
     record["text"] += " Revised."
-    summary = app.metadata_candidates.apply_indexing_nlp_candidates(record, app.metadata_schema.default_schema())
+    summary = app.metadata.metadata_candidates.apply_indexing_nlp_candidates(record, app.metadata.metadata_schema.default_schema())
 
     assert summary["resolved_fields"] == []
     assert "persons" not in record
@@ -173,7 +173,7 @@ def test_stale_nlp_projection_is_never_promoted():
 
 
 def test_nlp_candidates_do_not_overwrite_present_memory_or_human_values():
-    schema = app.metadata_schema.default_schema()
+    schema = app.metadata.metadata_schema.default_schema()
     record = _record()
     app.field_assertions.create_memory_assertion(
         record,
@@ -193,7 +193,7 @@ def test_nlp_candidates_do_not_overwrite_present_memory_or_human_values():
     )
     app.field_assertions.project_record_assertions(record)
 
-    summary = app.metadata_candidates.apply_indexing_nlp_candidates(record, schema)
+    summary = app.metadata.metadata_candidates.apply_indexing_nlp_candidates(record, schema)
 
     assert summary["resolved_fields"] == []
     assert record["persons"] == ["Derrida"]

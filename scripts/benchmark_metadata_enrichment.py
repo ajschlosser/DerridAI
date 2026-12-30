@@ -48,7 +48,7 @@ def main() -> None:
                 "CHROMA_PATH": str(root / "chroma"),
             }
         )
-        from app.metadata_enrichment_benchmark import run_fixed_case
+        from app.metadata.metadata_enrichment_benchmark import run_fixed_case
 
         report = run_fixed_case(
             case,

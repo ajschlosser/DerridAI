@@ -21,11 +21,13 @@ from copy import deepcopy
 import pytest
 from app import (
     document_intelligence,
-    metadata_adjudication_cache,
-    metadata_schema,
     nlp_annotations,
 )
 from app.corpus_document_context import record_fingerprint
+from app.metadata import (
+    metadata_adjudication_cache,
+    metadata_schema,
+)
 from app.pipelines.graph_execution import GraphExecutor
 from app.pipelines.metadata_candidate_collection import (
     CandidateCollector,

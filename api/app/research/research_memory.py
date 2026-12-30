@@ -46,7 +46,7 @@ from typing import Any
 
 from ..claim_memory import ClaimMemoryIndex, derive_entry, similar_validated_claims
 from ..config import settings
-from ..metadata_exemplar_retrieval import (
+from ..metadata.metadata_exemplar_retrieval import (
     ChromaMetadataExemplarIndex,
     _bounded_query_text,
     _distance_similarity,

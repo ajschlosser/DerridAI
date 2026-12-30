@@ -27,7 +27,7 @@ from typing import Any
 
 from .corpus_metadata import FIXED_RECORD_METADATA_FIELDS
 from .field_assertions import current_assertion_by_name
-from .metadata_schema import MetadataSchema
+from .metadata.metadata_schema import MetadataSchema
 from .reviewer_context import current_reviewer
 
 

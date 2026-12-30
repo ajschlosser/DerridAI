@@ -32,17 +32,17 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from . import experiment
-from .corpus_reviewer_helpers import _second_opinion_owed
-from .field_assertions import (
+from .. import experiment
+from ..corpus_reviewer_helpers import _second_opinion_owed
+from ..field_assertions import (
     current_assertions,
     migrate_record_assertions,
     project_record_assertions,
 )
+from ..semantic_identity_store import registry_factory
+from ..system_store import system_store
 from .metadata_exemplars import build_correction_exemplars, build_metadata_exemplar
 from .metadata_schema import MetadataSchema, default_schema
-from .semantic_identity_store import registry_factory
-from .system_store import system_store
 
 PROJECTION = "metadata_exemplars"
 PROJECTION_BATCH_SIZE = 100

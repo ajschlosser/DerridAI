@@ -20,7 +20,7 @@ from copy import deepcopy
 
 import pytest
 from app.celf_queries.access import AccessContext
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 from app.pipelines.graph_execution import GraphExecutionError
 from app.pipelines.metadata_candidate_policy import (
     PrecedentRecordRef,

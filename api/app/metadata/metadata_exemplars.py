@@ -30,19 +30,19 @@ import re
 from collections.abc import Callable
 from typing import Any
 
-from .corpus_reviewer_helpers import _pending_second_opinion
-from .field_assertions import (
+from ..corpus_reviewer_helpers import _pending_second_opinion
+from ..field_assertions import (
     FieldAssertion,
     current_assertion_by_name,
     current_assertions,
     migrate_record_assertions,
 )
-from .semantic_identity import (
+from ..semantic_identity import (
     SEMANTIC_IDENTITY_VERSION,
     canonical_value_key,
     resolve_identity,
 )
-from .semantic_identity_registry import compare_field_values
+from ..semantic_identity_registry import compare_field_values
 
 DEFAULT_CONTEXT_BLOCK_RADIUS = 1
 PROMPT_EVIDENCE_CHARS = 420

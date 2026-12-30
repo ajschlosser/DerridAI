@@ -38,7 +38,7 @@ from app import corpus_queue_projection
 from app import corpus_repository as cr
 from app import corpus_review_queue as queue
 from app.corpus_reviewer_helpers import _present_for_reviewer
-from app.metadata_schema import default_schema
+from app.metadata.metadata_schema import default_schema
 from app.reviewer_context import current_reviewer
 
 
@@ -614,7 +614,7 @@ def test_record_payload_and_queue_version_share_a_snapshot(corpus, monkeypatch):
 
 def test_queue_version_is_operational_not_a_published_metadata_assertion(corpus):
     from app.corpus_publication import serialize_public_record
-    from app.metadata_schema import SchemaField
+    from app.metadata.metadata_schema import SchemaField
 
     repo, build = corpus
     record = repo.get_records(build["build_id"], ["r1"], include_queue_version=True)[0]

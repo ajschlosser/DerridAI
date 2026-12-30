@@ -29,14 +29,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .config import APP_VERSION
-from .corpus_builder import PdfCorpusBuildManager, PdfCorpusRepository
-from .enrichment_benchmark import build_enrichment_benchmark_fixture
-from .enrichment_benchmark_result import build_enrichment_benchmark_result
-from .enrichment_ledger import RECORD_RUN
-from .enrichment_metrics import _model_metrics
+from ..config import APP_VERSION
+from ..corpus_builder import PdfCorpusBuildManager, PdfCorpusRepository
+from ..enrichment_benchmark import build_enrichment_benchmark_fixture
+from ..enrichment_benchmark_result import build_enrichment_benchmark_result
+from ..enrichment_ledger import RECORD_RUN
+from ..enrichment_metrics import _model_metrics
+from ..pipelines.corpus_metadata_enrichment import EnrichmentSession
 from .metadata_schema import MetadataSchema
-from .pipelines.corpus_metadata_enrichment import EnrichmentSession
 
 
 class _BenchmarkManager(PdfCorpusBuildManager):
