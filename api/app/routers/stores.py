@@ -17,13 +17,14 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from ..celf_queries import vector_records as vector_queries
-from ..celf_queries.access import AccessContext, InvalidQuery
+from ..celf_queries.access import AccessContext, AccessDenied, InvalidQuery, NotFound
 from ..chroma_store import StoreAlreadyExistsError
 from ..config import settings
 from ..content_filter import enforce_researcher_text
@@ -55,6 +56,8 @@ from ..services import store
 
 router = APIRouter(tags=["stores"])
 
+logger = logging.getLogger(__name__)
+
 
 class SyncSuppressionRequest(BaseModel):
     record_id: str = Field(min_length=1, max_length=500)
@@ -81,12 +84,45 @@ def _stamp_record_activity(record: dict[str, Any], username: str) -> dict[str, A
         copy_record["updates"] = stamped
     return copy_record
 
+
+def _store_error_response(
+    exc: Exception, *, not_found_detail: str = "Not found."
+) -> HTTPException:
+    """Translate a store or query failure into an HTTP response.
+
+    Expected, client-facing failures keep a distinguishable status and a message
+    that is safe to show: a missing store or record becomes 404, an invalid
+    request becomes 400, a write conflict becomes 409, and a denied access
+    becomes 403. Anything else is an internal failure — its traceback is logged
+    and the client receives a generic 500, so internal exception strings never
+    reach API clients.
+    """
+    if isinstance(exc, HTTPException):
+        # Pass an already-formed response through unchanged (fresh instance so the
+        # handler's `raise ... from exc` never builds a self-referential cause).
+        return HTTPException(
+            status_code=exc.status_code, detail=exc.detail, headers=exc.headers
+        )
+    if isinstance(exc, (StoreAlreadyExistsError, PermissionError)):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, AccessDenied):
+        return HTTPException(status_code=403, detail=str(exc))
+    if isinstance(exc, (NotFound, KeyError)):
+        return HTTPException(status_code=404, detail=not_found_detail)
+    if store._is_missing_collection_error(exc):
+        return HTTPException(status_code=404, detail=not_found_detail)
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=400, detail=str(exc))
+    logger.exception("Store request failed", exc_info=exc)
+    return HTTPException(status_code=500, detail="Internal server error.")
+
+
 @router.get("/api/stores")
 def list_stores() -> dict[str, Any]:
     try:
         return {"stores": store.list_stores()}
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise _store_error_response(exc) from exc
 
 
 @router.get("/api/stores/{store_name}/sync-suppressions")
@@ -127,7 +163,7 @@ def create_store(body: StoreCreate) -> dict[str, Any]:
     except StoreAlreadyExistsError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.post("/api/stores/preflight/embedding")
@@ -140,7 +176,7 @@ def preflight_embedding(body: EmbeddingPreflightRequest) -> dict[str, Any]:
             distance_metric=body.distance_metric,
         )
     except Exception as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise _store_error_response(exc) from exc
 
 
 @router.get("/api/stores/{store_name}")
@@ -148,7 +184,7 @@ def get_store(store_name: str) -> dict[str, Any]:
     try:
         return store.get_store(store_name)
     except Exception as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.put("/api/stores/{store_name}/embedding")
@@ -163,7 +199,7 @@ def update_store_embedding(
             model=body.embedding_model,
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.put("/api/stores/{store_name}/languages")
@@ -178,7 +214,7 @@ def update_store_languages(
             collection_role=body.collection_role,
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.put("/api/stores/{store_name}/protection")
@@ -186,7 +222,7 @@ def update_store_protection(store_name: str, body: StoreProtectionUpdate) -> dic
     try:
         return store.set_protection(store_name, body.protected)
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.post("/api/stores/{store_name}/derive-languages")
@@ -202,7 +238,7 @@ def derive_language_stores(
             overwrite=body.overwrite,
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.delete("/api/stores/{store_name}")
@@ -213,7 +249,7 @@ def delete_store(store_name: str, force: bool = Query(default=False)) -> dict[st
     except PermissionError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.delete("/api/stores/{store_name}/works/{work:path}")
@@ -221,7 +257,7 @@ def delete_store_work(store_name: str, work: str) -> dict[str, Any]:
     try:
         return store.delete_work_with_language_sync(store_name, work)
     except Exception as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.get("/api/response-cache/records")
@@ -237,7 +273,7 @@ def get_response_cache_records(
             query=query,
         )
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise _store_error_response(exc) from exc
 
 
 @router.get("/api/stores/{store_name}/records")
@@ -273,7 +309,7 @@ def get_records(
     except (ValueError, InvalidQuery) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.get("/api/stores/{store_name}/works")
@@ -283,7 +319,7 @@ def list_store_works(store_name: str, request: Request) -> dict[str, Any]:
         stats = vector_queries.works(access, store_name)
         return {"works": [item["work"] for item in stats], "stats": stats}
     except Exception as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.post("/api/stores/{store_name}/records/status")
@@ -291,7 +327,7 @@ def record_status(store_name: str, body: RecordStatusRequest) -> dict[str, Any]:
     try:
         return {"existing_ids": store.existing_ids(store_name, body.ids)}
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.post("/api/stores/{store_name}/drift")
@@ -302,7 +338,7 @@ def store_drift(store_name: str, body: StoreDriftRequest) -> dict[str, Any]:
             [item.model_dump(mode="json") for item in body.items],
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.get("/api/stores/{store_name}/export")
@@ -317,7 +353,7 @@ def export_store(
             "work": work,
         }
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.get("/api/stores/{store_name}/records/{chroma_id:path}")
@@ -333,7 +369,7 @@ def get_record(
         # request it explicitly for a history-specific operation.
         record = vector_queries.record(access, store_name, chroma_id, include_updates=include_updates)
     except Exception as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Record not found.") from exc
     if record is None:
         raise HTTPException(status_code=404, detail="Record not found.")
     return record
@@ -356,7 +392,7 @@ def create_record(store_name: str, body: RecordUpsert, request: Request) -> dict
             id_prefix=body.id_prefix,
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.patch("/api/stores/{store_name}/records/{chroma_id:path}")
@@ -394,7 +430,7 @@ def patch_record(
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.delete("/api/stores/{store_name}/records/{chroma_id:path}")
@@ -402,7 +438,7 @@ def delete_record(store_name: str, chroma_id: str) -> dict[str, Any]:
     try:
         return store.delete_record_with_language_sync(store_name, chroma_id)
     except Exception as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Record not found.") from exc
 
 
 @router.post("/api/stores/{store_name}/records/bulk")
@@ -445,7 +481,7 @@ def bulk_upsert(store_name: str, body: BulkUpsert, request: Request) -> dict[str
             replace_updates_by_id=replace_updates_by_id,
         )
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 @router.post("/api/stores/{store_name}/search")
@@ -496,7 +532,7 @@ def search(store_name: str, body: SearchRequest, request: Request) -> dict[str, 
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise _store_error_response(exc, not_found_detail="Store not found.") from exc
 
 
 def _search_collection_identity(store_name: str) -> dict[str, Any]:
