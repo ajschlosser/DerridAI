@@ -32,15 +32,47 @@ from __future__ import annotations
 import hashlib
 import heapq
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .chroma_codecs import compact_nested_record_payloads, encode_metadata
 from .chroma_realtime import _notes_collection_change
 
 
 class ResponseCacheMixin:
+    """Members referenced through ``self`` here belong to ``ChromaStore``
+    (connection/administration/kernel code in chroma_store.py) or to a
+    sibling seam mixin, not to this mixin itself.
+
+    The stubs are wrapped in ``if TYPE_CHECKING:`` deliberately: an
+    unguarded ``def`` stub would be a real empty method at runtime, and
+    Python's MRO resolves left-to-right across
+    ``ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin)``,
+    so a stub here for a name whose real implementation lives in a sibling
+    mixin would silently shadow it -- the same trap that broke
+    ``rerun_metadata_enrichment`` in the corpus-builder mixins (see the
+    incident documented in corpus_build_lifecycle.py). ``TYPE_CHECKING``
+    is always False at runtime, so these defs never execute and never
+    become real attributes; mypy still evaluates them and gets the same
+    signatures. Bare attribute annotations never create runtime attributes
+    either way.
+    """
+
+    if TYPE_CHECKING:
+        _RESPONSE_CACHE_PUBLIC: str
+        _RESPONSE_CACHE_STORAGE: str
+
+        @property
+        def client(self): ...
+        @staticmethod
+        def _is_missing_collection_error(exc: Exception) -> bool: ...
+        def _decode_result(self, payload: dict[str, Any], *, include_updates: bool=False) -> list[dict[str, Any]]: ...
+        def _public_store(self, collection, *, include_count: bool=True) -> dict[str, Any]: ...
+        def create_store(self, name: str, metadata: dict[str, Any] | None=None, *, description: str | None=None, embedding_provider: str | None=None, embedding_model: str | None=None, embedding_dimension: int | None=None, distance_metric: str='cosine', retrieval_mode: str='hybrid', text_field: str='text', filter_fields: list[str] | None=None, language_codes: Sequence[str] | None=None, collection_role: str | None=None, protected: bool=False) -> dict[str, Any]: ...
+        def upsert_many(self, store: str, records: list[dict[str, Any]], *, document_field: str='text', id_field: str='record_id', embedding_field: str='embedding', id_prefix: str | None=None, audit_entries_by_id: dict[str, list[dict[str, Any]]] | None=None, replace_updates_by_id: dict[str, list[dict[str, Any]]] | None=None) -> dict[str, Any]: ...
+
+
     @staticmethod
     def _response_cache_embedding(
         text: str,

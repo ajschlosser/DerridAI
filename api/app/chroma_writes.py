@@ -29,7 +29,7 @@ and notification rule lives in one place; kernel access stays on self.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .chroma_codecs import _JSON_PREFIX, decode_metadata, encode_metadata
 from .chroma_realtime import _notes_collection_change
@@ -37,6 +37,40 @@ from .config import settings
 
 
 class WriteMixin:
+    """Members referenced through ``self`` here belong to ``ChromaStore``
+    (connection/administration/kernel code in chroma_store.py) or to a
+    sibling seam mixin, not to this mixin itself.
+
+    The stubs are wrapped in ``if TYPE_CHECKING:`` deliberately: an
+    unguarded ``def`` stub would be a real empty method at runtime, and
+    Python's MRO resolves left-to-right across
+    ``ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin)``,
+    so a stub here for a name whose real implementation lives in a sibling
+    mixin would silently shadow it -- the same trap that broke
+    ``rerun_metadata_enrichment`` in the corpus-builder mixins (see the
+    incident documented in corpus_build_lifecycle.py). ``TYPE_CHECKING``
+    is always False at runtime, so these defs never execute and never
+    become real attributes; mypy still evaluates them and gets the same
+    signatures. Bare attribute annotations never create runtime attributes
+    either way.
+    """
+
+    if TYPE_CHECKING:
+        UNTITLED_WORK: str
+        embeddings: Any
+
+        @classmethod
+        def _record_language_codes(cls, value: Any) -> set[str]: ...
+        @staticmethod
+        def _storage_id_for_record(record: dict[str, Any], *, id_field: str, id_prefix: str | None) -> str: ...
+        def _collection(self, name: str): ...
+        def _embedding_spec(self, collection) -> tuple[str, str | None]: ...
+        def _ensure_vector_dimension(self, collection, vectors: list[list[float]]) -> int | None: ...
+        def _language_children(self, source_name: str) -> list[dict[str, Any]]: ...
+        def _language_spec(self, collection) -> tuple[list[str], str, str | None]: ...
+        def get_record(self, store: str, chroma_id: str, *, include_updates: bool=False) -> dict[str, Any] | None: ...
+
+
     @_notes_collection_change()
     def upsert_many(
         self,

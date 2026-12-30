@@ -36,7 +36,7 @@ import logging
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .chroma_codecs import compact_record_payload, decode_metadata
 from .chroma_realtime import _notes_collection_change
@@ -61,6 +61,42 @@ def _backup_jsonable(value: Any) -> Any:
 
 
 class BackupMixin:
+    """Members referenced through ``self`` here belong to ``ChromaStore``
+    (connection/administration/kernel code in chroma_store.py) or to a
+    sibling seam mixin, not to this mixin itself.
+
+    The stubs are wrapped in ``if TYPE_CHECKING:`` deliberately: an
+    unguarded ``def`` stub would be a real empty method at runtime, and
+    Python's MRO resolves left-to-right across
+    ``ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin)``,
+    so a stub here for a name whose real implementation lives in a sibling
+    mixin would silently shadow it -- the same trap that broke
+    ``rerun_metadata_enrichment`` in the corpus-builder mixins (see the
+    incident documented in corpus_build_lifecycle.py). ``TYPE_CHECKING``
+    is always False at runtime, so these defs never execute and never
+    become real attributes; mypy still evaluates them and gets the same
+    signatures. Bare attribute annotations never create runtime attributes
+    either way.
+    """
+
+    if TYPE_CHECKING:
+        _RECORD_FINGERPRINT_KEY: str
+        _client: Any
+        _path: Any
+
+        @property
+        def client(self): ...
+        @property
+        def mode(self) -> str: ...
+        def _collection(self, name: str): ...
+        def _http_display(self) -> str: ...
+        def _manifest_spec(self, collection, *, collection_count: int | None=None, resolve_count: bool=True) -> dict[str, Any]: ...
+        def _public_collection_name(self, collection) -> str: ...
+        def _public_store(self, collection, *, include_count: bool=True) -> dict[str, Any]: ...
+        def _storage_name(self, name: str) -> str: ...
+        def get_records(self, store: str, *, limit: int=100, offset: int=0, work: str | None=None, sort_field: str | None=None, sort_dir: str='asc', filters: dict[str, str] | None=None, include_updates: bool=False) -> dict[str, Any]: ...
+
+
     def export_site_projection(
         self,
         store: str,

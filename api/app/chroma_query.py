@@ -33,7 +33,7 @@ import math
 import re
 import time
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .chroma_codecs import (
     _first_embedding_batch,
@@ -45,6 +45,36 @@ from .retrieval_selection import cosine_similarity, distance_to_relevance
 
 
 class QueryMixin:
+    """Members referenced through ``self`` here belong to ``ChromaStore``
+    (connection/administration/kernel code in chroma_store.py) or to a
+    sibling seam mixin, not to this mixin itself.
+
+    The stubs are wrapped in ``if TYPE_CHECKING:`` deliberately: an
+    unguarded ``def`` stub would be a real empty method at runtime, and
+    Python's MRO resolves left-to-right across
+    ``ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin)``,
+    so a stub here for a name whose real implementation lives in a sibling
+    mixin would silently shadow it -- the same trap that broke
+    ``rerun_metadata_enrichment`` in the corpus-builder mixins (see the
+    incident documented in corpus_build_lifecycle.py). ``TYPE_CHECKING``
+    is always False at runtime, so these defs never execute and never
+    become real attributes; mypy still evaluates them and gets the same
+    signatures. Bare attribute annotations never create runtime attributes
+    either way.
+    """
+
+    if TYPE_CHECKING:
+        _RECORD_FINGERPRINT_KEY: str
+        _record_size_cache: dict[tuple[str, int, int], dict[str, int]]
+        _research_filter_cache: dict[tuple[tuple[str, int], ...], tuple[float, dict[str, Any]]]
+        _research_scope_cache: dict[tuple[int, tuple[str, ...]], list[dict[str, Any]]]
+        embeddings: Any
+
+        def _collection(self, name: str): ...
+        def _distance_metric(self, collection) -> str | None: ...
+        def _embedding_spec(self, collection) -> tuple[str, str | None]: ...
+
+
     def search(
         self,
         store: str,
