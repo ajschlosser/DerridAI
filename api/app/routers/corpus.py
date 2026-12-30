@@ -30,8 +30,6 @@ from fastapi import (
 from ..celf_queries import document_intelligence_reads as intelligence_reads
 from ..celf_queries.access import AccessContext, NotFound
 from ..claim_memory import validated_claims_citing
-from ..concurrency import capacity_coordinator, provider_capacity_key, provider_limit
-from ..config import settings
 from ..corpus_builder import (
     SemanticProjectionUnavailable,
     pdf_corpus_builds,
@@ -39,11 +37,7 @@ from ..corpus_builder import (
 )
 from ..http_auth import require_admin
 from ..models import (
-    BuildWarningAcknowledgement,
-    PdfCorpusBuildCreate,
-    PdfCorpusBuildResume,
     PdfCorpusBulkDisposition,
-    PdfCorpusProviderSwitch,
     PdfCorpusRecordAccept,
     PdfCorpusRecordDisposition,
     PdfCorpusRecordTextPatch,
@@ -56,6 +50,7 @@ from ..models import (
 )
 from ..semantic_identity_store import AliasConflict
 from ..system_store import system_store
+from .corpus_build import router as corpus_build_router
 from .corpus_common import (
     _resolve_pdf_corpus_provider,
 )
@@ -69,86 +64,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["corpus-builder"])
 router.include_router(corpus_setup_router)
 router.include_router(corpus_segmentation_router)
+router.include_router(corpus_build_router)
 router.include_router(corpus_metadata_router)
 router.include_router(corpus_publication_router)
 router.include_router(corpus_diagnostics_router)
-
-
-@router.post("/api/pdf/corpus-builds")
-def create_pdf_corpus_build(body: PdfCorpusBuildCreate) -> dict[str, Any]:
-    try:
-        payload = _resolve_pdf_corpus_provider(body.model_dump(exclude_none=True))
-        # With no server profile to adopt from, an omitted concurrency keeps the
-        # historical single-slot default. Persisting the effective value means
-        # every consumer and the UI read the build's real concurrency instead of
-        # guessing.
-        payload.setdefault("max_concurrent_requests", 1)
-        return pdf_corpus_builds.create(payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="PDF asset not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.get("/api/pdf/corpus-builds")
-def list_pdf_corpus_builds(offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=200), asset_id: str | None = None) -> dict[str, Any]:
-    return pdf_corpus_repository.list_builds(offset=offset, limit=limit, asset_id=asset_id)
-
-
-@router.get("/api/pdf/corpus-builds/{build_id}")
-def get_pdf_corpus_build(build_id: str) -> dict[str, Any]:
-    try:
-        build = pdf_corpus_repository.get_build(build_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    # Not stored: these are live readings of what the build is waiting for right now.
-    build["llm_activity"] = pdf_corpus_builds.llm_activity(build_id)
-    request_payload = build.get("request") if isinstance(build.get("request"), dict) else {}
-    provider = str(request_payload.get("provider") or build.get("provider") or "ollama")
-    model = str(request_payload.get("model") or build.get("model") or "")
-    capacity_key = provider_capacity_key(
-        provider_profile_id=str(request_payload.get("provider_profile_id") or "") or None,
-        provider=provider,
-        base_url=str(request_payload.get("base_url") or "") or None,
-        model=model or None,
-    )
-    capacity_limit = provider_limit(
-        request_payload.get("max_concurrent_requests"), default=1, maximum=64
-    )
-    provider_snapshot = capacity_coordinator.snapshot(
-        "provider_generation", capacity_key, limit=capacity_limit
-    )
-    build["provider_capacity"] = {
-        "limit": provider_snapshot.limit,
-        "active": provider_snapshot.active,
-        "waiting": provider_snapshot.waiting,
-    }
-    if provider == "ollama":
-        ollama_limit = capacity_coordinator.configured_limit(
-            "ollama_runtime",
-            "global",
-            fallback=max(1, int(settings.rag_ollama_max_concurrent)),
-        )
-        ollama_snapshot = capacity_coordinator.snapshot(
-            "ollama_runtime", "global", limit=ollama_limit
-        )
-        build["ollama_capacity"] = {
-            "limit": ollama_snapshot.limit,
-            "active": ollama_snapshot.active,
-            "waiting": ollama_snapshot.waiting,
-        }
-    return build
-
-
-@router.post("/api/pdf/corpus-builds/{build_id}/reconcile")
-def reconcile_pdf_corpus_build(build_id: str) -> dict[str, Any]:
-    """Recompute authoritative review aggregates and publication validation."""
-    try:
-        return pdf_corpus_builds.reconcile_review_state(build_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/api/pdf/corpus-builds/{build_id}/document-intelligence")
@@ -414,17 +333,6 @@ def rerun_pdf_corpus_document_intelligence(build_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.patch("/api/pdf/corpus-builds/{build_id}/provider-profile")
-def patch_pdf_corpus_provider_profile(build_id: str, body: PdfCorpusProviderSwitch) -> dict[str, Any]:
-    try:
-        resolved = _resolve_pdf_corpus_provider(body.model_dump(exclude_none=True))
-        return pdf_corpus_builds.switch_provider_profile(build_id, resolved)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
 @router.get("/api/pdf/corpus-builds/{build_id}/records")
 def list_pdf_corpus_records(
     build_id: str,
@@ -459,60 +367,6 @@ def rebuild_pdf_corpus_review_queue(build_id: str) -> dict[str, Any]:
         return pdf_corpus_repository.rebuild_review_queue(build_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-
-
-@router.post("/api/pdf/corpus-builds/{build_id}/warnings/acknowledge")
-def acknowledge_pdf_corpus_warnings(build_id: str, body: BuildWarningAcknowledgement, request: Request) -> dict[str, Any]:
-    user = require_admin(request)
-    try:
-        build = pdf_corpus_builds.acknowledge_warnings(build_id, body.warnings, user.username)
-        # Only what changed: the acknowledgements, not the whole build.
-        return {"build_id": build["build_id"], "warning_acknowledgements": build.get("warning_acknowledgements") or {}}
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/api/pdf/corpus-builds/{build_id}/cancel")
-def cancel_pdf_corpus_build(build_id: str) -> dict[str, Any]:
-    try:
-        return pdf_corpus_builds.cancel(build_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-
-
-@router.post("/api/pdf/corpus-builds/{build_id}/pause")
-def pause_pdf_corpus_build(build_id: str) -> dict[str, Any]:
-    try:
-        return pdf_corpus_builds.pause(build_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.delete("/api/pdf/corpus-builds/{build_id}")
-def delete_pdf_corpus_build(build_id: str) -> dict[str, Any]:
-    try:
-        return pdf_corpus_builds.discard_build(build_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post("/api/pdf/corpus-builds/{build_id}/resume")
-def resume_pdf_corpus_build(build_id: str, body: PdfCorpusBuildResume) -> dict[str, Any]:
-    try:
-        return pdf_corpus_builds.resume(
-            build_id, body.model_dump(exclude_unset=True, exclude_none=True),
-            resolve_provider=_resolve_pdf_corpus_provider,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.patch("/api/pdf/corpus-builds/{build_id}/records/{record_id}/text")
