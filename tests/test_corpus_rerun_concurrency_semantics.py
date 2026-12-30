@@ -77,13 +77,13 @@ def _stored_profile(monkeypatch, *, profile_id: str = "openai-1", **profile) -> 
         "base_url": "https://stored.example/v1", "api_key": "sk-stored", **profile,
     }
     monkeypatch.setattr(
-        "app.routers.corpus.system_store.researcher_profile", lambda _profile_id: dict(stored)
+        "app.routers.corpus_common.system_store.researcher_profile", lambda _profile_id: dict(stored)
     )
 
 
 def _missing_profile(monkeypatch) -> None:
     """The named profile is browser-stored (or removed): the server resolves nothing."""
-    monkeypatch.setattr("app.routers.corpus.system_store.researcher_profile", lambda _profile_id: None)
+    monkeypatch.setattr("app.routers.corpus_common.system_store.researcher_profile", lambda _profile_id: None)
 
 
 def _repo(tmp_path: Path) -> cb.PdfCorpusRepository:

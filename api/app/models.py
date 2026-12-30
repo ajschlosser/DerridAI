@@ -1121,7 +1121,7 @@ class PdfCorpusRecordRerun(BaseModel):
     # run, schema preview) treat an omitted value as their own conservative
     # single-slot default. The build-continuation endpoints (confirm-manifest,
     # manifest regenerate, metadata retry) instead treat omission as "keep the
-    # build's stored concurrency": routers/corpus.py
+    # build's stored concurrency": routers/corpus_common.py
     # _resolved_build_operation_payload carries the stored value into the
     # resolved payload instead of this default. An explicit value, including 1,
     # is honored up to the resolved server profile's cap everywhere. Explicit

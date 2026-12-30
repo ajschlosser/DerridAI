@@ -49,6 +49,7 @@ from app.celf_queries import access as access_module  # noqa: E402
 from app.celf_queries import corpus_records as corpus_queries  # noqa: E402
 from app.celf_queries import vector_records as vector_queries  # noqa: E402
 from app.routers import corpus as corpus_routes  # noqa: E402
+from app.routers import corpus_common  # noqa: E402
 
 USERS = {
     "admin-cookie": SimpleNamespace(id=1, username="root", role="admin", active=True),
@@ -621,7 +622,7 @@ def test_resume_route_passes_only_explicit_execution_overrides(build, monkeypatc
     })
     assert response.status_code == 200
     assert submitted[0][1] == {"model": "replacement", "stage_limits": {"discourse_num_predict": 1234}}
-    assert submitted[0][2] is corpus_routes._resolve_pdf_corpus_provider
+    assert submitted[0][2] is corpus_common._resolve_pdf_corpus_provider
     forbidden = _call("POST", f"/api/pdf/corpus-builds/{build_id}/resume", json={
         "topology_policy": {"mode": "semantic"},
     })

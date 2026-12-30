@@ -50,7 +50,7 @@ BROWSER_PROFILE = {
 @pytest.fixture
 def captured(monkeypatch):
     seen: dict[str, object] = {}
-    monkeypatch.setattr("app.routers.corpus.system_store.researcher_profile", lambda profile_id: None)
+    monkeypatch.setattr("app.routers.corpus_common.system_store.researcher_profile", lambda profile_id: None)
     monkeypatch.setattr(
         routes.pdf_corpus_builds, "page_marker_chooser", lambda request: seen.setdefault("request", request)
     )

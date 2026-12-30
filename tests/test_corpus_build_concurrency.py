@@ -45,10 +45,10 @@ from app import corpus_builder as cb  # noqa: E402
 from app.config import APP_VERSION  # noqa: E402
 from app.models import PdfCorpusBuildCreate, PdfCorpusProviderSwitch  # noqa: E402
 from app.routers.corpus import (  # noqa: E402
-    _resolve_pdf_corpus_provider,
     create_pdf_corpus_build,
     patch_pdf_corpus_provider_profile,
 )
+from app.routers.corpus_common import _resolve_pdf_corpus_provider  # noqa: E402
 
 
 def _stored_profile(monkeypatch, *, profile_id: str = "openai-1", **profile) -> None:
@@ -58,13 +58,13 @@ def _stored_profile(monkeypatch, *, profile_id: str = "openai-1", **profile) -> 
         "base_url": "https://stored.example/v1", "api_key": "sk-stored", **profile,
     }
     monkeypatch.setattr(
-        "app.routers.corpus.system_store.researcher_profile", lambda _profile_id: dict(stored)
+        "app.routers.corpus_common.system_store.researcher_profile", lambda _profile_id: dict(stored)
     )
 
 
 def _missing_profile(monkeypatch) -> None:
     """The named profile is browser-stored (or removed): the server resolves nothing."""
-    monkeypatch.setattr("app.routers.corpus.system_store.researcher_profile", lambda _profile_id: None)
+    monkeypatch.setattr("app.routers.corpus_common.system_store.researcher_profile", lambda _profile_id: None)
 
 
 def _repo(tmp_path: Path) -> cb.PdfCorpusRepository:
