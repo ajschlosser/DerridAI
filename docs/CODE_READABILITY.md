@@ -79,7 +79,7 @@ Readability refactors are behavior-preserving unless the change explicitly inclu
 
 ## Known traps
 
-- `api/app/corpus_builder.py`, `api/app/chroma_store.py`, and several compatibility/frontend surfaces are still large. Add new logic to an established focused module when one exists; decompose large files only along tested domain seams.
+- `api/app/corpus_builder.py` and several compatibility/frontend surfaces are still large. Add new logic to an established focused module when one exists; decompose large files only along tested domain seams. `api/app/chroma_store.py` is the composition hub for the chroma seam modules (`chroma_query.py`, `chroma_writes.py`, `chroma_response_cache.py`, `chroma_backup.py`); put new behavior in the seam that owns it rather than back into the hub.
 - `domain/appBootstrap.ts` (with `domain/jobsUiComposition.ts`) is the compatibility boundary, not the preferred home for new frontend behavior.
 - Chroma collections, embeddings, Document Intelligence output, semantic-content projections, and caches are rebuildable projections. Reviewed Records, revisions, assertions, decisions, evidence, and publication state are not.
 - `FieldAssertion` and related provenance structures carry authority that ordinary dictionary fields do not. Do not replace them with hard-coded field-specific shortcuts.
