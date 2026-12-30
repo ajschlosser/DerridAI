@@ -19,14 +19,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 <script setup lang="ts">
 import { toast } from "../composables/notifications";
 import { useLanguageContentPolicy } from "../composables/useLanguageContentPolicy";
+import { useLanguageDictionary } from "../composables/useLanguageDictionary";
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import {
-  systemApi,
-  type LanguageDictionary,
-  type LanguageInfo,
-  type ProviderProfile,
-} from "../api/system";
+import { systemApi, type LanguageInfo, type ProviderProfile } from "../api/system";
 import { jobsApi, type JobSummary } from "../api/jobs";
 import { useI18nStore } from "../stores/i18n";
 import { registerExternalJob } from "../domain/jobsActions";
@@ -48,6 +44,7 @@ import ProviderProfileSelect from "../components/ProviderProfileSelect.vue";
 import CountryFlagPicker from "../components/languages/CountryFlagPicker.vue";
 import LanguageWorkspaceHeader from "../components/languages/LanguageWorkspaceHeader.vue";
 import LanguagePolicyCard from "../components/languages/LanguagePolicyCard.vue";
+import LanguageStringEditor from "../components/languages/LanguageStringEditor.vue";
 import LanguageLocaleRail from "../components/languages/LanguageLocaleRail.vue";
 import LocalePreferencesCard from "../components/languages/LocalePreferencesCard.vue";
 import AppIcon from "../components/AppIcon.vue";
@@ -59,12 +56,9 @@ const route = useRoute();
 const router = useRouter();
 const languages = ref<LanguageInfo[]>([]);
 const selectedCode = ref(String(route.query.locale || i18n.locale || "en-US"));
-const current = ref<LanguageDictionary | null>(null);
-const referenceDictionary = ref<Record<string, string>>({});
 const providerProfiles = ref<ProviderProfile[]>([]);
 const selectedProviderId = ref("");
 const loading = ref(true);
-const saving = ref(false);
 const installing = ref(false);
 const error = ref("");
 const readError = ref("");
@@ -84,22 +78,9 @@ const deleteDialog = ref<HTMLElement | null>(null);
 let confirmationReturnFocus: HTMLElement | null = null;
 const pendingDelete = ref<LanguageInfo | null>(null);
 const pendingLocaleCode = ref("");
-const keyQuery = ref(String(route.query.q || ""));
-const activeCategory = ref(String(route.query.category || "all"));
-const importInput = ref<HTMLInputElement | null>(null);
-const validStatusFilters = new Set(["all", "localized", "english", "missing", "review"]);
-const requestedStatusFilter = String(route.query.status || "all");
-const statusFilter = ref<"all" | "localized" | "english" | "missing" | "review">(
-  validStatusFilters.has(requestedStatusFilter)
-    ? (requestedStatusFilter as "all" | "localized" | "english" | "missing" | "review")
-    : "all",
-);
 const install = ref({ code: "", name: "", flag: "🌐" });
 const installAutoName = ref("");
 const installFlagTouched = ref(false);
-const newKey = ref("");
-const newValue = ref("");
-const baseline = ref("");
 const installJob = ref<JobSummary | null>(null);
 const resumeJobId = ref("");
 const translationRiskAcknowledged = ref(false);
@@ -111,82 +92,6 @@ const selectedProvider = computed(
     providerProfiles.value[0] ||
     null,
 );
-const isCanonical = computed(() => current.value?.code === "en-US");
-const allKeys = computed(() => {
-  const keys = new Set<string>([
-    ...Object.keys(referenceDictionary.value),
-    ...Object.keys(current.value?.dictionary || {}),
-  ]);
-  return [...keys].sort((a, b) => a.localeCompare(b));
-});
-const categories = computed(() => {
-  const counts = new Map<string, number>();
-  for (const key of allKeys.value) {
-    const category = key.includes(".") ? key.split(".")[0] : "other";
-    counts.set(category, (counts.get(category) || 0) + 1);
-  }
-  return [
-    { id: "all", count: allKeys.value.length },
-    ...[...counts.entries()]
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([id, count]) => ({ id, count })),
-  ];
-});
-const rows = computed(() =>
-  allKeys.value.map((key) => [key, current.value?.dictionary?.[key] || ""] as const),
-);
-const trackedFallbackKeys = computed(
-  () => new Set((current.value?.translation_report?.failed_keys || []).map(String)),
-);
-const trackedFallbackCount = computed(() => trackedFallbackKeys.value.size);
-const trackedFallbackFailures = computed(() =>
-  (current.value?.translation_report?.failures || []).filter(
-    (item) => item?.key && trackedFallbackKeys.value.has(String(item.key)),
-  ),
-);
-const stats = computed(() => {
-  const total = rows.value.length;
-  let missing = 0;
-  let matchesEnglish = 0;
-  let localized = 0;
-  for (const [key, value] of rows.value) {
-    if (!value.trim()) missing += 1;
-    else if (!isCanonical.value && value.trim() === sourceValue(key).trim()) matchesEnglish += 1;
-    else localized += 1;
-  }
-  return {
-    total,
-    missing,
-    matchesEnglish,
-    localized,
-    coverage: total ? Math.round(((total - missing) / total) * 100) : 0,
-  };
-});
-const filteredRows = computed(() => {
-  const needle = keyQuery.value.trim().toLocaleLowerCase(i18n.locale);
-  return rows.value.filter(([key, value]) => {
-    const category = key.includes(".") ? key.split(".")[0] : "other";
-    if (activeCategory.value !== "all" && category !== activeCategory.value) return false;
-    const source = sourceValue(key);
-    const matchesSearch =
-      !needle ||
-      key.toLocaleLowerCase(i18n.locale).includes(needle) ||
-      source.toLocaleLowerCase(i18n.locale).includes(needle) ||
-      value.toLocaleLowerCase(i18n.locale).includes(needle);
-    if (!matchesSearch) return false;
-    if (statusFilter.value === "missing") return !value.trim();
-    if (statusFilter.value === "review")
-      return !isCanonical.value && trackedFallbackKeys.value.has(key);
-    if (statusFilter.value === "english")
-      return !isCanonical.value && Boolean(value.trim()) && value.trim() === source.trim();
-    if (statusFilter.value === "localized")
-      return isCanonical.value
-        ? Boolean(value.trim())
-        : Boolean(value.trim()) && value.trim() !== source.trim();
-    return true;
-  });
-});
-const dirty = computed(() => Boolean(current.value) && snapshotCurrent() !== baseline.value);
 const installProgress = computed(() => {
   const total = Number(installJob.value?.total || 0);
   const completed = Number(installJob.value?.completed || 0);
@@ -240,35 +145,6 @@ const pendingPolicyCount = computed(
   () => languages.value.filter((item) => !item.content_policy_ready).length,
 );
 
-function snapshotCurrent() {
-  if (!current.value) return "";
-  return JSON.stringify({
-    name: current.value.name,
-    flag: current.value.flag,
-    dictionary: current.value.dictionary,
-  });
-}
-function describeKey(key: string) {
-  const [prefix] = key.split(".");
-  const kind: Record<string, string> = {
-    nav: i18n.t("language.description_nav"),
-    ui: i18n.t("language.description_ui"),
-    users: i18n.t("language.description_users"),
-    language: i18n.t("language.description_language"),
-    research: i18n.t("language.description_research"),
-    rag: i18n.t("language.description_rag"),
-    record: i18n.t("language.description_record"),
-    section: i18n.t("language.description_section"),
-    role: i18n.t("language.description_role"),
-    app: i18n.t("language.description_app"),
-  };
-  return kind[prefix] || i18n.t("language.description_generic");
-}
-function sourceValue(key: string) {
-  return isCanonical.value
-    ? current.value?.dictionary?.[key] || referenceDictionary.value[key] || ""
-    : referenceDictionary.value[key] || "";
-}
 function setInstallFlag(value: string) {
   install.value.flag = value;
   installFlagTouched.value = true;
@@ -291,6 +167,41 @@ async function refreshLanguages() {
   if (!languages.value.some((item) => item.code === selectedCode.value))
     selectedCode.value = languages.value[0]?.code || "en-US";
 }
+
+// The dictionary workspace owns the loaded dictionary, its edit baseline, the string
+// filters, and the editing operations. The view drives locale loads into it and keeps
+// the URL in sync with the filters.
+const {
+  current,
+  referenceDictionary,
+  baseline,
+  saving,
+  keyQuery,
+  activeCategory,
+  statusFilter,
+  newKey,
+  newValue,
+  isCanonical,
+  categories,
+  rows,
+  trackedFallbackCount,
+  trackedFallbackFailures,
+  stats,
+  editorRows,
+  dirty,
+  snapshotCurrent,
+  updateValue,
+  addDictionaryEntry,
+  removeDictionaryEntry,
+  exportDictionary,
+  importDictionary,
+  save,
+} = useLanguageDictionary({
+  setError: (message) => {
+    error.value = message;
+  },
+  refreshLanguages,
+});
 
 // The policy workspace keeps its own state; the view drives locale changes into it and
 // shows its failures in the shared error banner.
@@ -410,118 +321,6 @@ function discardAndSwitch() {
   const code = pendingLocaleCode.value;
   pendingLocaleCode.value = "";
   if (code) void load(code);
-}
-function updateValue(key: string, value: string) {
-  if (!current.value) return;
-  current.value = { ...current.value, dictionary: { ...current.value.dictionary, [key]: value } };
-}
-function exportDictionary() {
-  if (!current.value) return;
-  const keys =
-    activeCategory.value === "all"
-      ? allKeys.value
-      : allKeys.value.filter(
-          (key) => (key.includes(".") ? key.split(".")[0] : "other") === activeCategory.value,
-        );
-  const dictionary = Object.fromEntries(
-    keys.map((key) => [key, current.value?.dictionary?.[key] || ""]),
-  );
-  const payload = {
-    format: "derridai-language-dictionary-v1",
-    code: current.value.code,
-    name: current.value.name,
-    flag: current.value.flag,
-    scope: activeCategory.value === "all" ? "full" : "category",
-    category: activeCategory.value === "all" ? undefined : activeCategory.value,
-    dictionary,
-  };
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = `${current.value.code}${activeCategory.value === "all" ? "" : `-${activeCategory.value}`}.json`;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
-function openImport() {
-  importInput.value?.click();
-}
-async function importDictionary(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file || !current.value) return;
-  try {
-    const parsed = JSON.parse(await file.text()) as { code?: string; dictionary?: unknown };
-    if (parsed.code && parsed.code !== current.value.code)
-      throw new Error(i18n.t("language.import_locale_mismatch"));
-    if (
-      !parsed.dictionary ||
-      typeof parsed.dictionary !== "object" ||
-      Array.isArray(parsed.dictionary)
-    )
-      throw new Error(i18n.t("language.import_invalid"));
-    const entries = Object.entries(parsed.dictionary as Record<string, unknown>).filter(
-      (entry): entry is [string, string] =>
-        Boolean(entry[0].trim()) && typeof entry[1] === "string",
-    );
-    if (!entries.length) throw new Error(i18n.t("language.import_empty"));
-    current.value = {
-      ...current.value,
-      dictionary: { ...current.value.dictionary, ...Object.fromEntries(entries) },
-    };
-    toast(i18n.tf("language.imported", { count: entries.length }), {
-      tone: "success",
-    });
-  } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc);
-  }
-}
-function addDictionaryEntry() {
-  if (!current.value || !isCanonical.value) return;
-  const key = newKey.value.trim();
-  if (!key) return;
-  current.value = {
-    ...current.value,
-    dictionary: { ...current.value.dictionary, [key]: newValue.value },
-  };
-  newKey.value = "";
-  newValue.value = "";
-}
-function removeDictionaryEntry(key: string) {
-  if (!current.value || !isCanonical.value) return;
-  const next = { ...current.value.dictionary };
-  delete next[key];
-  current.value = { ...current.value, dictionary: next };
-}
-async function save() {
-  if (!current.value) return false;
-  saving.value = true;
-  error.value = "";
-  try {
-    current.value = await systemApi.updateLanguage(current.value.code, {
-      name: current.value.name,
-      flag: flagFor(current.value.code, current.value.flag),
-      dictionary: current.value.dictionary,
-    });
-    if (current.value.code === "en-US") referenceDictionary.value = { ...current.value.dictionary };
-    baseline.value = snapshotCurrent();
-    await refreshLanguages();
-    window.dispatchEvent(
-      new CustomEvent("derridai:languages-changed", {
-        detail: { source: "language-save", code: current.value.code },
-      }),
-    );
-    toast(i18n.t("language.saved"), {
-      tone: "success",
-    });
-    return true;
-  } catch (exc) {
-    error.value = exc instanceof Error ? exc.message : String(exc);
-    return false;
-  } finally {
-    saving.value = false;
-  }
 }
 async function saveAndSwitch() {
   const code = pendingLocaleCode.value;
@@ -818,19 +617,6 @@ watch(
     requestLoad(requested);
   },
 );
-watch(
-  () => [route.query.q, route.query.category, route.query.status],
-  ([q, category, status]) => {
-    const nextQuery = String(q || "");
-    const nextCategory = String(category || "all");
-    const nextStatus = String(status || "all");
-    if (keyQuery.value !== nextQuery) keyQuery.value = nextQuery;
-    if (activeCategory.value !== nextCategory) activeCategory.value = nextCategory;
-    if (validStatusFilters.has(nextStatus) && statusFilter.value !== nextStatus)
-      statusFilter.value = nextStatus as "all" | "localized" | "english" | "missing" | "review";
-  },
-);
-
 watch(selectedProviderId, () => {
   translationRiskAcknowledged.value = false;
 });
@@ -1121,223 +907,34 @@ onUnmounted(() => {
             @manage-providers="requestManageProviders"
           />
 
-          <section
-            v-if="!isCanonical && trackedFallbackCount"
-            class="language-fallback-report"
-            role="status"
-          >
-            <div class="language-fallback-report-main">
-              <AppIcon name="warning" />
-              <div>
-                <b>{{
-                  i18n.tf("language.tracked_fallbacks_title", {
-                    count: trackedFallbackCount.toLocaleString(i18n.locale),
-                  })
-                }}</b
-                ><span>{{ i18n.t("language.tracked_fallbacks_help") }}</span>
-              </div>
-            </div>
-            <div class="language-fallback-report-actions">
-              <button
-                type="button"
-                class="btn small"
-                @click="
-                  keyQuery = '';
-                  statusFilter = 'review';
-                "
-              >
-                {{ i18n.t("language.review_fallbacks") }}
-              </button>
-              <details v-if="trackedFallbackFailures.length">
-                <summary>{{ i18n.t("language.failure_details") }}</summary>
-                <ul>
-                  <li v-for="item in trackedFallbackFailures" :key="String(item.key)">
-                    <code>{{ item.key }}</code
-                    ><span>{{ item.reason }}</span>
-                  </li>
-                </ul>
-              </details>
-            </div>
-          </section>
-
-          <section class="language-translation-toolbar">
-            <label class="language-key-search"
-              ><span class="sr-only">{{ i18n.t("language.search_strings") }}</span
-              ><AppIcon name="search" /><input
-                v-model="keyQuery"
-                type="search"
-                :placeholder="i18n.t('language.search_strings')"
-            /></label>
-            <label class="language-category-select"
-              ><span class="sr-only">{{ i18n.t("language.category") }}</span
-              ><select v-model="activeCategory" class="control">
-                <option v-for="category in categories" :key="category.id" :value="category.id">
-                  {{ category.id === "all" ? i18n.t("language.all_categories") : category.id }}
-                  · {{ category.count }}
-                </option>
-              </select></label
-            >
-            <div class="language-transfer-actions">
-              <button type="button" class="btn small" @click="exportDictionary">
-                {{ i18n.t("language.export_dictionary") }}
-              </button>
-              <button type="button" class="btn small" @click="openImport">
-                {{ i18n.t("language.import_dictionary") }}
-              </button>
-              <label class="sr-only" for="language-dictionary-import">
-                {{ i18n.t("language.import_dictionary") }}
-              </label>
-              <input
-                id="language-dictionary-import"
-                ref="importInput"
-                class="sr-only"
-                type="file"
-                accept="application/json,.json"
-                @change="importDictionary"
-              />
-            </div>
-            <div class="language-filter-tabs" :aria-label="i18n.t('language.translation_filters')">
-              <button
-                type="button"
-                :aria-pressed="statusFilter === 'all'"
-                @click="statusFilter = 'all'"
-              >
-                {{ i18n.t("ui.all") }} <span>{{ rows.length }}</span>
-              </button>
-              <button
-                type="button"
-                :aria-pressed="statusFilter === 'localized'"
-                @click="statusFilter = 'localized'"
-              >
-                {{ isCanonical ? i18n.t("language.filled") : i18n.t("language.localized") }}
-                <span>{{ stats.localized }}</span>
-              </button>
-              <button
-                v-if="!isCanonical && trackedFallbackCount"
-                type="button"
-                :aria-pressed="statusFilter === 'review'"
-                @click="statusFilter = 'review'"
-              >
-                {{ i18n.t("language.needs_review") }}
-                <span>{{ trackedFallbackCount }}</span>
-              </button>
-              <button
-                v-if="!isCanonical"
-                type="button"
-                :aria-pressed="statusFilter === 'english'"
-                @click="statusFilter = 'english'"
-              >
-                {{ i18n.t("language.matches_english") }}
-                <span>{{ stats.matchesEnglish }}</span>
-              </button>
-              <button
-                type="button"
-                :aria-pressed="statusFilter === 'missing'"
-                @click="statusFilter = 'missing'"
-              >
-                {{ i18n.t("language.missing") }} <span>{{ stats.missing }}</span>
-              </button>
-            </div>
-          </section>
-
-          <section
-            class="language-string-editor"
-            :aria-label="i18n.t('language.translation_editor')"
-          >
-            <div class="language-string-head" :class="{ canonical: isCanonical }">
-              <span>{{ i18n.t("language.key_context") }}</span
-              ><span v-if="!isCanonical">{{ i18n.t("language.english_source") }}</span
-              ><span>{{
-                isCanonical ? i18n.t("language.english_value") : i18n.t("language.translation")
-              }}</span>
-            </div>
-            <article
-              v-for="[key, value] in filteredRows"
-              :key="key"
-              class="language-string-row"
-              :class="{
-                canonical: isCanonical,
-                fallback:
-                  !isCanonical && value.trim() === sourceValue(key).trim() && Boolean(value.trim()),
-                missing: !value.trim(),
-              }"
-            >
-              <div class="language-key-cell">
-                <code>{{ key }}</code
-                ><small>{{ describeKey(key) }}</small>
-              </div>
-              <div v-if="!isCanonical" class="language-source-cell" :lang="'en-US'">
-                <span class="mobile-column-label">{{ i18n.t("language.english_source") }}</span
-                >{{ sourceValue(key) }}
-              </div>
-              <label class="language-target-cell"
-                ><span class="sr-only">{{ `${i18n.t("language.translation")}: ${key}` }}</span
-                ><textarea
-                  class="control"
-                  rows="2"
-                  :lang="current.code"
-                  :dir="i18n.directionForLocale(current.code)"
-                  :value="value"
-                  @input="updateValue(key, ($event.target as HTMLTextAreaElement).value)"
-                ></textarea
-                ><small
-                  v-if="
-                    !isCanonical &&
-                    value.trim() === sourceValue(key).trim() &&
-                    Boolean(value.trim())
-                  "
-                  >{{ i18n.t("language.english_fallback_note") }}</small
-                ></label
-              >
-              <UiTooltip
-                v-if="isCanonical"
-                :text="i18n.t('language.remove_key')"
-                trigger-mode="content"
-                :content-focusable="false"
-                placement="bottom"
-              >
-                <button
-                  class="language-row-remove"
-                  type="button"
-                  :aria-label="`${i18n.t('language.remove_key')}: ${key}`"
-                  @click="removeDictionaryEntry(key)"
-                >
-                  ×
-                </button>
-              </UiTooltip>
-            </article>
-            <div v-if="!filteredRows.length" class="language-no-results">
-              <AppIcon name="search" /><b>{{ i18n.t("language.no_string_matches") }}</b
-              ><button
-                type="button"
-                class="btn small"
-                @click="
-                  keyQuery = '';
-                  statusFilter = 'all';
-                "
-              >
-                {{ i18n.t("research.clear_filters") }}
-              </button>
-            </div>
-          </section>
-
-          <details v-if="isCanonical" class="language-advanced-key">
-            <summary>{{ i18n.t("language.add_source_key") }}</summary>
-            <form @submit.prevent="addDictionaryEntry">
-              <label
-                ><span>{{ i18n.t("language.dictionary_key") }}</span
-                ><input v-model="newKey" class="control" placeholder="ui.new_key" /></label
-              ><label
-                ><span>{{ i18n.t("language.english_value") }}</span
-                ><input v-model="newValue" class="control" /></label
-              ><button class="btn" :disabled="!newKey.trim()">
-                {{ i18n.t("language.add_key") }}
-              </button>
-            </form>
-            <p>
-              {{ i18n.t("language.add_source_key_help") }}
-            </p>
-          </details>
+          <LanguageStringEditor
+            :rows="editorRows"
+            :total-count="rows.length"
+            :categories="categories"
+            :stats="stats"
+            :is-canonical="isCanonical"
+            :tracked-fallback-count="trackedFallbackCount"
+            :tracked-fallback-failures="trackedFallbackFailures"
+            :locale-code="current.code"
+            v-model:key-query="keyQuery"
+            v-model:active-category="activeCategory"
+            v-model:status-filter="statusFilter"
+            v-model:new-key="newKey"
+            v-model:new-value="newValue"
+            @review-fallbacks="
+              keyQuery = '';
+              statusFilter = 'review';
+            "
+            @clear-filters="
+              keyQuery = '';
+              statusFilter = 'all';
+            "
+            @update-value="updateValue"
+            @remove-entry="removeDictionaryEntry"
+            @add-entry="addDictionaryEntry"
+            @export-dictionary="exportDictionary"
+            @import-selected="importDictionary"
+          />
         </template>
       </section>
     </section>
@@ -1896,31 +1493,6 @@ onUnmounted(() => {
   gap: 14px;
   align-items: start;
 }
-.language-key-search {
-  min-height: 40px;
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
-  align-items: center;
-  gap: 7px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--card);
-  padding: 0 10px;
-}
-.language-key-search :deep(svg) {
-  width: 15px;
-  height: 15px;
-  color: var(--muted);
-}
-.language-key-search input {
-  width: 100%;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-size: 0.8125rem;
-}
 .language-editor-workspace {
   min-width: 0;
   display: grid;
@@ -2071,281 +1643,6 @@ onUnmounted(() => {
   width: 14px;
   height: 14px;
 }
-.language-fallback-report {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 12px;
-  align-items: start;
-  padding: 12px 14px;
-  border: 1px solid var(--tone-warn-edge);
-  border-radius: 12px;
-  background: var(--tone-warn-bg);
-}
-.language-fallback-report-main {
-  display: grid;
-  grid-template-columns: 22px minmax(0, 1fr);
-  gap: 8px;
-  align-items: start;
-}
-.language-fallback-report-main :deep(svg) {
-  width: 17px;
-  height: 17px;
-  margin-top: 1px;
-  color: var(--tone-warn-fg);
-}
-.language-fallback-report-main > div {
-  display: grid;
-  gap: 3px;
-}
-.language-fallback-report-main b {
-  font-size: 0.8125rem;
-  color: var(--tone-warn-fg);
-}
-.language-fallback-report-main span {
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  color: var(--tone-warn-fg);
-}
-.language-fallback-report-actions {
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-.language-fallback-report details {
-  min-width: 180px;
-}
-.language-fallback-report summary {
-  min-height: 34px;
-  display: flex;
-  align-items: center;
-  color: var(--tone-warn-fg);
-  font-size: 0.8125rem;
-  font-weight: 750;
-  cursor: pointer;
-}
-.language-fallback-report ul {
-  max-height: 220px;
-  margin: 4px 0 0;
-  padding: 7px 9px;
-  overflow: auto;
-  border: 1px solid var(--tone-warn-edge);
-  border-radius: 8px;
-  background: var(--card);
-  list-style: none;
-}
-.language-fallback-report li {
-  display: grid;
-  gap: 2px;
-  padding: 5px 0;
-  border-top: 1px solid var(--line);
-}
-.language-fallback-report li:first-child {
-  border-top: 0;
-}
-.language-fallback-report code {
-  font-size: 0.8125rem;
-  color: var(--text-2);
-  overflow-wrap: anywhere;
-}
-.language-fallback-report li span {
-  font-size: 0.8125rem;
-  color: var(--tone-warn-fg);
-}
-.language-translation-toolbar {
-  position: sticky;
-  top: 115px;
-  z-index: 12;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 11px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--card) 96%, transparent);
-  backdrop-filter: blur(12px);
-  box-shadow: 0 5px 18px rgba(15, 23, 42, 0.05);
-}
-.language-key-search {
-  flex: 1;
-  max-width: 520px;
-}
-.language-filter-tabs {
-  display: flex;
-  gap: 5px;
-  flex-wrap: wrap;
-}
-.language-filter-tabs button {
-  min-height: 34px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: var(--card);
-  padding: 0 9px;
-  color: var(--text-2);
-  font-size: 0.8125rem;
-  cursor: pointer;
-}
-.language-filter-tabs button[aria-pressed="true"] {
-  border-color: var(--line);
-  background: var(--ui-accent-soft, #eef7f1);
-  color: var(--tone-ok-fg);
-}
-.language-filter-tabs button span {
-  padding: 2px 5px;
-  border-radius: 999px;
-  background: var(--soft);
-  font-size: 0.8125rem;
-}
-.language-string-editor {
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  background: var(--card);
-}
-.language-string-head,
-.language-string-row {
-  display: grid;
-  grid-template-columns: minmax(160px, 0.72fr) minmax(220px, 1fr) minmax(280px, 1.3fr);
-  gap: 0;
-}
-.language-string-head.canonical,
-.language-string-row.canonical {
-  grid-template-columns: minmax(190px, 0.7fr) minmax(320px, 1.5fr) 40px;
-}
-.language-string-head {
-  position: static;
-  z-index: auto;
-  border-bottom: 1px solid var(--line);
-  background: var(--card);
-}
-.language-string-head span {
-  padding: 9px 11px;
-  color: var(--muted);
-  font-size: 0.8125rem;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-.language-string-row {
-  border-bottom: 1px solid var(--line);
-}
-.language-string-row:last-of-type {
-  border-bottom: 0;
-}
-.language-string-row.fallback {
-  background: var(--card);
-}
-.language-string-row.missing {
-  background: var(--card);
-}
-.language-key-cell,
-.language-source-cell,
-.language-target-cell {
-  min-width: 0;
-  padding: 10px 11px;
-  border-inline-end: 1px solid var(--line);
-}
-.language-key-cell {
-  display: grid;
-  align-content: start;
-  gap: 5px;
-}
-.language-key-cell code {
-  font-size: 0.8125rem;
-  color: var(--text-2);
-  overflow-wrap: anywhere;
-}
-.language-key-cell small {
-  font-size: 0.8125rem;
-  line-height: 1.35;
-  color: var(--muted);
-}
-.language-source-cell {
-  font-size: 0.8125rem;
-  line-height: 1.5;
-  color: var(--text-2);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.mobile-column-label {
-  display: none;
-}
-.language-target-cell {
-  display: grid;
-  gap: 4px;
-}
-.language-target-cell textarea {
-  width: 100%;
-  min-height: 48px;
-  resize: vertical;
-  font-size: 0.8125rem;
-  line-height: 1.45;
-}
-.language-target-cell small {
-  color: var(--tone-warn-fg);
-  font-size: 0.8125rem;
-}
-.language-row-remove {
-  align-self: start;
-  justify-self: center;
-  min-width: 28px;
-  min-height: 28px;
-  margin-top: 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--tone-danger-fg);
-  font-size: 1.0625rem;
-  cursor: pointer;
-}
-.language-no-results {
-  display: grid;
-  justify-items: center;
-  gap: 7px;
-  padding: 38px;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
-.language-no-results :deep(svg) {
-  width: 22px;
-  height: 22px;
-}
-.language-advanced-key {
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: var(--card);
-}
-.language-advanced-key summary {
-  cursor: pointer;
-  font-size: 0.8125rem;
-  font-weight: 750;
-  color: var(--text-2);
-}
-.language-advanced-key form {
-  display: grid;
-  grid-template-columns: minmax(170px, 0.7fr) minmax(240px, 1.3fr) auto;
-  gap: 9px;
-  align-items: end;
-  margin-top: 11px;
-}
-.language-advanced-key label {
-  display: grid;
-  gap: 5px;
-  font-size: 0.8125rem;
-  font-weight: 700;
-  color: var(--text-2);
-}
-.language-advanced-key p {
-  margin: 8px 0 0;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
 .modern-language-dialog {
   width: min(980px, calc(100vw - 32px));
 }
@@ -2430,29 +1727,6 @@ onUnmounted(() => {
   justify-content: flex-end;
   flex-wrap: wrap;
 }
-.language-category-select {
-  min-width: 170px;
-}
-.language-category-select select {
-  width: 100%;
-  min-height: 40px;
-}
-.language-transfer-actions {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
-}
 button:focus-visible,
 input:focus-visible,
 textarea:focus-visible,
@@ -2482,18 +1756,8 @@ summary:focus-visible {
     grid-column: 2;
     grid-row: 1;
   }
-  .language-string-head,
-  .language-string-row {
-    grid-template-columns: minmax(145px, 0.6fr) minmax(190px, 0.9fr) minmax(250px, 1.2fr);
-  }
 }
 @media (max-width: 900px) {
-  .language-fallback-report {
-    grid-template-columns: 1fr;
-  }
-  .language-fallback-report-actions {
-    justify-content: flex-start;
-  }
   .translation-recovery-card {
     grid-template-columns: 38px minmax(0, 1fr);
   }
@@ -2502,42 +1766,6 @@ summary:focus-visible {
     justify-content: flex-start;
   }
   .language-studio-grid {
-    grid-template-columns: 1fr;
-  }
-  .language-translation-toolbar {
-    top: 112px;
-    align-items: stretch;
-    flex-direction: column;
-  }
-  .language-key-search {
-    max-width: none;
-  }
-  .language-string-head {
-    display: none;
-  }
-  .language-string-row,
-  .language-string-row.canonical {
-    grid-template-columns: 1fr;
-  }
-  .language-key-cell,
-  .language-source-cell,
-  .language-target-cell {
-    border-inline-end: 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .mobile-column-label {
-    display: block !important;
-    margin-bottom: 5px;
-    color: var(--muted);
-    font-size: 0.8125rem;
-    font-weight: 800;
-    text-transform: uppercase;
-  }
-  .language-row-remove {
-    justify-self: end;
-    margin: 0 10px 9px;
-  }
-  .language-advanced-key form {
     grid-template-columns: 1fr;
   }
   .language-install-assurance {
@@ -2560,13 +1788,6 @@ summary:focus-visible {
   }
   .language-identity-card {
     grid-template-columns: 1fr;
-  }
-  .language-filter-tabs {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-  }
-  .language-filter-tabs button {
-    justify-content: center;
   }
   .language-install-source {
     grid-template-columns: 34px 1fr;
