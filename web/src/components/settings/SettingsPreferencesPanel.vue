@@ -321,4 +321,9 @@ function updateAppearance(patch: Partial<AppearanceSettingsDraft>) {
     grid-template-columns: 1fr;
   }
 }
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
 </style>

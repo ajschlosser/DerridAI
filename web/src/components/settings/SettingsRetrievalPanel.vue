@@ -544,4 +544,9 @@ function updateRag(patch: RagDraftPatch) {
   color: var(--muted);
   font-size: 0.8125rem;
 }
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
 </style>
