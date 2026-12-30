@@ -96,8 +96,9 @@ export interface RagSettingsDraft {
 /** Draft mutation patch for the Settings retrieval-shaped forms. `k`
  * deliberately accepts the raw input string mid-edit, mirroring the
  * `v-model.number` behavior of the inline control it replaced; validation
- * rejects non-numeric drafts on save. */
-export type RagDraftPatch = Partial<RagSettingsDraft> & { k?: number | string };
+ * rejects non-numeric drafts on save. The Omit is required: intersecting
+ * two object types narrows shared properties instead of widening them. */
+export type RagDraftPatch = Omit<Partial<RagSettingsDraft>, "k"> & { k?: number | string };
 
 export interface AppearanceSettingsDraft {
   ui_color_theme: ColorTheme;
