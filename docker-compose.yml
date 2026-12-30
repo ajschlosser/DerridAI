@@ -212,6 +212,12 @@ services:
     profiles: ["ollama"]
     ports:
       - "${OLLAMA_PORT:-11434}:11434"
+    environment:
+      # Server-side default for how long a loaded model stays resident after a
+      # request. The API also sends keep_alive per request from its own copy of
+      # this setting; the server default covers warmup, CLI use, and any request
+      # that omits the field.
+      OLLAMA_KEEP_ALIVE: ${OLLAMA_KEEP_ALIVE:-10m}
     volumes:
       - ./data/ollama:/root/.ollama
     # Direct CDI device request instead of `gpus: all`: Docker 29.x's gpus-to-CDI
