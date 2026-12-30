@@ -60,7 +60,6 @@ import {
   useUpsertProgressStore,
 } from "../stores/workspace";
 import { corpusState } from "../state/workspaceState";
-import LanguageFlag from "../components/LanguageFlag.vue";
 import UiButton from "../components/ui/UiButton.vue";
 import UiDialog from "../components/ui/UiDialog.vue";
 import UiField from "../components/ui/UiField.vue";
@@ -68,6 +67,7 @@ import SettingsAccessPanel from "../components/settings/SettingsAccessPanel.vue"
 import SettingsDataPanel from "../components/settings/SettingsDataPanel.vue";
 import SettingsNav from "../components/settings/SettingsNav.vue";
 import SettingsOverview from "../components/settings/SettingsOverview.vue";
+import SettingsPreferencesPanel from "../components/settings/SettingsPreferencesPanel.vue";
 import SettingsServicesPanel from "../components/settings/SettingsServicesPanel.vue";
 import SettingsTroubleshootingPanel from "../components/settings/SettingsTroubleshootingPanel.vue";
 import SettingsSearch, { type SettingsSearchHit } from "../components/settings/SettingsSearch.vue";
@@ -164,7 +164,6 @@ const profiles = computed(() => (getProviderProfilesForUi() || []) as ProviderPr
 const defaultProfileId = computed(() =>
   String(getDefaultProviderProfileId() || reviewDraft.value.default_provider_profile),
 );
-const localeInfo = computed(() => i18n.languages.find((item) => item.code === i18n.locale));
 const visibleSections = computed(() =>
   SETTINGS_SECTIONS.filter((item) => !item.adminOnly || isAdmin.value).map((item) => ({
     id: item.id,
@@ -590,6 +589,10 @@ function go(path: string, view?: string) {
 function providerReady(profile: ProviderProfile) {
   return Boolean(providerStatuses.value[profile.id]?.available);
 }
+function setNotifications(on: boolean) {
+  notificationsOn.value = on;
+  void saveNotifications();
+}
 async function saveNotifications() {
   config.appConfig.desktop_notifications = notificationsOn.value;
   await persistDomain("settings");
@@ -857,178 +860,21 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
           </template>
         </SettingsOverview>
 
-        <div v-show="section === 'preferences'" id="settings-section-workspace">
-          <SettingsSection
-            section-id="workspace"
-            :title="i18n.t('settings.appearance')"
-            :description="i18n.t('settings.appearance_help')"
-            :persistence="persistKind('browser')"
-            :status="groupStatus.appearance"
-            :status-label="statusLabel(groupStatus.appearance)"
-          >
-            <fieldset v-if="canAppearance" class="theme-choice-grid" :disabled="!canAppearance">
-              <legend>{{ i18n.t("settings.color_theme") }}</legend>
-              <label
-                v-for="theme in ['green', 'blue', 'slate'] as const"
-                :key="theme"
-                class="theme-choice"
-                :class="{ selected: appearanceDraft.ui_color_theme === theme }"
-              >
-                <input
-                  type="radio"
-                  name="settingsTheme"
-                  :value="theme"
-                  v-model="appearanceDraft.ui_color_theme"
-                />
-                <span class="theme-swatch" :class="`theme-swatch-${theme}`" aria-hidden="true"
-                  ><i></i><i></i><i></i
-                ></span>
-                <span
-                  ><b>{{ i18n.t(`settings.theme_${theme}`, theme) }}</b
-                  ><small>{{
-                    theme === "green"
-                      ? i18n.t("settings.theme_green_help")
-                      : theme === "blue"
-                        ? i18n.t("settings.theme_blue_help")
-                        : i18n.t("settings.theme_slate_help")
-                  }}</small></span
-                >
-              </label>
-            </fieldset>
-            <p v-else class="note">{{ i18n.t("settings.appearance_unavailable") }}</p>
-            <div class="config-grid">
-              <UiField
-                :label="i18n.t('settings.color_scheme')"
-                :hint="i18n.t('settings.color_scheme_help')"
-                :persistence="persistKind('browser')"
-              >
-                <select
-                  id="settings-field-scheme"
-                  class="control"
-                  v-model="appearanceDraft.ui_color_scheme"
-                >
-                  <option value="system">{{ i18n.t("settings.scheme_system") }}</option>
-                  <option value="light">{{ i18n.t("settings.scheme_light") }}</option>
-                  <option value="dark">{{ i18n.t("settings.scheme_dark") }}</option>
-                </select>
-              </UiField>
-            </div>
-            <template #actions>
-              <UiButton
-                variant="primary"
-                icon="check"
-                :label="i18n.t('settings.save_appearance')"
-                :disabled="!canAppearance || groupStatus.appearance === 'saving'"
-                @click="saveAppearance"
-              />
-              <UiButton
-                :label="i18n.t('settings.reset_appearance')"
-                :disabled="!canAppearance"
-                @click="resetAppearance"
-              />
-            </template>
-          </SettingsSection>
-        </div>
-
-        <div v-show="section === 'preferences'" id="settings-section-language">
-          <SettingsSection
-            section-id="language"
-            :title="i18n.t('settings.language_title')"
-            :description="i18n.t('settings.language_help')"
-            :persistence="persistKind('browser')"
-            :status="groupStatus.appearance"
-            :status-label="statusLabel(groupStatus.appearance)"
-          >
-            <UiField
-              :label="i18n.t('settings.interface_language')"
-              :hint="i18n.t('settings.interface_language_help')"
-            >
-              <div class="settings-locale-row">
-                <LanguageFlag
-                  :code="i18n.locale"
-                  :symbol="localeInfo?.flag"
-                  :label="localeInfo?.name"
-                  size="small"
-                />
-                <select
-                  id="settings-field-locale"
-                  class="control"
-                  :value="i18n.locale"
-                  :disabled="i18n.loading"
-                  :aria-busy="i18n.loading"
-                  @change="setLocale(($event.target as HTMLSelectElement).value)"
-                >
-                  <option
-                    v-for="language in i18n.languages"
-                    :key="language.code"
-                    :value="language.code"
-                  >
-                    {{ language.name }}
-                  </option>
-                </select>
-              </div>
-            </UiField>
-            <UiField :label="i18n.t('settings.contrast')" :hint="i18n.t('settings.contrast_help')">
-              <select
-                id="settings-field-contrast"
-                class="control"
-                v-model="appearanceDraft.ui_contrast"
-              >
-                <option value="system">{{ i18n.t("settings.contrast_system") }}</option>
-                <option value="more">{{ i18n.t("settings.contrast_more") }}</option>
-              </select>
-            </UiField>
-            <p class="note">{{ i18n.t("settings.a11y_note") }}</p>
-            <template #actions>
-              <UiButton
-                v-if="canAppearance"
-                variant="primary"
-                icon="check"
-                :label="i18n.t('settings.save_appearance')"
-                :disabled="groupStatus.appearance === 'saving'"
-                @click="saveAppearance"
-              />
-              <UiButton
-                v-if="isAdmin"
-                icon="language"
-                :label="i18n.t('language.manage')"
-                @click="go('/locale')"
-              />
-            </template>
-          </SettingsSection>
-          <SettingsSection
-            v-if="isAdmin"
-            section-id="notifications"
-            :title="i18n.t('settings.desktop_notifications')"
-            :description="i18n.t('settings.notifications_help')"
-            :persistence="persistKind('browser')"
-          >
-            <UiField
-              :label="i18n.t('settings.desktop_notifications')"
-              :hint="i18n.t('settings.notifications_help')"
-            >
-              <select
-                id="settings-field-notifications"
-                class="control"
-                :value="notificationsOn ? 'on' : 'off'"
-                @change="
-                  notificationsOn = ($event.target as HTMLSelectElement).value === 'on';
-                  saveNotifications();
-                "
-              >
-                <option value="off">{{ i18n.t("settings.notifications_off") }}</option>
-                <option value="on">{{ i18n.t("settings.notifications_on") }}</option>
-              </select>
-            </UiField>
-            <template #actions>
-              <UiButton
-                :label="i18n.t('settings.request_notifications')"
-                @click="requestNotifications"
-              />
-            </template>
-          </SettingsSection>
-        </div>
-
+        <SettingsPreferencesPanel
+          v-if="section === 'preferences'"
+          :appearance-draft="appearanceDraft"
+          :notifications-on="notificationsOn"
+          :can-appearance="canAppearance"
+          :is-admin="isAdmin"
+          :group-status="groupStatus"
+          @update-appearance-draft="appearanceDraft = $event"
+          @set-locale="setLocale"
+          @set-notifications="setNotifications"
+          @request-notifications="requestNotifications"
+          @save-appearance="saveAppearance"
+          @reset-appearance="resetAppearance"
+          @navigate="go"
+        />
         <div v-show="section === 'research'" id="settings-section-research">
           <SettingsSection
             v-if="isAdmin"
@@ -1653,59 +1499,6 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
   margin: 0;
   font-size: 0.875rem;
 }
-.settings-locale-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.settings-locale-row .control {
-  flex: 1;
-}
-.theme-choice-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-.theme-choice-grid legend {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-}
-.theme-choice {
-  display: grid;
-  grid-template-columns: 54px minmax(0, 1fr);
-  gap: 9px;
-  align-items: center;
-  min-height: 44px;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel);
-  cursor: pointer;
-}
-.theme-choice.selected {
-  background: var(--accent-soft);
-  border-color: var(--accent);
-}
-.theme-choice input {
-  position: absolute;
-  opacity: 0;
-}
-.theme-choice b {
-  display: block;
-  font-size: 0.8125rem;
-}
-.theme-choice small {
-  display: block;
-  margin-top: 3px;
-  color: var(--muted);
-  font-size: 0.8125rem;
-}
 .providers-summary {
   list-style: none;
   margin: 0;
@@ -1811,9 +1604,6 @@ onBeforeUnmount(() => window.removeEventListener("beforeunload", onBeforeUnload)
   }
   .settings-contents-toggle {
     display: inline-flex;
-  }
-  .theme-choice-grid {
-    grid-template-columns: 1fr;
   }
 }
 @media (max-width: 640px) {
