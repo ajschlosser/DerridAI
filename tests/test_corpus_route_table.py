@@ -186,6 +186,14 @@ def test_corpus_route_table_is_pinned():
 
 def test_every_corpus_route_keeps_the_corpus_builder_tag():
     # OpenAPI groups the whole corpus surface under one tag; the split modules
-    # must not regroup it.
-    for route in _walk_endpoints(corpus_routes.router.routes):
-        assert route.tags == ["corpus-builder"], route.path
+    # must not regroup it. The tag lands in the generated document rather than
+    # on the stored route objects — composition applies the façade's tags when
+    # the document is built — so read it from the document itself.
+    from fastapi import FastAPI
+
+    app = FastAPI()
+    app.include_router(corpus_routes.router)
+    spec = app.openapi()
+    for path, operations in spec["paths"].items():
+        for method, operation in operations.items():
+            assert operation.get("tags") == ["corpus-builder"], f"{method.upper()} {path}"

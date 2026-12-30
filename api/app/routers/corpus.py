@@ -29,7 +29,6 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
-    Response,
     UploadFile,
 )
 from fastapi.concurrency import run_in_threadpool
@@ -75,7 +74,6 @@ from ..models import (
     PdfCorpusMetadataDecision,
     PdfCorpusMetadataDecisionBatch,
     PdfCorpusProviderSwitch,
-    PdfCorpusPublishRequest,
     PdfCorpusRecordAccept,
     PdfCorpusRecordDisposition,
     PdfCorpusRecordFromSelection,
@@ -109,9 +107,13 @@ from .corpus_common import (
     _resolve_pdf_corpus_provider,
     _resolved_build_operation_payload,
 )
+from .corpus_diagnostics import router as corpus_diagnostics_router
+from .corpus_publication import router as corpus_publication_router
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["corpus-builder"])
+router.include_router(corpus_publication_router)
+router.include_router(corpus_diagnostics_router)
 
 
 def _page_llm(
@@ -731,25 +733,6 @@ def reconcile_pdf_corpus_build(build_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.get("/api/pdf/corpus-builds/{build_id}/llm-live-output")
-def get_pdf_corpus_llm_live_output(build_id: str, request: Request) -> dict[str, Any]:
-    """Current unvalidated model drafts for an administrator who opened Model activity."""
-    require_admin(request)
-    try:
-        return pdf_corpus_builds.llm_live_output(build_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-
-@router.get("/api/pdf/corpus-builds/{build_id}/llm-trace")
-def get_pdf_corpus_llm_trace(build_id: str, request: Request) -> dict[str, Any]:
-    """Rendered prompts and validated/raw outputs for administrator build inspection."""
-    require_admin(request)
-    try:
-        return pdf_corpus_builds.llm_trace(build_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
 
 
 @router.get("/api/pdf/corpus-builds/{build_id}/document-intelligence")
@@ -1672,20 +1655,6 @@ def set_pdf_corpus_text_touchup_proposal_status(build_id: str, record_id: str, b
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.get("/api/pdf/corpus-enrichment-metrics")
-def get_pdf_corpus_enrichment_metrics(build_id: str = "", run_id: str = "", arm: str = "", group_by: str = ""):
-    try:
-        return pdf_corpus_builds.enrichment_metrics(build_id, run_id, arm, group_by)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-
-
-@router.get("/api/pdf/corpus-enrichment-ledger.csv")
-def export_pdf_corpus_enrichment_ledger():
-    """Every ledger event as one CSV row with its experiment columns, for analysis outside the app."""
-    return Response(pdf_corpus_builds.enrichment_ledger_csv(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="enrichment-ledger.csv"'})
-
-
 @router.post("/api/pdf/corpus-builds/{build_id}/autonomous/run")
 def run_pdf_corpus_autonomous(build_id: str, body: PdfCorpusRecordRerun):
     try:
@@ -1716,48 +1685,3 @@ def rerun_pdf_corpus_record_metadata(build_id: str, record_id: str, body: PdfCor
         raise HTTPException(status_code=404, detail="Corpus record not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.get("/api/pdf/corpus-builds/{build_id}/download-unfinished")
-def download_unfinished_pdf_corpus_build(build_id: str) -> FileResponse:
-    """Download current build state for inspection without publishing it."""
-    try:
-        artifact = pdf_corpus_builds.create_unfinished_export(build_id)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    return FileResponse(
-        artifact["path"],
-        media_type="application/zip",
-        filename=str(artifact["filename"]),
-    )
-
-
-@router.post("/api/pdf/corpus-builds/{build_id}/publish")
-def publish_pdf_corpus_build(build_id: str, body: PdfCorpusPublishRequest) -> dict[str, Any]:
-    try:
-        return pdf_corpus_builds.publish(
-            build_id, require_acceptance=body.require_acceptance, accept_unreviewed=body.accept_unreviewed
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.get("/api/pdf/publications/{publication_id}/download")
-def download_pdf_corpus_publication(publication_id: str) -> FileResponse:
-    path = pdf_corpus_repository.publication_path(publication_id)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="Publication not found")
-    if path.name.endswith(".jsonl.zst"):
-        return FileResponse(path, media_type="application/zstd", filename=f"{publication_id}.jsonl.zst")
-    return FileResponse(path, media_type="application/x-ndjson", filename=f"{publication_id}.jsonl")
-
-
-@router.get("/api/pdf/publications/{publication_id}/integrity")
-def download_pdf_corpus_publication_integrity(publication_id: str) -> FileResponse:
-    path = pdf_corpus_repository.publication_path(publication_id)
-    integrity = pdf_corpus_repository.publication_integrity_path(publication_id)
-    if not path.exists() or not integrity.exists():
-        raise HTTPException(status_code=404, detail="Publication integrity file not found")
-    return FileResponse(integrity, media_type="text/plain", filename=f"{publication_id}.sha512")
