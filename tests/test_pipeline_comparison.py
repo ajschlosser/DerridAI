@@ -24,12 +24,14 @@ from app.pipelines.comparison import compare_research_dry_runs
 from app.rag import (
     _bind_sources,
     _cross_encoder_rerank,
-    _explicitly_named_works,
     _lexical_rerank,
     _non_substantive_research_opening,
     _requests_json_output,
-    _scope_work_summaries,
     run_rag_pipeline,
+)
+from app.research.research_scope_resolution import (
+    _explicitly_named_works,
+    _scope_work_summaries,
 )
 
 

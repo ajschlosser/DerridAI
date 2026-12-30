@@ -20,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app.rag import _scope_rag_candidates  # noqa: E402
+from app.research.research_scope_resolution import _scope_rag_candidates  # noqa: E402
 
 
 def _row(language):
