@@ -173,7 +173,7 @@ def test_gutenberg_refuses_a_redirect_to_another_edition_or_site(monkeypatch):
 
 def test_scan_gate_refuses_lookalike_and_malformed_urls(monkeypatch):
     """The gate compares hostnames through the provider's predicate, not substrings."""
-    from app.routers import corpus as corpus_router
+    from app.routers import corpus_setup as corpus_router
 
     calls: list[tuple] = []
     monkeypatch.setattr(
@@ -195,7 +195,7 @@ def test_scan_gate_refuses_lookalike_and_malformed_urls(monkeypatch):
 
 
 def test_scan_gate_passes_legitimate_hosts_and_anchors_base_to_the_url(monkeypatch):
-    from app.routers import corpus as corpus_router
+    from app.routers import corpus_setup as corpus_router
 
     calls: list[tuple] = []
     monkeypatch.setattr(

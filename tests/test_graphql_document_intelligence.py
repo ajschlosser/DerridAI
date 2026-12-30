@@ -36,6 +36,7 @@ from app.celf_queries import source_documents as document_queries
 from app.celf_queries.access import AccessContext, AccessDenied  # noqa: E402
 from app.corpus_builder import PdfCorpusRepository  # noqa: E402
 from app.routers import corpus as corpus_routes  # noqa: E402
+from app.routers import corpus_setup  # noqa: E402
 from app.routers import sources as source_routes  # noqa: E402
 
 USERS = {
@@ -183,6 +184,7 @@ def source_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(source_routes, "pdf_corpus_repository", repo)
     monkeypatch.setattr(source_routes, "capture_store", links)
     monkeypatch.setattr(corpus_routes, "pdf_corpus_repository", repo)
+    monkeypatch.setattr(corpus_setup, "pdf_corpus_repository", repo)
     return repo, asset
 
 
