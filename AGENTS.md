@@ -92,7 +92,7 @@ Use the [invariants and profile matrix](SPECIFICATION.md#required-invariants-and
 ## Repository navigation
 
 - `api/app/` contains the FastAPI backend. Start at `application.py` for composition and `routers/` for endpoints. Keep domain logic outside transports.
-- Follow `source_*`, `corpus_*`, and `metadata_*` for ingestion and review. Corpus Capture uses `job_capture.py` and `capture_store.py`. Put job behavior in its owning `job_*.py` manager. Keep `jobs.py` as a compatibility layer.
+- Follow `source_*`, `corpus_*`, and `metadata_*` for ingestion and review; those prefixes now live in the `source/`, `corpus/`, and `metadata/` packages, with Research in `research/`. Corpus Capture uses `jobs/job_capture.py` and the flat `capture_store.py`. Put job behavior in its owning `job_*.py` manager. The `jobs/` package's `__init__.py` (formerly `jobs.py`) is the compatibility layer.
 - For Research, start with `routers/research_threads.py`, `research_thread_store.py`, `research_context.py`, `job_rag.py`, and `rag.py`. Check `researcher_view.py` for disclosure rules and `pipelines/` for execution contracts.
 - `web/src/` contains the Vue and TypeScript application. Follow views and components into composables, Pinia stores, domain modules, and API clients. Check shared SDK and publication-site consumers when changing interfaces.
 
