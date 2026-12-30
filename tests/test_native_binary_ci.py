@@ -70,11 +70,26 @@ def test_only_release_and_manual_workflows_compile_binaries():
 
 def test_release_workflow_fires_only_for_version_tags():
     triggers = _triggers(_load("release-binaries.yml"))
-    assert "pull_request" not in triggers
-    assert "pull_request_target" not in triggers
+    # Exactly one trigger family: no schedule, dispatch, pull request, or
+    # branch push may start a release compilation.
+    assert set(triggers) == {"push"}
     push = triggers["push"]
+    assert set(push) == {"tags"}
     assert push["tags"] == ["v*"]
-    assert "branches" not in push
+
+
+def test_manual_target_selection_guards_steps_not_the_job():
+    # GitHub evaluates a job-level `if` before the matrix exists, so the
+    # `matrix` context is unavailable there: comparing against matrix.target
+    # in a job-level condition either fails the run or silently skips every
+    # leg (a green run that compiles nothing). The selection guard must live
+    # on the steps, where the matrix context is available.
+    job = _load("native-cli-builds.yml")["jobs"]["build"]
+    assert "matrix" not in str(job.get("if", ""))
+    for step in job["steps"]:
+        condition = str(step.get("if", ""))
+        assert "github.event.inputs.targets" in condition
+        assert "matrix.target" in condition
 
 
 def test_manual_workflow_is_dispatch_only_with_target_selection():
@@ -140,12 +155,23 @@ def test_routine_ci_still_runs_the_backend_regression_suite():
 
 
 def test_both_build_paths_gate_artifacts_behind_checksum_verification():
-    # One shared script verifies artifacts in both workflows, so the check
-    # cannot drift between the manual and release build paths.
+    # One shared script verifies artifacts in both workflows, and it must run
+    # before anything is uploaded, so a failing checksum can never ship.
     for name in ("native-cli-builds.yml", "release-binaries.yml"):
         steps = _load(name)["jobs"]["build"]["steps"]
         text = "\n".join(str(step.get("run", "")) for step in steps)
         assert "scripts/verify_cli_artifact.py" in text
+        verify_at = next(
+            index
+            for index, step in enumerate(steps)
+            if "scripts/verify_cli_artifact.py" in str(step.get("run", ""))
+        )
+        upload_at = next(
+            index
+            for index, step in enumerate(steps)
+            if str(step.get("uses", "")).startswith("actions/upload-artifact")
+        )
+        assert verify_at < upload_at
 
 
 def test_installer_offers_only_supported_targets():
