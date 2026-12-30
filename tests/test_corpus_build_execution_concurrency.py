@@ -53,8 +53,15 @@ What the scenarios pin:
 
 Determinism rules used throughout: choreography waits on threading events
 with bounded timeouts (never sleeps), every wait/join is bounded so a defect
-fails the test instead of hanging CI, and overlap assertions are computed
-post hoc from recorded call intervals rather than from live sampling.
+fails the test instead of hanging CI, and overlap claims use measurements
+that do not depend on machine speed. A scenario that must show the
+scheduler filling a concurrency cap holds the first ``cap`` arrivals in
+flight and watches the provider's exact in-flight counter reach the cap:
+an atomic observation that holds no matter how slowly admissions trickle,
+where post hoc interval overlap can understate real simultaneity because a
+slow trickle stretches recorded starts apart. Cap violations are asserted
+on that same counter (exact) and on post hoc interval overlap (time
+domain), so an over-admitting gate fails either way.
 """
 from __future__ import annotations
 
@@ -94,12 +101,19 @@ PASS_TIMEOUT = 120.0
 # the GIL would keep one thread inside the fake for the whole call and every
 # pass would measure a peak of 1 regardless of the scheduler's true
 # concurrency, while a too-short stand-in lets per-call prompt preparation
-# dominate and understate overlap. 100 ms is a realistic round trip and
-# wide enough that measured peaks reach the configured caps exactly (8 at
-# concurrency 8, 4 at 4, 1 at 1) even when the suite runs under load. This
-# is a simulation constant, not choreography timing — all scheduling waits
-# in this module remain event-driven.
-PROVIDER_LATENCY_SECONDS = 0.1
+# dominate and understate overlap. The window also has to stay wide
+# relative to the admission trickle: on a saturated CI runner the scheduler
+# admits the next call tens of milliseconds after the previous one, and a
+# window narrower than the trickle stretches recorded starts apart, so
+# overlap measurements understate what the scheduler really ran (a CI run
+# measured a peak of 5 where the cap was 8 at a 100 ms window). 250 ms is a
+# realistic round trip and keeps every lower-bound overlap assertion clear
+# of that trickle rate. Scenarios that must reach their cap exactly do not
+# lean on the window at all: they hold the first ``cap`` arrivals in flight
+# and watch the provider's in-flight counter (see the determinism rules
+# above). This is a simulation constant, not choreography timing — all
+# scheduling waits in this module remain event-driven.
+PROVIDER_LATENCY_SECONDS = 0.25
 
 # Prompts render their source context as "[b3] <block text>" (see
 # corpus_metadata_enrichment_execution.py), which lets the fake attribute a
@@ -675,15 +689,34 @@ def test_concurrency_eight_overlaps_provider_calls_up_to_the_cap(make_harness) -
     This proves eight simultaneous calls are architecturally reachable
     through the real scheduler (meta pool, shared family pool, bounded
     window, capacity gate) and that the gate never admits beyond the cap.
+
+    Reachability is observed, not inferred from a latency window: the
+    first eight arrivals are held in flight, and the provider's in-flight
+    counter reaching eight is direct atomic proof that the scheduler
+    filled the whole cap. Post hoc interval overlap cannot prove the same
+    thing under load — the admission trickle can spread recorded starts
+    wider than any fixed simulated latency, so the intervals may never
+    show eight simultaneous calls even though the scheduler really
+    admitted eight. The cap is still asserted post hoc (on the counter
+    and on the recorded intervals), so an over-admitting gate fails
+    loudly instead of hiding behind a slow trickle.
     """
     harness = make_harness(request=_provider_request("overlap8", concurrency=8), count=12)
+    harness.provider.hold_next(8)
     runner = harness.start_pass()
+
+    harness.provider.wait_for(
+        lambda: harness.provider.in_flight >= 8,
+        description="eight calls in flight at concurrency 8",
+    )
+    harness.provider.release_held()
 
     assert runner.join(provider=harness.provider) is None
     calls = harness.provider.calls()
     assert len(calls) == 36
+    assert harness.provider.peak <= 8, f"the gate admitted {harness.provider.peak} concurrent calls, beyond the cap of 8"
     peak = _max_overlap(_intervals(calls))
-    assert peak == 8, f"expected peak overlap 8 at concurrency 8, measured {peak}"
+    assert peak <= 8, f"recorded overlap {peak} exceeded the cap of 8"
     _assert_all_complete(harness, 12)
 
 
@@ -896,15 +929,29 @@ def test_explicit_concurrency_override_is_honored_at_execution(make_harness) -> 
     The value reaches the scheduler like any resolved request: the admission
     window, both pools, and the per-call capacity gate all enforce it, and
     the pass completes every record with exactly three calls each.
+
+    The first four arrivals are held in flight so the in-flight counter
+    reaching four is direct proof the override really admitted a four-wide
+    wave (scenario 2 explains why post hoc overlap cannot prove this under
+    load); the cap is then asserted on the counter and on the recorded
+    intervals.
     """
     harness = make_harness(request=_provider_request("explicit4", concurrency=4), count=10)
+    harness.provider.hold_next(4)
     runner = harness.start_pass()
+
+    harness.provider.wait_for(
+        lambda: harness.provider.in_flight >= 4,
+        description="four calls in flight at the explicit concurrency of 4",
+    )
+    harness.provider.release_held()
 
     assert runner.join(provider=harness.provider) is None
     calls = harness.provider.calls()
     assert len(calls) == 30
+    assert harness.provider.peak <= 4, f"the gate admitted {harness.provider.peak} concurrent calls, beyond the explicit concurrency of 4"
     peak = _max_overlap(_intervals(calls))
-    assert peak == 4, f"expected peak overlap 4 for an explicit concurrency of 4, measured {peak}"
+    assert peak <= 4, f"recorded overlap {peak} exceeded the explicit concurrency of 4"
     _assert_all_complete(harness, 10)
 
 
@@ -1179,6 +1226,11 @@ def test_browser_inline_provider_runs_at_inline_concurrency(make_harness) -> Non
     and endpoint directly with concurrency 8. No profile row exists in the
     server store, yet the real scheduler must overlap calls up to 8 and the
     calls must carry the inline connection details.
+
+    Reachability uses the held-wave observation from scenario 2 (the first
+    eight arrivals are held in flight and the in-flight counter reaching
+    eight is atomic proof of the wave); the cap and the inline connection
+    details are then asserted over the whole pass.
     """
     unique = uuid.uuid4().hex[:8]
     inline = {
@@ -1189,13 +1241,21 @@ def test_browser_inline_provider_runs_at_inline_concurrency(make_harness) -> Non
         "max_concurrent_requests": 8,
     }
     harness = make_harness(request=inline, count=10)
+    harness.provider.hold_next(8)
     runner = harness.start_pass()
+
+    harness.provider.wait_for(
+        lambda: harness.provider.in_flight >= 8,
+        description="eight calls in flight at the inline concurrency of 8",
+    )
+    harness.provider.release_held()
 
     assert runner.join(provider=harness.provider) is None
     calls = harness.provider.calls()
     assert len(calls) == 30
+    assert harness.provider.peak <= 8, f"the gate admitted {harness.provider.peak} concurrent calls, beyond the inline concurrency of 8"
     peak = _max_overlap(_intervals(calls))
-    assert peak == 8, f"inline concurrency 8 did not reach real overlap (measured {peak})"
+    assert peak <= 8, f"recorded overlap {peak} exceeded the inline concurrency of 8"
     for call in calls:
         assert call["provider"] == inline["provider"]
         assert call["model"] == inline["model"]
