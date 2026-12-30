@@ -201,7 +201,7 @@ def test_projection_refresh_rejects_external_write_and_recovers(corpus, monkeypa
     repo, build = corpus
     bid = build["build_id"]
     external = cb.PdfCorpusRepository(repo.root)
-    replace = cb.os.replace
+    replace = os.replace
     raced = False
 
     def racing_replace(source, target):
@@ -212,7 +212,7 @@ def test_projection_refresh_rejects_external_write_and_recovers(corpus, monkeypa
             record = external.get_record(bid, "r1")
             external.update_record(bid, {**record, "text": "New canonical text"})
 
-    monkeypatch.setattr(cb.os, "replace", racing_replace)
+    monkeypatch.setattr(os, "replace", racing_replace)
     with pytest.raises(cb.RecordStateConflict, match="refreshing JSONL"):
         repo.refresh_records_projection(bid)
     assert raced
@@ -227,14 +227,14 @@ def test_projection_replace_failure_remains_dirty_and_preserves_previous_file(co
     repo, build = corpus
     bid = build["build_id"]
     original_bytes = repo.build_records_path(bid).read_bytes()
-    replace = cb.os.replace
+    replace = os.replace
 
     def failing_replace(source, target):
         if Path(target) == repo.build_records_path(bid):
             raise OSError("Projection replacement failed")
         return replace(source, target)
 
-    monkeypatch.setattr(cb.os, "replace", failing_replace)
+    monkeypatch.setattr(os, "replace", failing_replace)
     with pytest.raises(OSError, match="replacement failed"):
         repo.refresh_records_projection(bid)
     assert repo.build_records_path(bid).read_bytes() == original_bytes

@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 import types
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -572,7 +573,9 @@ def test_enrichment_retries_transient_storage_contention(monkeypatch, tmp_path):
         return [{"record_id": "settled"}]
 
     monkeypatch.setattr(manager, "_schedule_build_enrichment", flaky)
-    monkeypatch.setattr(cb.time, "sleep", lambda _delay: None)
+    # The lock-recovery retry resolves time.sleep through the shared module at
+    # call time, so the module attribute is the interception point.
+    monkeypatch.setattr(time, "sleep", lambda _delay: None)
 
     result = manager._schedule_build_enrichment_with_lock_recovery(
         build["build_id"], {}, {}, []

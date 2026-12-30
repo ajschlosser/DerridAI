@@ -30,8 +30,6 @@ from __future__ import annotations
 # Compatibility re-exports: these names lived in this module's import block and
 # tests, routers and scripts still reach them through corpus_builder. Each is
 # re-exported from its owning module; new code should import the owner directly.
-import os  # noqa: F401 - compatibility export: tests reach cb.os.replace
-import time  # noqa: F401 - compatibility export: tests patch cb.time.sleep
 from concurrent.futures import ThreadPoolExecutor as ThreadPoolExecutor
 from typing import Any
 

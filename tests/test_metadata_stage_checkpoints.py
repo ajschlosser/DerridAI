@@ -27,6 +27,7 @@ LLM reply per family. Other helpers in this module are reused by later test file
 from __future__ import annotations
 
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -397,7 +398,7 @@ def test_atomic_json_write_retries_windows_sharing_conflicts(tmp_path, monkeypat
 
     path = tmp_path / "record.json"
     path.write_text('{"old":true}', encoding="utf-8")
-    replace = cb.os.replace
+    replace = os.replace
     attempts = []
 
     def transient(source, target):
@@ -410,7 +411,7 @@ def test_atomic_json_write_retries_windows_sharing_conflicts(tmp_path, monkeypat
             raise error
         replace(source, target)
 
-    monkeypatch.setattr(cb.os, "replace", transient)
+    monkeypatch.setattr(os, "replace", transient)
     cb._json_write(path, {"new": True})
     assert len(attempts) == 3
     assert json.loads(path.read_text(encoding="utf-8")) == {"new": True}
@@ -424,7 +425,7 @@ def test_atomic_json_write_preserves_previous_file_when_conflict_persists(tmp_pa
     path = tmp_path / "record.json"
     previous = '{"old":true}'
     path.write_text(previous, encoding="utf-8")
-    replace = cb.os.replace
+    replace = os.replace
     attempts = []
 
     def denied(source, target):
@@ -435,7 +436,7 @@ def test_atomic_json_write_preserves_previous_file_when_conflict_persists(tmp_pa
         error.winerror = 5
         raise error
 
-    monkeypatch.setattr(cb.os, "replace", denied)
+    monkeypatch.setattr(os, "replace", denied)
     with pytest.raises(PermissionError, match="Still shared"):
         cb._json_write(path, {"new": True})
     assert len(attempts) == 5

@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -183,7 +184,7 @@ def test_staged_source_io_does_not_reserve_canonical_writer(tmp_path, monkeypatc
 def test_source_staging_or_publication_failure_is_retryable(tmp_path, monkeypatch, failure):
     repo = PdfCorpusRepository(tmp_path / "corpus")
     original_stage = repo._stage_asset
-    original_replace = cb.os.replace
+    original_replace = os.replace
 
     def stage(staged, *args):
         original_stage(staged, *args)
@@ -197,11 +198,11 @@ def test_source_staging_or_publication_failure_is_retryable(tmp_path, monkeypatc
         return original_replace(source, target)
 
     monkeypatch.setattr(repo, "_stage_asset", stage)
-    monkeypatch.setattr(cb.os, "replace", replace)
+    monkeypatch.setattr(os, "replace", replace)
     with pytest.raises(OSError, match="injected source failure"):
         repo.save_asset(b"Durable source.", filename="durable.txt")
     assert not list((repo.root / "assets").iterdir())
-    monkeypatch.setattr(cb.os, "replace", original_replace)
+    monkeypatch.setattr(os, "replace", original_replace)
     restarted = PdfCorpusRepository(repo.root)
     asset = restarted.save_asset(b"Durable source.", filename="durable.txt")
     assert restarted.load_blocks(asset["asset_id"])[0]["text"] == "Durable source."
