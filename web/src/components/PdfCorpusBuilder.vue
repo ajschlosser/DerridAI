@@ -32,9 +32,6 @@ import CorpusBuildWarnings from "./corpus-builder/CorpusBuildWarnings.vue";
 import CorpusRunDiagnostics from "./corpus-builder/CorpusRunDiagnostics.vue";
 import CorpusBuildDiagnostics from "./corpus-builder/CorpusBuildDiagnostics.vue";
 import CorpusBuildActivity from "./corpus-builder/CorpusBuildActivity.vue";
-import { openBuildWarnings } from "../features/corpus-builder/domain/buildWarnings";
-import { currentWarningRecordIds } from "../domain/corpusBuildPresentation";
-import { corpusReviewReads } from "../features/corpus-builder/api/reviewReads";
 import { useRoute, useRouter } from "vue-router";
 import {
   corpusBuilderApi,
@@ -87,6 +84,7 @@ import { useCorpusReviewNavigation } from "../features/corpus-builder/composable
 import { useCorpusPublicationRemediation } from "../features/corpus-builder/composables/useCorpusPublicationRemediation";
 import { useCorpusBuilderDrafts } from "../features/corpus-builder/composables/useCorpusBuilderDrafts";
 import { useCorpusSourceBlocks } from "../features/corpus-builder/composables/useCorpusSourceBlocks";
+import { useCorpusBuildWarnings } from "../features/corpus-builder/composables/useCorpusBuildWarnings";
 import { useAuthStore } from "../stores/auth";
 import {
   useCorpusReviewRecords,
@@ -1547,31 +1545,6 @@ function dismissStatus(id: string) {
   if (id === "error") error.value = "";
   if (id === "notice") notice.value = "";
 }
-/**
- * Acknowledge build warnings: shown as done at once, recorded on the build (who and when), and published with the
- * corpus. If the save fails the warnings come back, with the reason.
- */
-async function acknowledgeBuildWarnings(warnings: string[]) {
-  const build = currentBuild.value;
-  if (!build || !warnings.length) return;
-  const before = build.warning_acknowledgements;
-  const pending = Object.fromEntries(
-    warnings.map((text, index) => [`pending-${index}-${text.length}`, { warning: text }]),
-  );
-  currentBuild.value = { ...build, warning_acknowledgements: { ...(before || {}), ...pending } };
-  try {
-    const saved = await corpusBuilderApi.acknowledgeWarnings(build.build_id, warnings);
-    if (currentBuild.value?.build_id === build.build_id)
-      currentBuild.value = {
-        ...currentBuild.value,
-        warning_acknowledgements: saved.warning_acknowledgements,
-      };
-  } catch (exc) {
-    if (currentBuild.value?.build_id === build.build_id)
-      currentBuild.value = { ...currentBuild.value, warning_acknowledgements: before };
-    setMessage(exc instanceof Error ? exc.message : String(exc), "error");
-  }
-}
 function setMessage(message: string, tone: "error" | "notice" = "notice") {
   if (tone === "error") {
     error.value = message;
@@ -2563,9 +2536,6 @@ const detailsOpen = ref(false);
 const historyOpen = ref(false);
 const detailsDockHost = ref<HTMLElement | null>(null);
 const detailsDockTarget = ref<HTMLElement | null>(null);
-const currentWarnings = computed(() =>
-  currentBuild.value ? openBuildWarnings(currentBuild.value) : [],
-);
 let detailsObserver: ResizeObserver | undefined;
 onMounted(() => {
   const host = detailsDockHost.value;
@@ -2580,58 +2550,22 @@ onMounted(() => {
   update();
 });
 onBeforeUnmount(() => detailsObserver?.disconnect());
-let warningRequest = 0;
-async function reviewWarning(recordId: string) {
-  const buildId = currentBuild.value?.build_id;
-  if (
-    !buildId ||
-    busy.value ||
-    editingText.value ||
-    metadataEditorDirty.value ||
-    advancedMetadataDirty.value
-  )
-    return;
-  if (
-    !currentWarningRecordIds(
-      currentWarnings.value,
-      currentBuild.value?.metadata_issue_summary,
-    ).includes(recordId)
-  )
-    return;
-  const request = ++warningRequest;
-  const selectionVersion = reviewRecords.getSelectionVersion();
-  try {
-    const records = await corpusReviewReads.records(buildId, [recordId]);
-    if (
-      request !== warningRequest ||
-      currentBuild.value?.build_id !== buildId ||
-      reviewRecords.getSelectionVersion() !== selectionVersion
-    )
-      return;
-    const record = records.find((item) => item.record_id === recordId);
-    if (!record) throw new Error(i18n.t("pdf_corpus.warning_record_unavailable"));
-    if (editingText.value || metadataEditorDirty.value || advancedMetadataDirty.value) return;
-    await recordSaveQueue.waitForAll();
-    if (
-      request !== warningRequest ||
-      currentBuild.value?.build_id !== buildId ||
-      reviewRecords.getSelectionVersion() !== selectionVersion
-    )
-      return;
-    reviewRequested.value = true;
-    await selectRecord(record);
-    reviewInspectorTab.value = "metadata";
-    detailsPanel.value?.close();
-    switchWorkspace("review");
-  } catch {
-    if (
-      request === warningRequest &&
-      currentBuild.value?.build_id === buildId &&
-      reviewRecords.getSelectionVersion() === selectionVersion
-    )
-      setMessage(i18n.t("pdf_corpus.warning_record_unavailable"), "error");
-  }
-}
+const { currentWarnings, acknowledgeBuildWarnings, reviewWarning } = useCorpusBuildWarnings({
+  currentBuild,
+  busy,
+  editingText,
+  metadataEditorDirty,
+  advancedMetadataDirty,
+  reviewRequested,
+  reviewInspectorTab,
+  getSelectionVersion: reviewRecords.getSelectionVersion,
+  waitForRecordSaves: () => recordSaveQueue.waitForAll(),
+  selectRecord,
+  closeDetailsPanel: () => detailsPanel.value?.close(),
+  switchWorkspace,
+  setMessage,
+  t: (key, fallback) => i18n.t(key, fallback),
+});
 
 defineExpose({
   saveTextFromFocus,
