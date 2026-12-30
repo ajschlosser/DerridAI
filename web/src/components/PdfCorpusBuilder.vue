@@ -1761,7 +1761,13 @@ async function refreshAll() {
   const setupRefresh = refreshSetupDependencies().catch((exc) => {
     setMessage(exc instanceof Error ? exc.message : String(exc), "error");
   });
-  await hydrateRouteContext();
+  try {
+    await hydrateRouteContext();
+  } finally {
+    // The mount-time draft restore is done influencing selection, so the
+    // selectedAssetId watcher may respond to source changes again.
+    routeContextHydrating = false;
+  }
   const hydratedBuildId = String(currentBuild.value?.build_id || "");
   const hydratedAssetId = String(currentBuild.value?.asset_id || "");
   if (buildRunning.value) startPolling();
@@ -2309,7 +2315,14 @@ function viewCaptureSources(captureId: string) {
     }),
   );
 }
+// Restoring a saved draft at mount changes selectedAssetId before any build has
+// loaded. A history refresh started by that change would carry a newer request
+// token and discard the route hydration read from refreshAll(), stranding the
+// builder in Setup with no way back to a running build. Keep this watcher quiet
+// until route hydration finishes.
+let routeContextHydrating = true;
 watch(selectedAssetId, () => {
+  if (routeContextHydrating) return;
   if (selectedAssetId.value && currentBuild.value?.asset_id !== selectedAssetId.value)
     void refreshBuilds();
   else if (!selectedAssetId.value) configurationSection.value = "source";

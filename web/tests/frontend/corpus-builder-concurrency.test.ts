@@ -360,6 +360,70 @@ describe("Corpus Builder concurrency propagation", () => {
     wrapper.unmount();
   });
 
+  it("reopens a running build after returning with a saved source draft", async () => {
+    // A draft left by an earlier Setup visit restores selectedAssetId during
+    // mount. That restore must not start a history refresh that supersedes the
+    // route hydration read: the builder has to land on the running build's
+    // workspace — where its stop controls live — instead of an empty Setup view.
+    const runningBuild = {
+      ...buildWithRequest({}),
+      status: "running",
+      // Still constructing: no records yet, so the build belongs in the Build
+      // workspace where its stop controls live.
+      stage: "constructing_records",
+      record_count: 0,
+    };
+    const buildsPage = { items: [runningBuild], total: 1, offset: 0, limit: 100 };
+    localStorage.setItem(DRAFT_KEY, JSON.stringify({ selectedAssetId: "asset-1" }));
+    // Two history reads can be in flight at once: the route hydration read and
+    // the stray read that the draft-restore source watcher used to start.
+    // Resolve the hydration read first — the realistic order when two requests
+    // are issued back to back — so a stray auto-select arriving afterwards
+    // cannot rescue a hydration that already dead-ended on an empty selection.
+    let resolveHydration: (page: typeof buildsPage) => void = () => {};
+    let resolveStray: (page: typeof buildsPage) => void = () => {};
+    pdfCorpusApi.listBuilds
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveHydration = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveStray = resolve;
+          }),
+      );
+    pdfCorpusApi.build.mockResolvedValue(runningBuild);
+    // No records yet: keep the review-queue read topology-free too, so the
+    // workspace resolves to Build instead of Review.
+    corpusReviewReads.queuePage.mockResolvedValue({
+      rows: [],
+      total: 0,
+      offset: 0,
+      limit: 50,
+      hasNextPage: false,
+      topologyCount: 0,
+      counts: {},
+    });
+
+    const wrapper = await mountBuilder();
+
+    resolveHydration(buildsPage);
+    await flushPromises();
+    resolveStray(buildsPage);
+    await flushPromises();
+
+    const header = wrapper.findComponent({ name: "CorpusBuilderWorkspaceHeader" });
+    expect(header.props("workspace")).toBe("build");
+    const workspace = wrapper.findComponent({ name: "CorpusBuildWorkspace" });
+    expect(workspace.exists()).toBe(true);
+    expect(workspace.props("running")).toBe(true);
+    expect(wrapper.findComponent({ name: "CorpusSetupWorkspace" }).exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("re-derives concurrency when returning to setup from a build with a stale stored limit", async () => {
     // The reported regression: a build created on a limit-1 setup, switched to
     // the 8-concurrency profile, then cancelled. The new build must not inherit
