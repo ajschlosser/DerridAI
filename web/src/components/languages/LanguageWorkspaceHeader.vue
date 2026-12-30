@@ -18,10 +18,10 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 <script setup lang="ts">
 import { ref } from "vue";
-import AppIcon from "./AppIcon.vue";
-import UiLoadingState from "./ui/UiLoadingState.vue";
-import UiPageHeader from "./ui/UiPageHeader.vue";
-import { useI18nStore } from "../stores/i18n";
+import AppIcon from "../AppIcon.vue";
+import UiLoadingState from "../ui/UiLoadingState.vue";
+import UiPageHeader from "../ui/UiPageHeader.vue";
+import { useI18nStore } from "../../stores/i18n";
 
 const props = withDefaults(
   defineProps<{

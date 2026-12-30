@@ -38,8 +38,8 @@ import {
 import { followResource } from "../realtime/follow";
 import LanguageFlag from "../components/LanguageFlag.vue";
 import ProviderProfileSelect from "../components/ProviderProfileSelect.vue";
-import CountryFlagPicker from "../components/CountryFlagPicker.vue";
-import LanguageWorkspaceHeader from "../components/LanguageWorkspaceHeader.vue";
+import CountryFlagPicker from "../components/languages/CountryFlagPicker.vue";
+import LanguageWorkspaceHeader from "../components/languages/LanguageWorkspaceHeader.vue";
 import AppIcon from "../components/AppIcon.vue";
 import UiLoadingState from "../components/ui/UiLoadingState.vue";
 import UiTooltip from "../components/ui/UiTooltip.vue";
