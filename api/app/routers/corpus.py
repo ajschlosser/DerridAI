@@ -48,25 +48,20 @@ from ..metadata_schema_store import SchemaLocked, SchemaNotFound, SchemaStore
 from ..models import (
     BuildWarningAcknowledgement,
     MetadataSchemaPreview,
-    PdfCorpusBoundaryAdjudication,
     PdfCorpusBuildCreate,
     PdfCorpusBuildResume,
     PdfCorpusBulkDisposition,
     PdfCorpusBulkMetadataPatch,
     PdfCorpusEvidencePatch,
     PdfCorpusEvidenceSuggestLlm,
-    PdfCorpusManifestPatch,
     PdfCorpusMetadataCacheClear,
     PdfCorpusMetadataDecision,
     PdfCorpusMetadataDecisionBatch,
     PdfCorpusProviderSwitch,
     PdfCorpusRecordAccept,
     PdfCorpusRecordDisposition,
-    PdfCorpusRecordFromSelection,
-    PdfCorpusRecordMerge,
     PdfCorpusRecordPatch,
     PdfCorpusRecordRerun,
-    PdfCorpusRecordSplit,
     PdfCorpusRecordTextPatch,
     PdfCorpusReviewDecision,
     PdfCorpusSecondOpinion,
@@ -74,7 +69,6 @@ from ..models import (
     PdfCorpusSemanticAliasSet,
     PdfCorpusTextTouchupProposalStatus,
     PdfCorpusTextTouchupRequest,
-    PdfSourceUnitPolicy,
 )
 from ..semantic_identity_store import AliasConflict
 from ..system_store import system_store
@@ -84,35 +78,15 @@ from .corpus_common import (
 )
 from .corpus_diagnostics import router as corpus_diagnostics_router
 from .corpus_publication import router as corpus_publication_router
+from .corpus_segmentation import router as corpus_segmentation_router
 from .corpus_setup import router as corpus_setup_router
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["corpus-builder"])
 router.include_router(corpus_setup_router)
+router.include_router(corpus_segmentation_router)
 router.include_router(corpus_publication_router)
 router.include_router(corpus_diagnostics_router)
-
-
-@router.post("/api/pdf/assets/{asset_id}/units/preview")
-def preview_pdf_asset_units(asset_id: str, body: PdfSourceUnitPolicy) -> dict[str, Any]:
-    """How a source-unit policy would divide this source (counts and samples; nothing is saved)."""
-    try:
-        return pdf_corpus_repository.preview_unit_policy(asset_id, body.model_dump(exclude_none=True))
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Source asset not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/api/pdf/assets/{asset_id}/units")
-def derive_pdf_asset_units(asset_id: str, body: PdfSourceUnitPolicy) -> dict[str, Any]:
-    """Create a source asset whose evidence units follow the policy; the original is kept."""
-    try:
-        return pdf_corpus_repository.derive_asset_with_units(asset_id, body.model_dump(exclude_none=True))
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Source asset not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/api/pdf/corpus-builds")
@@ -553,27 +527,6 @@ def patch_pdf_corpus_provider_profile(build_id: str, body: PdfCorpusProviderSwit
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post("/api/pdf/corpus-builds/{build_id}/manifest/regenerate")
-def regenerate_pdf_corpus_manifest(build_id: str, body: PdfCorpusRecordRerun):
-    try:
-        payload = _resolved_build_operation_payload(build_id, body, pdf_corpus_builds)
-        return pdf_corpus_builds.regenerate_manifest(build_id, payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.patch("/api/pdf/corpus-builds/{build_id}/manifest")
-def patch_pdf_corpus_manifest(build_id: str, body: PdfCorpusManifestPatch) -> dict[str, Any]:
-    try:
-        return pdf_corpus_builds.patch_manifest(build_id, body.changes, body.expected_revision)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
 @router.get("/api/pdf/corpus-builds/{build_id}/records")
 def list_pdf_corpus_records(
     build_id: str,
@@ -608,18 +561,6 @@ def rebuild_pdf_corpus_review_queue(build_id: str) -> dict[str, Any]:
         return pdf_corpus_repository.rebuild_review_queue(build_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-
-
-@router.post("/api/pdf/corpus-builds/{build_id}/confirm-manifest")
-def confirm_pdf_corpus_manifest(build_id: str, body: PdfCorpusRecordRerun) -> dict[str, Any]:
-    try:
-        return pdf_corpus_builds.confirm_manifest(
-            build_id, _resolved_build_operation_payload(build_id, body, pdf_corpus_builds)
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus build not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/api/pdf/corpus-builds/{build_id}/warnings/acknowledge")
@@ -1043,16 +984,6 @@ def redo_pdf_corpus_review_edit(build_id: str) -> dict[str, Any]:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-@router.post("/api/pdf/corpus-builds/{build_id}/records/{record_id}/merge")
-def merge_pdf_corpus_record(build_id: str, record_id: str, body: PdfCorpusRecordMerge) -> dict[str, Any]:
-    try:
-        return pdf_corpus_builds.merge(build_id, record_id, body.direction, body.expected_revision)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus record not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
 @router.get("/api/pdf/corpus-builds/{build_id}/retired-records")
 def list_retired_pdf_corpus_records(build_id: str) -> dict[str, Any]:
     try:
@@ -1091,40 +1022,6 @@ def get_pdf_corpus_record_context(build_id: str, record_id: str, before: int = Q
         return pdf_corpus_repository.record_context(build_id, record_id, before=before, after=after)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus record not found") from exc
-
-
-@router.post("/api/pdf/corpus-builds/{build_id}/records/{record_id}/from-selection")
-def create_pdf_corpus_record_from_selection(build_id: str, record_id: str, body: PdfCorpusRecordFromSelection) -> dict[str, Any]:
-    try:
-        return pdf_corpus_builds.create_from_selection(
-            build_id, record_id, body.start, body.end, body.left, body.right, body.expected_revision,
-        )
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus record not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/api/pdf/corpus-builds/{build_id}/records/{record_id}/boundary-adjudication")
-def adjudicate_pdf_corpus_boundary(build_id: str, record_id: str, body: PdfCorpusBoundaryAdjudication) -> dict[str, Any]:
-    try:
-        payload = _resolve_pdf_corpus_provider(body.model_dump(exclude_none=True))
-        direction = str(payload.pop("direction"))
-        return pdf_corpus_builds.adjudicate_record_boundary(build_id, record_id, direction, payload)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus record not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-
-@router.post("/api/pdf/corpus-builds/{build_id}/records/{record_id}/split")
-def split_pdf_corpus_record(build_id: str, record_id: str, body: PdfCorpusRecordSplit) -> dict[str, Any]:
-    try:
-        return pdf_corpus_builds.split(build_id, record_id, body.after_block_id, body.expected_revision, body.offset)
-    except KeyError as exc:
-        raise HTTPException(status_code=404, detail="Corpus record not found") from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/api/pdf/corpus-builds/{build_id}/metadata/retry")
