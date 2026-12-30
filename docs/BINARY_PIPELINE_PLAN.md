@@ -546,11 +546,35 @@ Each target-native compile job:
 
 The former pull-request/branch-push compilation workflow was removed: the
 quality-gates backend suite provides equivalent source coverage without spending
-runner minutes on platform binaries during routine development.
+runner minutes on platform binaries during routine development. One coverage
+reduction is intentional and worth recording: the old workflow also ran focused
+CLI tests on pull requests that touched only the CLI documentation
+(`docs/BINARY_PIPELINE_PLAN.md`, `docs/HEADLESS_CORPUS_CLI.md`,
+`docs/PIPELINE_CONFIGURATION_CONTRACT.md`). After the removal, docs-only edits
+run no CLI suites — prose cannot break code, and the suites run on every change
+that can.
 
 Release jobs currently attach unsigned artifacts; signing/notarization remains
 future work (B11). The installers verify SHA-256 checksums but cannot verify
 authenticity beyond that.
+
+### Repository administration after the switch
+
+The workflow changes themselves touch no remote settings, but two repository
+settings may need maintainer attention:
+
+- **Retired required checks.** If branch protection or a ruleset on `master`
+  required checks from the removed "Native corpus CLI" workflow — job
+  `standalone`, displayed as `Native corpus CLI / Standalone linux-x86_64`,
+  `Native corpus CLI / Standalone windows-x86_64`,
+  `Native corpus CLI / Standalone macos-arm64`, or
+  `Native corpus CLI / Standalone macos-x86_64` — remove them. Those checks
+  never run again; leaving them required would block every pull request.
+- **Tag pushes and token permissions.** Cutting a release needs maintainers to
+  be able to push `v*` tags (no tag ruleset may block them), and the release
+  workflow's publish job elevates `GITHUB_TOKEN` to `contents: write` for that
+  job alone. If the organization restricts token permissions, allow that
+  elevation.
 
 ## Size accounting
 
