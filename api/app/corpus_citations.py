@@ -22,7 +22,7 @@ import re
 from typing import Any
 
 from .bibliography import _mla_author_name, _mla_citation
-from .research_semantics import (
+from .research.research_semantics import (
     SPEAKER_ID,
     semantic_text,
     source_author,

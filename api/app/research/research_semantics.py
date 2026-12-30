@@ -5,6 +5,14 @@
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Semantic metadata access for Research retrieval and reranking.
 
@@ -19,8 +27,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from .field_assertions import current_assertions
-from .metadata_schema import DOCUMENT_FIELDS, SEMANTIC_COMPATIBILITY_IDS
+from ..field_assertions import current_assertions
+from ..metadata_schema import DOCUMENT_FIELDS, SEMANTIC_COMPATIBILITY_IDS
 
 SOURCE_AUTHOR_ID = "derridai.document.document_author"
 QUOTED_AUTHOR_ID = "derridai.quotation.author"

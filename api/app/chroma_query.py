@@ -1051,7 +1051,7 @@ class QueryMixin:
 
 
     def research_filter_inventory(self, names: list[str]) -> dict[str, Any]:
-        from .research_filter_catalog import indexed_filter_inventory
+        from .research.research_filter_catalog import indexed_filter_inventory
 
         collections = [self._collection(name) for name in dict.fromkeys(names)]
         key = tuple((str(getattr(col, "id", name)), col.count()) for name, col in zip(dict.fromkeys(names), collections))
@@ -1104,7 +1104,7 @@ class QueryMixin:
         if cached is not None:
             return copy.deepcopy(cached)
 
-        from .research_semantics import source_author, source_work_label
+        from .research.research_semantics import source_author, source_work_label
 
         works: dict[str, set[str]] = {}
         page_size = max(1, min(int(settings.api_batch_size), 1000))

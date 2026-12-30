@@ -44,14 +44,14 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
-from .claim_memory import ClaimMemoryIndex, derive_entry, similar_validated_claims
-from .config import settings
-from .metadata_exemplar_retrieval import (
+from ..claim_memory import ClaimMemoryIndex, derive_entry, similar_validated_claims
+from ..config import settings
+from ..metadata_exemplar_retrieval import (
     ChromaMetadataExemplarIndex,
     _bounded_query_text,
     _distance_similarity,
 )
-from .pipelines.memory import MemoryPipelinePlan, classify_memory_failure
+from ..pipelines.memory import MemoryPipelinePlan, classify_memory_failure
 
 COLLECTION_NAME = "derridai_response_memory"
 PROJECTION = "response_memory"
@@ -573,11 +573,11 @@ def _resolve_memory_runtime(
 
     try:
         if resolver is None:
-            from .pipelines.manager import pipeline_manager
+            from ..pipelines.manager import pipeline_manager
 
             resolver = pipeline_manager.resolve
-        from .pipelines.memory import compile_memory_pipeline
-        from .pipelines.models import PipelineDefinition
+        from ..pipelines.memory import compile_memory_pipeline
+        from ..pipelines.models import PipelineDefinition
 
         resolved = resolver(feature)
         pipeline = PipelineDefinition.model_validate(resolved["pipeline"])

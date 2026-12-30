@@ -58,7 +58,7 @@ def saved_turn_result(turn: dict[str, Any], owner: str, cache: Any) -> dict[str,
         or record.get("question") != turn["user_question"]
     ):
         raise ThreadNotFound(turn["turn_id"])
-    from .pipelines.store import pipeline_store
+    from ..pipelines.store import pipeline_store
     trace = pipeline_store.get_run(str(turn["research_run_id"]))
     if trace is not None and trace.owner != owner:
         raise ThreadNotFound(turn["turn_id"])

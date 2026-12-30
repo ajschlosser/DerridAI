@@ -27,8 +27,8 @@ import copy
 import logging
 from typing import Any
 
-from . import operation_events
-from .models import RAGRunRequest
+from .. import operation_events
+from ..models import RAGRunRequest
 from .research_context import (
     ThreadContextPolicy,
     rank_cached_thread_context,
@@ -92,10 +92,10 @@ def start_run(
     body = body.model_copy(update={"thread_id": turn["thread_id"]})
     try:
         # Resolve the same immutable pipeline version/override policy as the worker.
-        from .pipelines.manager import pipeline_manager
-        from .pipelines.models import PipelineDefinition
-        from .pipelines.overrides import resolve_pipeline_config
-        from .pipelines.research import compile_research_pipeline
+        from ..pipelines.manager import pipeline_manager
+        from ..pipelines.models import PipelineDefinition
+        from ..pipelines.overrides import resolve_pipeline_config
+        from ..pipelines.research import compile_research_pipeline
 
         definition = (pipeline_manager.get_definition(body.pipeline_id, body.pipeline_version)
                       if body.pipeline_id else PipelineDefinition.model_validate(

@@ -24,7 +24,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from . import operation_events, research_threads
+from . import operation_events
 from .chroma_store import ChromaStore
 from .concurrency import (
     CapacityCancelled,
@@ -47,6 +47,7 @@ from .persistence import job_repository
 from .pipelines.store import pipeline_store
 from .pipelines.tracing import build_research_trace
 from .rag import extract_evidence_ids, run_rag_pipeline, strip_evidence_markers
+from .research import research_threads
 
 # Research retrieval/MMR can allocate large native and Python buffers. Running
 # that work on a fresh per-job thread lets native allocators retain a new

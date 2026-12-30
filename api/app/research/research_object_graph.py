@@ -21,7 +21,7 @@ import hashlib
 import json
 from typing import Any
 
-from .derridai_model import relationship_for
+from ..derridai_model import relationship_for
 
 
 def _stable_digest(value: Any) -> str:

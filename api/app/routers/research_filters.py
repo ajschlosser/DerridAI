@@ -23,9 +23,9 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..rag import _resolve_search_collections
-from ..research_filter_catalog import validate_catalog_filter
-from ..research_filter_preview import preview_filter_plan
-from ..research_semantics import source_author, source_work_label
+from ..research.research_filter_catalog import validate_catalog_filter
+from ..research.research_filter_preview import preview_filter_plan
+from ..research.research_semantics import source_author, source_work_label
 from ..services import store
 
 router = APIRouter(tags=["research"])
@@ -139,7 +139,7 @@ def resolve_research_filter(body: ResearchFilterResolveRequest, request: Request
 
     from ..content_filter import enforce_researcher_text
     from ..http_auth import request_user
-    from ..research_filter_model import resolve_with_local_model
+    from ..research.research_filter_model import resolve_with_local_model
     from ..system_store import system_store
 
     user = request_user(request)

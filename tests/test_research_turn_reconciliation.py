@@ -32,8 +32,8 @@ import pytest
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app import research_threads  # noqa: E402
-from app.research_thread_store import ResearchThreadStore  # noqa: E402
+from app.research import research_threads  # noqa: E402
+from app.research.research_thread_store import ResearchThreadStore  # noqa: E402
 
 
 class Jobs:

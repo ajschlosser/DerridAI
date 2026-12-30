@@ -30,7 +30,7 @@ from typing import Any, Literal
 
 from pydantic import ValidationError
 
-from .models import ResearchFilterPlan
+from ..models import ResearchFilterPlan
 from .research_filters import metadata_filter_fields
 
 _LOGICAL = {"$and": "and", "$or": "or"}

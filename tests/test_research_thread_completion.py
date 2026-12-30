@@ -21,15 +21,15 @@ import types
 import pytest
 
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
-from app import research_threads
 from app.chroma_store import ChromaStore
 from app.models import RAGRunRequest
 from app.pipelines.defaults import built_in_pipeline
 from app.pipelines.overrides import resolve_pipeline_config
 from app.pipelines.registry import strategy_registry
 from app.pipelines.research import compile_research_pipeline
-from app.research_thread_store import ResearchThreadStore, ThreadNotFound
-from app.research_turn_results import saved_turn_result
+from app.research import research_threads
+from app.research.research_thread_store import ResearchThreadStore, ThreadNotFound
+from app.research.research_turn_results import saved_turn_result
 from app.route_policy import non_admin_route_allowed
 
 

@@ -47,21 +47,21 @@ from .pipelines.research import (
     resolve_research_runtime_settings,
 )
 from .record_types import EvidenceItem, QueryDecomposition, RetrievalCandidate
-from .research_filters import (
+from .research.research_filters import (
     combine_metadata_filters,
     metadata_filter_fields,
     normalize_document_filter,
     normalize_metadata_filter,
 )
-from .research_followup import (
+from .research.research_followup import (
     GENERATION_CONTRACT,
     QUERY_CONTRACT,
     advisory_context,
     contextual_query_prompt,
     validate_contextual_query,
 )
-from .research_memory import ResponseMemoryIndex, memory_guidance
-from .research_semantics import (
+from .research.research_memory import ResponseMemoryIndex, memory_guidance
+from .research.research_semantics import (
     CONCEPTS_ID,
     PERSONS_ID,
     SOURCE_AUTHOR_ID,
@@ -73,7 +73,7 @@ from .research_semantics import (
     source_author,
     source_work_label,
 )
-from .research_sizing import (
+from .research.research_sizing import (
     automatic_collection_sizing,
     collapse_adjacent_candidates,
     expand_context_neighbors,

@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from app.research_sizing import (
+from app.research.research_sizing import (
     automatic_collection_sizing,
     collapse_adjacent_candidates,
     expand_context_neighbors,

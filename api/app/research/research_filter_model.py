@@ -38,11 +38,11 @@ from pydantic import (
     StrictStr,
 )
 
-from . import provider_engines
-from .config import settings
+from .. import provider_engines
+from ..config import settings
+from ..structured_json import parse_json_object
 from .research_filter_catalog import validate_catalog_filter
 from .research_filters import normalize_metadata_filter
-from .structured_json import parse_json_object
 
 
 class ModelPredicate(BaseModel):

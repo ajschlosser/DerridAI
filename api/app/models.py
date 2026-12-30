@@ -31,7 +31,10 @@ from pydantic import (
 from .enrichment_cycles import MAX_PASSES
 from .metadata_schema import MetadataSchema
 from .pipelines.models import PipelineConfigOverrideSet
-from .research_filters import normalize_document_filter, normalize_metadata_filter
+from .research.research_filters import (
+    normalize_document_filter,
+    normalize_metadata_filter,
+)
 
 LanguageCode = Literal["en", "fr"]
 CollectionRole = Literal["primary", "language", "general"]

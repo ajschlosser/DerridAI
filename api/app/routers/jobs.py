@@ -20,7 +20,6 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from .. import research_threads
 from ..auth import AuthUser
 from ..config import settings
 from ..content_filter import enforce_researcher_text
@@ -38,7 +37,8 @@ from ..models import (
 from ..pipelines.access import resolve_research_pipeline
 from ..pipelines.overrides import resolve_pipeline_config
 from ..provider_profile_options import profile_generation_options
-from ..research_thread_store import ThreadBusy, ThreadNotFound
+from ..research import research_threads
+from ..research.research_thread_store import ThreadBusy, ThreadNotFound
 from ..researcher_view import sanitize_rag_job
 from ..services import (
     capture_jobs,

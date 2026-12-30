@@ -32,9 +32,9 @@ import pytest
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-from app import research_threads  # noqa: E402
 from app.models import RAGRunRequest  # noqa: E402
-from app.research_thread_store import (  # noqa: E402
+from app.research import research_threads  # noqa: E402
+from app.research.research_thread_store import (  # noqa: E402
     ResearchThreadStore,
     ThreadBusy,
     ThreadNotFound,
@@ -243,7 +243,7 @@ def test_context_snapshot_is_server_loaded_without_changing_current_prompt(store
 
 
 def test_context_budget_failure_marks_new_turn_failed_without_starting_job(store) -> None:
-    from app.research_context import ContextBudgetExceeded
+    from app.research.research_context import ContextBudgetExceeded
 
     jobs = FakeJobs()
     first = research_threads.start_run(jobs, _body(), owner="alice")
@@ -360,7 +360,7 @@ def test_manager_rejects_mismatched_turn_before_binding(store, change):
 @pytest.mark.parametrize("change", [{"owner": "bob"}, {"response_id": "other-run"},
     {"record_id": "other-record"}, {"research_thread": {"thread_id": "other", "turn_id": "turn", "attempt": 1}}])
 def test_saved_answer_recovery_rejects_unrelated_cache_artifacts(store, change):
-    from app.research_turn_results import saved_turn_result
+    from app.research.research_turn_results import saved_turn_result
     turn, _ = store.append_turn(store.create_thread("alice")["thread_id"], "alice", "Question")
     store.bind_job(turn["turn_id"], "alice", job_id="job")
     turn = store.complete_turn(turn["turn_id"], "alice", research_run_id="job", response_record_id="response")
@@ -413,7 +413,7 @@ def test_actual_response_cache_serialization_retains_owner_and_thread_audit(monk
 
 
 def test_first_turn_keeps_original_request_and_no_context_artifact_reads(store):
-    from app.research_context import select_thread_context
+    from app.research.research_context import select_thread_context
     jobs = FakeJobs()
     body = _body("What is NOT asserted?", instructions="Preserve negation", response_language="fr")
     before = body.model_dump()

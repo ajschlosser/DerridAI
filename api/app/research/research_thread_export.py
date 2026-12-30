@@ -27,9 +27,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, cast
 
-from .corpus_citations import mla_works_cited
-from .rag import _annotate_mla, _bind_sources, extract_evidence_ids
-from .record_types import EvidenceItem
+from ..corpus_citations import mla_works_cited
+from ..rag import _annotate_mla, _bind_sources, extract_evidence_ids
+from ..record_types import EvidenceItem
 from .research_thread_store import ThreadNotFound
 
 EXPORT_FORMAT = "derridai-research-thread-export-v2"

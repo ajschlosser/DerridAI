@@ -20,7 +20,7 @@ import pytest
 from app.chroma_store import ChromaStore
 from app.models import RAGRunRequest, ResearchFilterPlan
 from app.rag import _resolve_search_collections
-from app.research_filters import (
+from app.research.research_filters import (
     combine_metadata_filters,
     metadata_filter_fields,
     normalize_document_filter,

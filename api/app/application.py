@@ -86,7 +86,7 @@ realtime_observer = RealtimeObserver(realtime_broker)
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    from . import research_threads
+    from .research import research_threads
     from .services import rag_jobs, retention_scheduler
 
     try:

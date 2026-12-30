@@ -23,7 +23,7 @@ from typing import Any
 
 from ..config import settings
 from ..provenance_memory import SupportBinding, resolve_support_binding
-from ..research_object_graph import build_record_graph
+from ..research.research_object_graph import build_record_graph
 from ..response_filters import scrub_second_opinions
 from ..reviewer_context import current_reviewer
 from ..system_store import system_store

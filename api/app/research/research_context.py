@@ -280,7 +280,7 @@ def _explicit_context(
 
 def rank_cached_thread_context(query: str, texts: list[str], model: str) -> tuple[list[float] | None, str]:
     """Use only an already loaded local model: no download or remote inference."""
-    from .cross_encoder import predict_scores
+    from ..cross_encoder import predict_scores
 
     scores, _ = predict_scores(
         [(query, text) for text in texts], model_name=model,
