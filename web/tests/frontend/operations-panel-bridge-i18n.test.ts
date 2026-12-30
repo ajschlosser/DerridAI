@@ -16,9 +16,16 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { createOperationsPanelBridge } from "../../src/domain/operationsPanelBridge";
-import { englishDefault } from "../../src/i18n/englishDefault";
+import { englishDefault, ensureEnglishDefaults } from "../../src/i18n/englishDefault";
+
+// The tr stub below falls through to the bundled English defaults for keys the test
+// does not translate itself. Those defaults load as their own chunk, so wait for them
+// before pinning the copy.
+beforeAll(async () => {
+  await ensureEnglishDefaults();
+});
 
 function presenters(locale: "en" | "fr") {
   const tr = (key: string, fallback = "") =>

@@ -16,8 +16,8 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { loadPdfMetadata } from "./pdfMetadata";
+import { ensurePdfWorker, guardWorkerFailure, whenPdfWorkerFails } from "./pdfWorkerSetup";
 import { state } from "./sharedUrlState";
 import { workspaceDb } from "./sharedWorkspaceStorage";
 
@@ -87,8 +87,19 @@ export async function restoreCurrentPdfAsset() {
     state.pdf.extractionSource = String(asset.extractionSource || "");
     state.pdf.extractError = String(asset.extractError || "");
     try {
-      state.pdf.doc = await getDocument({ data: new Uint8Array(buffer.slice(0)) }).promise;
-      const metadata = await loadPdfMetadata(state.pdf.doc, file.name);
+      // The pdf.js stack is deliberately absent from the startup graph; the
+      // restore path pulls it in (and spawns the worker) only when a stored
+      // asset actually exists.
+      await ensurePdfWorker();
+      const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+      // Captured in the same synchronous block as the load: a worker that dies
+      // mid-restore leaves the loading task (and the metadata read) pending
+      // forever, which would hang application bootstrap. Racing the death
+      // signal lets restore finish with a recorded error instead.
+      const failure = whenPdfWorkerFails();
+      const task = getDocument({ data: new Uint8Array(buffer.slice(0)) });
+      state.pdf.doc = await guardWorkerFailure(task.promise, failure);
+      const metadata = await guardWorkerFailure(loadPdfMetadata(state.pdf.doc, file.name), failure);
       state.pdf.title = asset.title || metadata.title || state.pdf.title;
       state.pdf.author = asset.author || metadata.author || state.pdf.author;
       state.pdf.page = Math.min(state.pdf.page, state.pdf.doc.numPages || state.pdf.page);

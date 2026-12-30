@@ -18,6 +18,14 @@
 
 import { afterEach, beforeEach } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
+import { ensureEnglishDefaults } from "../../src/i18n/englishDefault";
+
+// Component tests commonly assert the bundled English copy for keys they do not
+// translate themselves, and the backend dictionary is not loaded in tests. That
+// table used to ride along in the entry chunk; it now loads as its own chunk, so
+// make it available before any test runs. The lazy-load mechanism itself (arrival,
+// reactive refresh, subscriber notification) is covered by english-defaults.test.ts.
+await ensureEnglishDefaults();
 
 function ensureWebStorage() {
   if (typeof globalThis.localStorage?.clear === "function") return;
@@ -59,9 +67,9 @@ class TestWorker {
   }
 }
 
-// pdfjs installs its worker wrapper while DerridAI's runtime module is imported.
-// Component tests do not render PDFs, but the browser Worker global must still
-// exist during module evaluation.
+// The PDF worker now spawns lazily (domain/pdfWorkerSetup), so importing the
+// runtime no longer touches the Worker global. Keep the stub as a safety net for
+// any test that evaluates a worker module without mocking it.
 if (!("Worker" in globalThis)) {
   Object.defineProperty(globalThis, "Worker", { value: TestWorker, configurable: true });
 }
