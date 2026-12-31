@@ -33,6 +33,7 @@ from starlette.background import BackgroundTask
 from ..auth import SESSION_COOKIE, auth_store
 from ..config import APP_VERSION, settings
 from ..corpus.corpus_builder import pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.stage_cache import StageCacheError, get_stage_store
 from ..services import (
     capture_jobs,
     document_nlp_pack_jobs,
@@ -964,4 +965,23 @@ def nuke(response: Response) -> dict[str, Any]:
     except Exception as exc:
         logger.exception("Nuke operation failed")
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.delete("/api/admin/corpus-stage-cache")
+def clear_corpus_stage_cache() -> dict[str, Any]:
+    """Clear the Corpus Builder stage cache: the manual clear (§6).
+
+    The layer store is rebuildable derived state, so clearing it only means
+    later builds recompute until the store repopulates — scholarship is never
+    lost. Rows go in batches and the response reports the count that actually
+    went; snapshot isolation lets concurrent in-flight reads complete on their
+    consistent view, and a publisher racing the clear re-creates its row.
+    Admin-only like every other administrative operation (the route policy
+    denies new surfaces to non-admin roles by default).
+    """
+    try:
+        removed = get_stage_store(pdf_corpus_repository.root).clear()
+    except StageCacheError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"ok": True, "deleted": removed}
 

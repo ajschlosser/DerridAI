@@ -1128,3 +1128,33 @@ def test_backup_excludes_the_stage_cache_and_declares_it(client, seeded_build, s
         manifest = json.loads(archive.read("manifest.json"))
         notes = " ".join(manifest.get("notes") or [])
         assert "stage cache" in notes.lower()
+
+
+@pytest.mark.integration
+def test_clearing_the_stage_cache_reports_the_count_and_keeps_builds(client, seeded_build):
+    """The manual clear (§6) deletes the disposable layer store in batches, reports the count, and never touches build state."""
+    from app.corpus import stage_cache as sc
+
+    cache_dir = pdf_corpus_repository.root / "stage_cache"
+    store = sc.get_stage_store(pdf_corpus_repository.root)
+    try:
+        store.publish_batch(
+            [
+                sc.PublishEntry(
+                    layer_key=f"layer-{i}",
+                    stage="boundary",
+                    model_identity=sc.ModelIdentity(strength=sc.IDENTITY_TAG, value="model-x"),
+                    meta={},
+                    payload=b"disposable",
+                )
+                for i in range(3)
+            ]
+        )
+        response = client.delete("/api/admin/corpus-stage-cache")
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "deleted": 3}
+        assert store.stats() == {"count": 0, "bytes": 0}
+        # The build workspace is untouched: the cache is disposable, the build is not.
+        assert (pdf_corpus_repository.root / "builds" / BUILD_ID).exists()
+    finally:
+        shutil.rmtree(cache_dir, ignore_errors=True)
