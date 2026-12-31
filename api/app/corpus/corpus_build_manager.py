@@ -2301,9 +2301,13 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             build_id, preparation_base, records, report_progress=report_progress,
         )
         trash_quality = _trash_quality_report(records, source_quality)
-        current_build = self.repo.get_build(build_id)
-        current_build["trash_quality"] = trash_quality
-        self.repo.save_build(current_build)
+        # Read-modify-write under the double lock (see _update): a cancel, pause,
+        # or telemetry flush landing mid-construction must not be clobbered by
+        # this stale snapshot, nor lost to it.
+        with self._lock, self.repo._lock:
+            current_build = self.repo.get_build(build_id)
+            current_build["trash_quality"] = trash_quality
+            self.repo.save_build(current_build)
         if trash_quality["exceeds_threshold"]:
             self._append_warning(
                 build_id,
@@ -2624,9 +2628,13 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                 else annotate_boundary_suspects(records, segmentation_language)
             )
             if boundary_suspect_count:
-                current_build = self.repo.get_build(build_id)
-                current_build["boundary_suspect_count"] = boundary_suspect_count
-                self.repo.save_build(current_build)
+                # Read-modify-write under the double lock (see _update): a cancel,
+                # pause, or telemetry flush landing mid-construction must not be
+                # clobbered by this stale snapshot, nor lost to it.
+                with self._lock, self.repo._lock:
+                    current_build = self.repo.get_build(build_id)
+                    current_build["boundary_suspect_count"] = boundary_suspect_count
+                    self.repo.save_build(current_build)
             # A bounded second-reader pass checks only heuristically suspicious
             # or already-demonstrated risky seams. It never rewrites source
             # topology on its own; it corroborates KEEP or creates an explicit
@@ -2634,16 +2642,20 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             # Suspicious-boundary second reading is advisory and must not delay first
             # record availability. Reviewers can invoke the boundary adjudicator on demand.
             second_reader = {"audited": 0, "keep": 0, "move": 0, "uncertain": 0, "failed": 0, "deferred": boundary_suspect_count}
-            current_build = self.repo.get_build(build_id)
-            current_build.update({
-                "boundary_second_reader_count": int(second_reader.get("audited") or 0),
-                "boundary_second_reader_keep_count": int(second_reader.get("keep") or 0),
-                "boundary_second_reader_move_count": int(second_reader.get("move") or 0),
-                "boundary_second_reader_uncertain_count": int(second_reader.get("uncertain") or 0),
-                "boundary_second_reader_failure_count": int(second_reader.get("failed") or 0),
-                "boundary_second_reader_deferred_count": int(second_reader.get("deferred") or 0),
-            })
-            self.repo.save_build(current_build)
+            # Read-modify-write under the double lock (see _update): a cancel,
+            # pause, or telemetry flush landing mid-construction must not be
+            # clobbered by this stale snapshot, nor lost to it.
+            with self._lock, self.repo._lock:
+                current_build = self.repo.get_build(build_id)
+                current_build.update({
+                    "boundary_second_reader_count": int(second_reader.get("audited") or 0),
+                    "boundary_second_reader_keep_count": int(second_reader.get("keep") or 0),
+                    "boundary_second_reader_move_count": int(second_reader.get("move") or 0),
+                    "boundary_second_reader_uncertain_count": int(second_reader.get("uncertain") or 0),
+                    "boundary_second_reader_failure_count": int(second_reader.get("failed") or 0),
+                    "boundary_second_reader_deferred_count": int(second_reader.get("deferred") or 0),
+                })
+                self.repo.save_build(current_build)
             nlp_schema = self._schema_for(build_id)
             for record in records:
                 _apply_manifest_metadata(record, manifest)
@@ -2673,16 +2685,20 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                         f"Record is {found['params'].get('chars')} characters, above the "
                         f"{found['params'].get('limit')}-character ceiling; split it during review."
                     )
-            current_build = self.repo.get_build(build_id)
-            current_build["topology_validation"] = topology_validation
-            current_build["topology_quality"] = topology_quality
-            current_build["record_sizing_policy"] = sizing_policy
-            current_build["topology_policy"] = {
-                "mode": "source_units" if fixed_unit_records else "semantic",
-                "source_units_per_record": source_units_per_record,
-                "records_per_page": records_per_page,
-            }
-            self.repo.save_build(current_build)
+            # Read-modify-write under the double lock (see _update): a cancel,
+            # pause, or telemetry flush landing mid-construction must not be
+            # clobbered by this stale snapshot, nor lost to it.
+            with self._lock, self.repo._lock:
+                current_build = self.repo.get_build(build_id)
+                current_build["topology_validation"] = topology_validation
+                current_build["topology_quality"] = topology_quality
+                current_build["record_sizing_policy"] = sizing_policy
+                current_build["topology_policy"] = {
+                    "mode": "source_units" if fixed_unit_records else "semantic",
+                    "source_units_per_record": source_units_per_record,
+                    "records_per_page": records_per_page,
+                }
+                self.repo.save_build(current_build)
             if not topology_validation.get("valid"):
                 raw_issues = [str(issue) for issue in topology_validation.get("issues") or []]
                 counts = {issue: raw_issues.count(issue) for issue in dict.fromkeys(raw_issues)}
@@ -2755,9 +2771,13 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                     "Source-unit semantic indexing is unavailable; canonical source and records remain intact. "
                     + str(source_embedding_projection["error"]),
                 )
-            current_build = self.repo.get_build(build_id)
-            current_build["source_unit_embedding_projection"] = source_embedding_projection
-            self.repo.save_build(current_build)
+            # Read-modify-write under the double lock (see _update): a cancel,
+            # pause, or telemetry flush landing mid-construction must not be
+            # clobbered by this stale snapshot, nor lost to it.
+            with self._lock, self.repo._lock:
+                current_build = self.repo.get_build(build_id)
+                current_build["source_unit_embedding_projection"] = source_embedding_projection
+                self.repo.save_build(current_build)
             memory_prefill = (
                 prefill_records(records, source_blocks, nlp_schema, self._progressive_metadata_index, build_id=build_id, registry=build_registry(self.repo, build_id, schema=nlp_schema), request=request, cancelled=lambda: self._cancelled(build_id))
                 if bool(request.get("memory_prefill", True))
@@ -2769,9 +2789,13 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                     "Metadata memory could not pre-fill fields (embedding provider or vector store unavailable). "
                     "The build continues without it: " + str(memory_prefill.get("error") or ""),
                 )
-            current_build = self.repo.get_build(build_id)
-            current_build["memory_prefill"] = memory_prefill
-            self.repo.save_build(current_build)
+            # Read-modify-write under the double lock (see _update): a cancel,
+            # pause, or telemetry flush landing mid-construction must not be
+            # clobbered by this stale snapshot, nor lost to it.
+            with self._lock, self.repo._lock:
+                current_build = self.repo.get_build(build_id)
+                current_build["memory_prefill"] = memory_prefill
+                self.repo.save_build(current_build)
         else:
             # Recheck conserved source coverage, not an old readiness timestamp.
             # Reviewed text and split/merge identities remain authoritative.

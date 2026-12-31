@@ -201,12 +201,18 @@ class OperationsMixin:
         deadline; subsequent families settle as explicit review exceptions. Source
         text, topology, and already completed metadata checkpoints are preserved.
         """
-        build = self.repo.get_build(build_id)
-        if build.get("status") not in {"queued", "running"} or build.get("stage") != "enriching":
-            raise ValueError("Metadata can only be settled while enrichment is running.")
-        build["metadata_settle_requested"] = True
-        build["metadata_settle_requested_at"] = iso_now()
-        self.repo.save_build(build)
+        # The read-modify-write holds the repository lock under the manager lock
+        # that _serialize_record_mutation already holds (the same manager→repo
+        # order as _update). Record-store writers hold only the repository lock,
+        # so a stale snapshot here could revert a concurrent checkpoint's
+        # records_projection state — or lose this request to it.
+        with self.repo._lock:
+            build = self.repo.get_build(build_id)
+            if build.get("status") not in {"queued", "running"} or build.get("stage") != "enriching":
+                raise ValueError("Metadata can only be settled while enrichment is running.")
+            build["metadata_settle_requested"] = True
+            build["metadata_settle_requested_at"] = iso_now()
+            self.repo.save_build(build)
         return build
 
 

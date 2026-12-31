@@ -25,10 +25,17 @@ respected) or lands after, never silently overwritten. How: the tests drive the 
 methods on a real repository and, for the race, synchronize a cancel against a concurrent
 telemetry write with a barrier; with the lock in place both writers' effects survive in either
 interleaving, which is the contract the fix guarantees.
+
+The F4 follow-up extends the same contract to the remaining unlocked read-modify-write sites
+the review recorded: the construction-stage summary writes (boundary suspects, second-reader
+counters, topology validation, source-unit projection, memory prefill, trash quality) and
+metadata settlement. They hold the same double lock, and the new tests force a concurrent
+writer into each site's read-write window and require both writers' effects to survive.
 """
 
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import types
@@ -39,7 +46,10 @@ import pytest
 sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
+from app.corpus import corpus_build_manager as cbm  # noqa: E402
 from app.corpus import corpus_builder as cb  # noqa: E402
+from app.corpus.corpus_pipeline import BuildScope  # noqa: E402
+from test_review_queues import install_repo, ready_record  # noqa: E402
 
 
 @pytest.fixture()
@@ -196,3 +206,174 @@ def test_cancel_cannot_clobber_a_telemetry_write_in_its_read_window(manager, mon
     assert stored["stage"] == "cancelling"
     assert stored["metadata_completed"] == 7
     assert abs(float(stored.get("progress") or 0.0) - 0.42) < 1e-9
+
+
+@pytest.fixture()
+def construction_env(tmp_path):
+    """A running build over a three-block asset, for construction-window write tests."""
+    repo, build = install_repo(
+        tmp_path,
+        [ready_record("r1", "b1"), ready_record("r2", "b2"), ready_record("r3", "b3")],
+    )
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    # The build must not look live before its owner does: the manager's startup
+    # sweep marks pre-existing queued/running builds interrupted. Flip it to a
+    # running state only after the manager exists — the _running_build idiom
+    # above avoids the same trap by having the manager create the build.
+    stored = repo.get_build(build["build_id"])
+    stored["status"] = "running"
+    stored["stage"] = "enriching"
+    repo.save_build(stored)
+    yield repo, build["build_id"], manager
+    manager._executor.shutdown(wait=True)
+
+
+def _concurrent_writer_during_marker_write(repo, monkeypatch, marker, writer):
+    """Run `writer` on a side thread when build.json is written with `marker` in the payload.
+
+    The half-second wait after starting the thread is the discriminator. Against an
+    unlocked read-modify-write the site holds no lock, so `writer` completes inside the
+    site's read-write window and the site's stale save then clobbers its effect. Under
+    the double lock `writer` blocks until the window closes and re-reads afterwards.
+    The caller joins the thread before asserting, so both effects must survive either way.
+    """
+    original_save = repo.save_build
+    state: dict = {"fired": False, "thread": None, "done": threading.Event()}
+
+    def guarded_save(build):
+        if marker in build and not state["fired"]:
+            state["fired"] = True
+
+            def run() -> None:
+                try:
+                    writer()
+                finally:
+                    state["done"].set()
+
+            state["thread"] = threading.Thread(target=run, daemon=True)
+            state["thread"].start()
+            state["done"].wait(timeout=0.5)
+        return original_save(build)
+
+    monkeypatch.setattr(repo, "save_build", guarded_save)
+    return state
+
+
+_TOPOLOGY_WRITE_MARKERS = [
+    "boundary_suspect_count",
+    "boundary_second_reader_count",
+    "topology_validation",
+    "source_unit_embedding_projection",
+    "memory_prefill",
+]
+
+
+@pytest.mark.parametrize("marker", _TOPOLOGY_WRITE_MARKERS)
+def test_topology_summary_write_survives_a_concurrent_cancel(
+    construction_env, monkeypatch, marker
+) -> None:
+    """Each construction-stage summary write holds the double lock against a cancel ack.
+
+    The real _construct_build_topology runs; when its write carrying `marker` is
+    attempted, a cancel lands concurrently. Pre-fix (no lock) the cancel ack commits
+    first and the site's stale snapshot overwrites it, so cancel_requested vanishes.
+    Post-fix the cancel waits for the site's window and re-reads, so both survive.
+    Segmentation, the suspect-count heuristic, and the optional document-intelligence
+    pass are stubbed to keep the drive focused on the write windows; a landed cancel
+    may legitimately unwind the pipeline with InterruptedError, which is tolerated.
+    """
+    repo, build_id, manager = construction_env
+    build = repo.get_build(build_id)
+    blocks = [
+        json.loads(line)
+        for line in repo.asset_blocks_path("a").read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    scope = BuildScope(
+        build=build,
+        asset=repo.get_asset("a"),
+        manifest=build.get("manifest") or {},
+        source_blocks=blocks,
+        semantic_blocks=blocks,
+        source_quality={},
+        source_scope_repair=False,
+    )
+    monkeypatch.setattr(
+        manager,
+        "_segment",
+        lambda *args, **kwargs: [{
+            "after_block_id": "b1", "decision": "split", "confidence": 1.0,
+            "changes": [], "source": "test", "boundary_kind": "semantic",
+            "semantic_boundary": True,
+        }],
+    )
+    monkeypatch.setattr(cbm, "annotate_boundary_suspects", lambda *args, **kwargs: 2)
+    monkeypatch.setattr(manager, "_run_document_intelligence", lambda *args, **kwargs: None)
+    state = _concurrent_writer_during_marker_write(
+        repo, monkeypatch, marker, lambda: manager.cancel(build_id)
+    )
+
+    try:
+        manager._construct_build_topology(build_id, {"memory_prefill": False}, False, scope)
+    except InterruptedError:
+        pass  # a landed cancel unwinds the pipeline; both writes must still survive
+
+    assert state["fired"], f"the {marker} write window never executed"
+    state["thread"].join(timeout=10)
+    stored = repo.get_build(build_id)
+    assert marker in stored
+    assert stored.get("cancel_requested") is True
+
+
+def test_source_illegibility_summary_survives_a_concurrent_cancel(
+    construction_env, monkeypatch
+) -> None:
+    """The trash-quality summary write holds the double lock against a cancel ack.
+
+    Same discrimination as the topology cases: pre-fix the cancel ack commits inside
+    the unlocked window and the site's stale snapshot overwrites it; post-fix both
+    writers' effects survive.
+    """
+    repo, build_id, manager = construction_env
+    records = repo.load_records(build_id)
+    state = _concurrent_writer_during_marker_write(
+        repo, monkeypatch, "trash_quality", lambda: manager.cancel(build_id)
+    )
+
+    manager._apply_source_illegibility(build_id, records, {}, {}, None)
+
+    assert state["fired"], "the trash_quality write window never executed"
+    state["thread"].join(timeout=10)
+    stored = repo.get_build(build_id)
+    assert "trash_quality" in stored
+    assert stored.get("cancel_requested") is True
+
+
+def test_settle_does_not_clobber_a_concurrent_record_checkpoint(
+    construction_env, monkeypatch
+) -> None:
+    """Settlement holds the repository lock under the manager lock against record writers.
+
+    Record-store writers (save_records and friends) hold only the repository lock, so
+    pre-fix a checkpoint committing inside settle's read-write window was reverted by
+    settle's stale snapshot. Post-fix the checkpoint waits for settle's window, and
+    its records_projection bumps survive alongside the settle request.
+    """
+    repo, build_id, manager = construction_env
+    records = repo.load_records(build_id)
+    before = int((repo.get_build(build_id).get("records_projection") or {}).get("revision") or 0)
+    state = _concurrent_writer_during_marker_write(
+        repo, monkeypatch, "metadata_settle_requested",
+        lambda: repo.save_records(build_id, records),
+    )
+
+    manager.settle_metadata_unresolved(build_id)
+
+    assert state["fired"], "the settle write never executed"
+    state["thread"].join(timeout=10)
+    stored = repo.get_build(build_id)
+    assert stored["metadata_settle_requested"] is True
+    # The concurrent checkpoint's dirty flip survived. Only the dirty=True flip
+    # increments the projection revision (the clean flip adds 0), so +1 is the
+    # bound one save_records contributes.
+    assert int((stored.get("records_projection") or {}).get("revision") or 0) >= before + 1
