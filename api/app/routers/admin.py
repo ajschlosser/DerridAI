@@ -237,7 +237,19 @@ async def _create_full_backup(
         pdf_corpus_source = pdf_corpus_repository.root
         pdf_corpus_backup = snapshot_root / "pdf-corpus"
         if pdf_corpus_source.exists():
-            shutil.copytree(pdf_corpus_source, pdf_corpus_backup, dirs_exist_ok=True)
+            # The Corpus Builder stage cache is disposable, rebuildable derived
+            # state (plan §4.10): a full backup must not carry a potentially
+            # multi-gigabyte cache, and a restore must not carry it into a
+            # possibly different instance. Same class as the large
+            # reinstallable artifacts the archive already excludes; the
+            # manifest notes declare the exclusion. A restored instance starts
+            # with a cold cache and recomputes until it repopulates.
+            shutil.copytree(
+                pdf_corpus_source,
+                pdf_corpus_backup,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("stage_cache"),
+            )
         pdf_corpus_inventory = pdf_corpus_repository.list_builds(offset=0, limit=100000)
 
         operation_snapshot = {
@@ -370,6 +382,12 @@ async def _create_full_backup(
                 (
                     "Installed Ollama model files, Docker images, and "
                     "application source images are not embedded in this archive."
+                ),
+                (
+                    "The Corpus Builder stage cache (rebuildable derived "
+                    "layers, not scholarly state) is excluded from this "
+                    "archive; a restored instance starts with a cold cache "
+                    "and recomputes until it repopulates."
                 ),
             ],
         }

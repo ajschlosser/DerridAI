@@ -866,6 +866,13 @@ class PdfCorpusBuildCreate(BaseModel):
     document_intelligence_profile: Literal["none", "general", "fiction", "scholarly"] = "scholarly"
     document_nlp_provider: Literal["auto", "spacy", "booknlp"] = "auto"
     document_nlp_include_events: bool = False
+    # Stage-cache policy (write-amplification plan §5): "reuse" consults the
+    # shared layer store automatically (cache-first default, decision 1);
+    # "scratch" recomputes every stage while still publishing its validated
+    # results (decision 2 — a read bypass, never a store replacement). The
+    # field persists verbatim into build.json; the bypass lives in the cache
+    # client, and the build monitor's reuse visibility reflects the policy.
+    stage_cache_policy: Literal["reuse", "scratch"] = "reuse"
     # Values for corpus-scoped schema fields, supplied before segmentation.
     work_metadata: dict[str, Any] = Field(default_factory=dict, max_length=60)
     # Reviewer-supplied document fields (title, document_author, ...) that detection on source load could not fill.

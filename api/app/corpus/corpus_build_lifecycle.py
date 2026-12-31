@@ -65,6 +65,7 @@ from .corpus_record_quality import iso_now
 from .corpus_review_actions import _serialize_record_mutation
 from .corpus_review_state import _sync_record_metadata_state
 from .corpus_reviewer_helpers import _human_touched
+from .stage_cache import invalidate_stage_cache_state
 
 
 def _same_label(a: Any, b: Any) -> bool:
@@ -287,15 +288,21 @@ class BuildLifecycleMixin:
         already clears them via reset_in_memory_state). Buffered build.json
         telemetry is derived state the same way once more: a flush landing
         after the restore would apply pre-restore values to restored builds,
-        so the buffers are cleared as well. Call this immediately after
-        replacing the tree; clearing the state only ever forces recomputation,
-        a reseed from disk, or a dropped (disposable) telemetry delta.
+        so the buffers are cleared as well. The Corpus Builder stage cache is
+        the same class of disposable derived state: a restore or destructive
+        reset replaces its store file under the live process, so the
+        in-memory access ledgers are cleared too — clearing only ever means a
+        colder cache and a forced reseed, never lost scholarship. Call this
+        immediately after replacing the tree; clearing the state only ever
+        forces recomputation, a reseed from disk, or a dropped (disposable)
+        telemetry delta.
         """
         self.repo.invalidate_record_write_tokens()
         self.invalidate_fingerprint_memos()
         with self._lock:
             self._llm_trace_stats.clear()
             self._telemetry_buffers.clear()
+        invalidate_stage_cache_state()
 
 
     def _mark_interrupted(self) -> None:

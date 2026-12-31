@@ -652,3 +652,44 @@ def test_a_broken_stage_cache_store_does_not_hide_the_others(stage_world):
     rows = {row["store_id"]: row for row in broken.overview()["stores"]}
     assert "error" in rows["corpus_stage_cache"]
     assert "error" not in rows["job_history"]
+
+
+# --- Build policy field and invalidation hook (plan §5, §4.8) -------------------------------
+
+
+def test_the_build_policy_field_defaults_to_reuse_and_validates():
+    """The create model carries the policy decision: reuse is the default, scratch the only alternative (§5)."""
+    from app.models import PdfCorpusBuildCreate
+    from pydantic import ValidationError
+
+    assert PdfCorpusBuildCreate(asset_id="a").stage_cache_policy == "reuse"
+    # exclude_none keeps defaulted fields, so the value persists verbatim.
+    dumped = PdfCorpusBuildCreate(asset_id="a", stage_cache_policy="scratch").model_dump(exclude_none=True)
+    assert dumped["stage_cache_policy"] == "scratch"
+    with pytest.raises(ValidationError):
+        PdfCorpusBuildCreate(asset_id="a", stage_cache_policy="whatever")
+
+
+def test_the_policy_field_lands_in_the_build_summary(tmp_path):
+    """create_build persists the policy verbatim, so every consumer reads the build's real policy."""
+    from app.corpus import corpus_builder as cb
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    build = repo.create_build({"asset_id": "a", "stage_cache_policy": "scratch"})
+    assert repo.get_build(build["build_id"])["stage_cache_policy"] == "scratch"
+
+
+def test_the_write_state_invalidation_hook_resets_stage_cache_ledgers(tmp_path):
+    """A restore or destructive reset replaces the store tree under the live process; the hook drops the ledgers (§4.8)."""
+    from app.corpus import corpus_builder as cb
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    try:
+        store = sc.get_stage_store(repo.root)
+        store.publish_batch([_entry("k1")])
+        store.record_access("build-x", "k1")
+        manager.invalidate_corpus_write_state()
+        assert store.flush_access("build-x") == 0  # the ledger was dropped by the hook
+    finally:
+        manager._executor.shutdown(wait=True)

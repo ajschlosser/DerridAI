@@ -1101,3 +1101,30 @@ def test_restored_current_pdf_is_served_then_cleared(
     assert body["pdf_available"] is False
     assert body["pdf"] == {}
     assert client.get("/api/admin/restore/current-pdf").status_code == 404
+
+
+@pytest.fixture()
+def seeded_stage_cache():
+    """The Corpus Builder stage-cache directory of the pdf-corpus domain."""
+    cache_dir = pdf_corpus_repository.root / "stage_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "layers-v1.sqlite3").write_bytes(b"disposable-layer-bytes")
+    yield cache_dir
+    shutil.rmtree(cache_dir, ignore_errors=True)
+
+
+@pytest.mark.integration
+def test_backup_excludes_the_stage_cache_and_declares_it(client, seeded_build, seeded_stage_cache):
+    """The archive still carries the corpus domain while omitting the disposable cache, and the manifest says so (§4.10)."""
+    response = _post_backup(client)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/zip")
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = archive.namelist()
+        # The corpus domain is still backed up...
+        assert any(name.startswith(f"pdf-corpus/builds/{BUILD_ID}/") for name in names)
+        # ...but the rebuildable cache is not, at any depth.
+        assert not any("stage_cache" in name for name in names)
+        manifest = json.loads(archive.read("manifest.json"))
+        notes = " ".join(manifest.get("notes") or [])
+        assert "stage cache" in notes.lower()
