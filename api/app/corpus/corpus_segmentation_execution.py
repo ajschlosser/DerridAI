@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any
 
 from ..concurrency import provider_limit
 from ..language_segmentation import profile_metadata
-from ..pipelines.corpus_segmentation import SegmentationSession
+from ..pipelines.corpus_segmentation import SEGMENTATION_FEATURE, SegmentationSession
 from .corpus_llm_helpers import _generation_options, _provider_roles, _stage_limits
 from .corpus_models import (
     SEGMENTATION_PROMPT_VERSION,
@@ -67,6 +67,126 @@ def _boundary_dimension_prompt_phrase(dimensions: tuple[str, ...]) -> str:
     return f"{', '.join(labels[:-1])}, or {labels[-1]}"
 
 
+# The fallback pair a transition receives when the batch did not answer it:
+# either the model omitted it or the whole call failed. Topology safety says a
+# boundary without an adjudication stays where it is; the entry records WHY it
+# is a fallback so the reuse gate can ask again later instead of treating the
+# fallback as an adjudicated result.
+_OMISSION_SOURCE = "deterministic_keep_after_omission"
+
+
+def _stable_pipeline_identity(request: dict[str, Any]) -> dict[str, Any] | None:
+    """The reuse-comparable subset of the segmentation pipeline's identity, or None.
+
+    A session identity also carries a per-run trace id and thread-local stage
+    paths, which change per pass and per call and are therefore excluded from
+    comparison. What the comparison binds is the part that says "the same
+    pipeline": feature, pipeline id, version, and resolved hash. None means the
+    pipeline could not be resolved on this pass. Segmentation has no
+    pipeline-independent mode, so None always means resolution failed: opening
+    a session (the same resolution) would fail, and the reuse gate treats every
+    cached decision as unverifiable — the pass's questions become its visible
+    classifier failures rather than silent cache hits.
+    """
+    try:
+        from ..pipelines.execution_resolution import resolve_execution_pipeline
+        from ..pipelines.models import PipelineDefinition
+        from ..pipelines.service import pipeline_hash
+
+        resolved = resolve_execution_pipeline(SEGMENTATION_FEATURE, request)
+        pipeline = PipelineDefinition.model_validate(resolved["pipeline"])
+        return {
+            "feature": SEGMENTATION_FEATURE,
+            "pipeline_id": pipeline.pipeline_id,
+            "pipeline_version": pipeline.version,
+            "pipeline_hash": str(resolved.get("pipeline_hash") or pipeline_hash(pipeline)),
+        }
+    except Exception:  # noqa: BLE001 - an unavailable pipeline is a runtime state, reported as failure below
+        return None
+
+
+def _boundary_chunk_entries(
+    chunk: list[tuple[dict[str, Any], str]],
+    results: dict[str, dict[str, Any]],
+    failure: str | None,
+    pipeline_identity: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Build the decision entries for one completed boundary chunk.
+
+    A transition the batch did not answer — omitted by the model, or lost to a
+    failed call — receives the deterministic KEEP fallback. The entry carries
+    the failure string or omission source so the reuse gate distinguishes a
+    real adjudication from a fallback that should be re-asked.
+    """
+    entries: dict[str, dict[str, Any]] = {}
+    for candidate, fingerprint in chunk:
+        bid = str(candidate["after_block_id"])
+        pair = results.get(bid) or {
+            "after_block_id": bid,
+            "decision": "keep",
+            "confidence": 0.0,
+            "changes": [],
+            "source": _OMISSION_SOURCE,
+        }
+        entries[bid] = {
+            "pair": pair,
+            "failure": failure,
+            "fingerprint": fingerprint,
+            "pipeline": pipeline_identity,
+        }
+    return entries
+
+
+def _boundary_decision_reusable(
+    cached: Any,
+    fingerprint: str,
+    current_pipeline: dict[str, Any] | None,
+) -> bool:
+    """Whether a cached boundary decision may be reused instead of re-asked.
+
+    Reuse requires an adjudicated result of the current pipeline:
+
+    - the fingerprint matches (prompt version, evidence text, model, knobs);
+    - the decision did not fail — a provider failure was not an adjudication,
+      and reusing it would silently settle a boundary (CORE-ID-014);
+    - the transition was not omitted — a successful batch that skipped a
+      transition stored a deterministic KEEP fallback; a retry could yield a
+      real decision, so omissions are re-asked like failures;
+    - the pipeline identity matches — a decision adjudicated under a different
+      pipeline (id, version, or resolved hash) is not evidence about this
+      pipeline's behavior. When the pipeline is unresolvable on this pass,
+      equivalence cannot be established at all: no cached decision is reused
+      (an unverifiable cache hit would silently settle a boundary as if the
+      current pipeline had adjudicated it), and the questions become the
+      pass's visible classifier failures instead.
+    """
+    if not isinstance(cached, dict):
+        return False
+    if cached.get("fingerprint") != fingerprint:
+        return False
+    pair = cached.get("pair")
+    if not isinstance(pair, dict):
+        return False
+    if cached.get("failure"):
+        return False
+    if pair.get("source") == _OMISSION_SOURCE:
+        return False
+    if current_pipeline is None:
+        # Segmentation has no pipeline-independent mode, so None always means
+        # resolution failed on this pass. Every cached decision is therefore
+        # unverifiable evidence: it joins the pending set, which surfaces as
+        # the same visible failure an unresolvable pipeline produces with
+        # nothing cached. Entries are preserved, so a later pass whose
+        # pipeline resolves again can still reuse them.
+        return False
+    stored = cached.get("pipeline")
+    if not isinstance(stored, dict):
+        return False
+    if any(stored.get(key) != value for key, value in current_pipeline.items()):
+        return False
+    return True
+
+
 class BuildSegmentationExecutionMixin:
     """Mixin members declared here exist on PdfCorpusBuildManager, not on this mixin itself.
 
@@ -76,6 +196,7 @@ class BuildSegmentationExecutionMixin:
 
     if TYPE_CHECKING:
         repo: Any
+        _lock: Any
 
         def _append_warning(self, build_id: str, message: str) -> None: ...
         def _cancelled(self, build_id: str) -> bool: ...
@@ -493,9 +614,15 @@ Return one decision for the exact boundary id. `signals` should contain compact 
         llm_keep_count=budget_skipped
         batch_call_count=0
         classifier_failures=0
+        omitted_transitions=0
 
         # Reuse only provenance-compatible local decisions. The fingerprint binds
         # the prompt version, evidence text, model, and relevant generation knobs.
+        # Failed, omitted, pipeline-mismatched, and unverifiable decisions (the
+        # pipeline is unresolvable on this pass, so no equivalence can be
+        # established) are never reused: they join the pending set on this pass
+        # (subject to the budget below).
+        current_pipeline=_stable_pipeline_identity(request)
         pending=[]
         for candidate in llm_candidates:
             i=int(candidate["index"])
@@ -505,7 +632,7 @@ Return one decision for the exact boundary id. `signals` should contain compact 
                 left,right,request,manifest=manifest
             )
             cached=decisions.get(bid)
-            if isinstance(cached,dict) and cached.get("fingerprint")==fingerprint and isinstance(cached.get("pair"),dict):
+            if _boundary_decision_reusable(cached,fingerprint,current_pipeline):
                 pair=cached["pair"]
                 if pair.get("decision")=="split" and float(pair.get("confidence") or 0)>=threshold:
                     accepted.append({**candidate,**pair,"source":"cached_local_classifier"}); llm_split_count+=1
@@ -536,7 +663,7 @@ Return one decision for the exact boundary id. `signals` should contain compact 
                 for offset in range(0, len(pending), batch_size)
             ]
 
-            def run_chunk(chunk: list[tuple[dict[str, Any], str]]) -> tuple[dict[str, dict[str, Any]], str | None, dict[str, Any]]:
+            def run_chunk(chunk: list[tuple[dict[str, Any], str]]) -> tuple[dict[str, dict[str, Any]], str | None]:
                 if self._cancelled(build_id):
                     raise InterruptedError("Corpus build cancelled")
                 batch = [item[0] for item in chunk]
@@ -549,7 +676,23 @@ Return one decision for the exact boundary id. `signals` should contain compact 
                     session=session,
                     boundary_dimensions=segmentation_dimensions_for_profile(profile),
                 )
-                return results, failure, session.identity() if session is not None else {}
+                # Commit on arrival: this chunk's decisions become durable as soon
+                # as its call completes, not after every chunk has been collected.
+                # A crash mid-pass therefore loses only in-flight work; every
+                # durably committed result is never repeated. The repository lock
+                # spans mutation AND serialization of the shared decisions dict,
+                # so two workers completing concurrently cannot interleave one's
+                # dict mutation with the other's serialization.
+                entries = _boundary_chunk_entries(
+                    chunk, results, failure, session.identity() if session is not None else {}
+                )
+
+                def commit() -> dict[str, Any]:
+                    decisions.update(entries)
+                    return {"decisions": decisions}
+
+                self.repo.commit_checkpoint(build_id, "local_boundary_state", commit)
+                return results, failure
 
             workers = min(
                 len(chunks),
@@ -565,35 +708,40 @@ Return one decision for the exact boundary id. `signals` should contain compact 
             else:
                 chunk_results = [run_chunk(chunk) for chunk in chunks]
 
-            # Provider completion order is intentionally ignored. Cache/checkpoint
-            # decisions and topology progress are applied in source/batch order.
-            for chunk, (results, failure, pipeline_identity) in zip(chunks, chunk_results):
+            # Provider completion order is intentionally ignored for topology:
+            # decisions were committed durably as each chunk completed, above,
+            # and this loop only applies them. Out-of-order completion changes
+            # what became durable first, never the order in which records are
+            # constructed.
+            for chunk, (results, failure) in zip(chunks, chunk_results):
                 batch = [item[0] for item in chunk]
                 batch_call_count += 1
                 if failure:
                     classifier_failures += len(batch)
                     self._increment_metric(build_id, "local_boundary_classifier_failures", len(batch))
-                for candidate, fingerprint in chunk:
+                else:
+                    omitted = sum(1 for item in batch if str(item.get("after_block_id") or "") not in results)
+                    if omitted:
+                        # An omission was silent until now: a successful batch
+                        # that skipped a transition left a deterministic KEEP
+                        # with no signal. Counted like a failure so the contract
+                        # miss stays visible (CORE-ID-014).
+                        omitted_transitions += omitted
+                        self._increment_metric(build_id, "local_boundary_classifier_omissions", omitted)
+                for candidate in batch:
                     bid = str(candidate["after_block_id"])
                     pair = results.get(bid) or {
                         "after_block_id": bid,
                         "decision": "keep",
                         "confidence": 0.0,
                         "changes": [],
-                        "source": "deterministic_keep_after_omission",
-                    }
-                    decisions[bid] = {
-                        "pair": pair,
-                        "failure": failure,
-                        "fingerprint": fingerprint,
-                        "pipeline": pipeline_identity,
+                        "source": _OMISSION_SOURCE,
                     }
                     if pair.get("decision") == "split" and float(pair.get("confidence") or 0) >= threshold:
                         accepted.append({**candidate, **pair, "source": "local_batch_classifier"})
                         llm_split_count += 1
                     else:
                         llm_keep_count += 1
-                self.repo.save_checkpoint(build_id, "local_boundary_state", {"decisions": decisions})
                 completed += len(chunk)
                 self._update(
                     build_id,
@@ -634,34 +782,44 @@ Return one decision for the exact boundary id. `signals` should contain compact 
         review_map={(str(i.get("after_block_id") or ""),str(i.get("next_block_id") or ""),str(i.get("kind") or "")):i for i in boundary_reviews}
         boundary_reviews=list(review_map.values())
 
-        build=self.repo.get_build(build_id)
-        build.update({
-            "segmentation_blocked":False,
-            "segmentation_unresolved_regions":boundary_reviews[:500],
-            "segmentation_boundary_reviews":boundary_reviews[:500],
-            "boundary_review_count":len(boundary_reviews),
-            "segmentation_failed_windows":0,"segmentation_total_windows":0,"segmentation_recovered_windows":0,
-            "segmentation_degraded":bool(boundary_reviews),
-            "boundary_candidate_count":len(candidates),"boundary_count":len(accepted),
-            "provisional_boundary_count":len(provisional),
-            "size_optimized_boundary_count":int(normalization_metrics.get("size_optimized_splits") or 0),
-            "absolute_safety_boundary_count":int(normalization_metrics.get("absolute_safety_splits") or 0),
-            "long_exception_record_count":int(normalization_metrics.get("long_exception_records") or 0),
-            "record_sizing_policy":sizing_policy,
-            "segmentation_language_profile":profile_metadata(
-                language,
-                "\n".join(str(block.get("text") or "") for block in blocks[:8]),
-            ),
-            "boundary_deterministic_split_count":deterministic_split_count,
-            "boundary_deterministic_keep_count":deterministic_keep_count,
-            "boundary_llm_adjudication_count":len(llm_candidates),
-            "boundary_llm_batch_call_count":batch_call_count,
-            "boundary_llm_split_count":llm_split_count,
-            "boundary_llm_keep_count":llm_keep_count,
-            "boundary_budget_skipped_count":budget_skipped,
-            "boundary_classifier_failure_count":classifier_failures,
-        })
-        self.repo.save_build(build)
+        # The end-of-pass summary is a build.json read-modify-write, and an HTTP
+        # cancel/pause/provider-switch during segmentation is a designed concurrent
+        # operation: an unlocked snapshot could clobber the concurrent writer's
+        # durable flags — or be clobbered by it — the same stale-snapshot class the
+        # operation methods serialize. Hold the same manager+repository double lock
+        # as _update across read-mutate-write. The language profile is pure string
+        # work, computed outside the lock to keep the critical section to the write.
+        language_profile=profile_metadata(
+            language,
+            "\n".join(str(block.get("text") or "") for block in blocks[:8]),
+        )
+        with self._lock, self.repo._lock:
+            build=self.repo.get_build(build_id)
+            build.update({
+                "segmentation_blocked":False,
+                "segmentation_unresolved_regions":boundary_reviews[:500],
+                "segmentation_boundary_reviews":boundary_reviews[:500],
+                "boundary_review_count":len(boundary_reviews),
+                "segmentation_failed_windows":0,"segmentation_total_windows":0,"segmentation_recovered_windows":0,
+                "segmentation_degraded":bool(boundary_reviews),
+                "boundary_candidate_count":len(candidates),"boundary_count":len(accepted),
+                "provisional_boundary_count":len(provisional),
+                "size_optimized_boundary_count":int(normalization_metrics.get("size_optimized_splits") or 0),
+                "absolute_safety_boundary_count":int(normalization_metrics.get("absolute_safety_splits") or 0),
+                "long_exception_record_count":int(normalization_metrics.get("long_exception_records") or 0),
+                "record_sizing_policy":sizing_policy,
+                "segmentation_language_profile":language_profile,
+                "boundary_deterministic_split_count":deterministic_split_count,
+                "boundary_deterministic_keep_count":deterministic_keep_count,
+                "boundary_llm_adjudication_count":len(llm_candidates),
+                "boundary_llm_batch_call_count":batch_call_count,
+                "boundary_llm_split_count":llm_split_count,
+                "boundary_llm_keep_count":llm_keep_count,
+                "boundary_budget_skipped_count":budget_skipped,
+                "boundary_classifier_failure_count":classifier_failures,
+                "boundary_classifier_omission_count":omitted_transitions,
+            })
+            self.repo.save_build(build)
         self.repo.save_checkpoint(build_id,"boundaries_partial",accepted)
         if boundary_reviews:
             self._append_warning(build_id,f"Corpus topology contains {len(boundary_reviews)} demonstrated provenance hazard(s) requiring boundary review. Ordinary uncertainty has already resolved conservatively to KEEP.")

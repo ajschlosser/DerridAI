@@ -77,5 +77,7 @@ web/sdk/dist/
 # Native CLI build artifacts; release/repo binaries are promoted intentionally.
 dist/
 
-# Local scratch and planning notes; machine-local, never committed.
+# Local scratch, planning notes, and machine-local instruction files
+# (e.g. AGENTS.md.local); never committed.
 .local/
+*.local

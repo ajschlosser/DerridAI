@@ -93,15 +93,19 @@ class OperationsMixin:
         Mechanically a cancellation that the run loop records as ``paused`` rather than
         ``cancelled``; resume is the same for both.
         """
-        build = self.repo.get_build(build_id)
-        if build.get("status") not in {"queued", "running"}:
-            raise ValueError("Only a running build can be paused.")
-        with self._lock:
+        # Read-modify-write under the same manager+repository double lock as
+        # _update. A snapshot read outside that lock could interleave with a
+        # concurrent terminal/telemetry write and clobber it (or be clobbered),
+        # so the pause flags are set against the current on-disk state.
+        with self._lock, self.repo._lock:
+            build = self.repo.get_build(build_id)
+            if build.get("status") not in {"queued", "running"}:
+                raise ValueError("Only a running build can be paused.")
             self._cancel.add(build_id)
-        build["cancel_requested"] = True
-        build["pause_requested"] = True
-        self.repo.save_build(build)
-        return build
+            build["cancel_requested"] = True
+            build["pause_requested"] = True
+            self.repo.save_build(build)
+            return build
 
 
     def discard_build(self, build_id: str) -> dict[str, Any]:
@@ -151,22 +155,28 @@ class OperationsMixin:
         HTTP 200. While work unwinds, expose an explicit cancelling stage instead
         of leaving the UI apparently frozen on the previous stage.
         """
-        build = self.repo.get_build(build_id)
-        with self._lock:
+        # Read-modify-write under the same manager+repository double lock as
+        # _update. Reading the build outside that lock and writing it back after
+        # could resurrect a stale, non-terminal status over a concurrent terminal
+        # write (the build finished while cancel held only a stale snapshot). The
+        # in-memory flag and the durable flags are set together against current
+        # state so the HTTP-200-means-durable contract holds.
+        with self._lock, self.repo._lock:
             self._cancel.add(build_id)
-        if build.get("status") in {"queued", "running"}:
-            build["cancel_requested"] = True
-            build["cancel_requested_at"] = build.get("cancel_requested_at") or iso_now()
-            if not build.get("stage_before_cancel"):
-                build["stage_before_cancel"] = build.get("stage")
-            build["stage"] = "cancelling"
-            operation = build.get("metadata_operation")
-            if isinstance(operation, dict) and operation.get("state") in {"queued", "running"}:
-                operation = dict(operation)
-                operation["state"] = "cancelling"
-                build["metadata_operation"] = operation
-            self.repo.save_build(build)
-        return build
+            build = self.repo.get_build(build_id)
+            if build.get("status") in {"queued", "running"}:
+                build["cancel_requested"] = True
+                build["cancel_requested_at"] = build.get("cancel_requested_at") or iso_now()
+                if not build.get("stage_before_cancel"):
+                    build["stage_before_cancel"] = build.get("stage")
+                build["stage"] = "cancelling"
+                operation = build.get("metadata_operation")
+                if isinstance(operation, dict) and operation.get("state") in {"queued", "running"}:
+                    operation = dict(operation)
+                    operation["state"] = "cancelling"
+                    build["metadata_operation"] = operation
+                self.repo.save_build(build)
+            return build
 
 
     @_serialize_record_mutation

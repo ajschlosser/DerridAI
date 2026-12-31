@@ -81,7 +81,11 @@ const description = computed(() => i18n.t("pdf_corpus.segmentation_telemetry_hel
       </template>
     </dl>
     <p
-      v-if="Number(props.budgetSkipped || 0) > 0 || Number(props.classifierFailures || 0) > 0"
+      v-if="
+        Number(props.budgetSkipped || 0) > 0 ||
+        Number(props.classifierFailures || 0) > 0 ||
+        Number(props.classifierOmissions || 0) > 0
+      "
       class="telemetry-note"
     >
       <span v-if="Number(props.budgetSkipped || 0) > 0">{{
@@ -90,6 +94,11 @@ const description = computed(() => i18n.t("pdf_corpus.segmentation_telemetry_hel
       <span v-if="Number(props.classifierFailures || 0) > 0">{{
         i18n.tf("pdf_corpus.boundary_failures_kept", {
           count: Number(props.classifierFailures || 0),
+        })
+      }}</span>
+      <span v-if="Number(props.classifierOmissions || 0) > 0">{{
+        i18n.tf("pdf_corpus.boundary_omissions_kept", {
+          count: Number(props.classifierOmissions || 0),
         })
       }}</span>
     </p>

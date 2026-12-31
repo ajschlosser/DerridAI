@@ -390,6 +390,9 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # Model calls in flight per build, so the UI can say what it is waiting for instead of showing a frozen bar.
         self._llm_inflight: dict[str, dict[int, dict[str, Any]]] = {}
         self._llm_call_sequence = 0
+        # Per-build LLM trace journal counters (event count, byte count, start count) so
+        # appends stay O(1) and the retention caps bind without reading the journal.
+        self._llm_trace_stats: dict[str, dict[str, Any]] = {}
         self._loaded_models_cache: tuple[float, str, set[str]] = (0.0, "", set())
         self._provider_epoch: dict[str, int] = {}  # bumped whenever a build's provider is switched, so a running pass can notice
         self._mark_interrupted()
@@ -582,8 +585,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # ever loads this file — persisting it wrote a multi-megabyte
             # artifact per build that nothing consumed. The build-level summary
             # below is what the UI reads.
-            build = self.repo.get_build(build_id)
-            build["document_intelligence"] = {
+            di_summary = {
                 "status": analysis.get("status"),
                 "profile": analysis.get("profile"),
                 "selected_provider": analysis.get("selected_provider"),
@@ -604,8 +606,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 "stale": bool(analysis.get("stale")),
                 "analysis_id": analysis_id,
             }
-            build["semantic_content_graph"] = semantic_graph.get("summary") or {}
-            self.repo.save_build(build)
+            graph_summary = semantic_graph.get("summary") or {}
+            # Read-modify-write under the double lock (see _update): this summary
+            # write must not clobber a concurrent telemetry/metadata write, nor be
+            # clobbered by one.
+            with self._lock, self.repo._lock:
+                build = self.repo.get_build(build_id)
+                build["document_intelligence"] = di_summary
+                build["semantic_content_graph"] = graph_summary
+                self.repo.save_build(build)
             for warning in analysis.get("warnings") or []:
                 self._append_warning(build_id, str(warning))
             return analysis
@@ -635,8 +644,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 build_id,
                 f"Document intelligence was unavailable; corpus work continued without it ({exc}).",
             )
-            build = self.repo.get_build(build_id)
-            build["document_intelligence"] = {
+            unavailable = {
                 "status": "unavailable",
                 "profile": str(request.get("document_intelligence_profile") or "scholarly"),
                 "selected_provider": str(request.get("document_nlp_provider") or "auto"),
@@ -644,9 +652,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 "document_context_epoch": context_epoch,
                 "analysis_id": analysis_id,
             }
-            self.repo.save_checkpoint(build_id, "document_intelligence", build["document_intelligence"])
-            self.repo.save_build(build)
-            return dict(build["document_intelligence"])
+            # save_checkpoint carries its own per-build lock; call it outside the
+            # repository lock so checkpoint admission is never nested inside it.
+            self.repo.save_checkpoint(build_id, "document_intelligence", unavailable)
+            # Read-modify-write under the double lock (see _update) so this summary
+            # cannot clobber a concurrent write.
+            with self._lock, self.repo._lock:
+                build = self.repo.get_build(build_id)
+                build["document_intelligence"] = unavailable
+                self.repo.save_build(build)
+            return dict(unavailable)
 
     def rerun_document_intelligence(self, build_id: str) -> dict[str, Any]:
         """Recompute text-bound annotations and the graph after review/text changes."""
@@ -2449,13 +2464,18 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             if bool(request.get("auto_clean_text", False)):
                 cleanup_rules = request.get("text_cleanup_rules") or sorted(TEXT_CLEANUP_RULES)
                 cleanup_report = apply_automatic_text_cleanup(records, cleanup_rules, [current_build.get("manifest", {}).get(key) for key in ("title", "short_title", "original_title")])
-                current_build = self.repo.get_build(build_id)
-                current_build["text_cleanup"] = cleanup_report
-                self.repo.save_build(current_build)
+                # Read-modify-write under the double lock (see _update) so the
+                # cleanup report cannot clobber a concurrent write. The cleanup
+                # itself runs on Records outside the lock.
+                with self._lock, self.repo._lock:
+                    current_build = self.repo.get_build(build_id)
+                    current_build["text_cleanup"] = cleanup_report
+                    self.repo.save_build(current_build)
             else:
-                current_build = self.repo.get_build(build_id)
-                current_build["text_cleanup"] = {"enabled": False, "rules": [], "records_changed": 0, "changes": 0, "removed_lines": 0}
-                self.repo.save_build(current_build)
+                with self._lock, self.repo._lock:
+                    current_build = self.repo.get_build(build_id)
+                    current_build["text_cleanup"] = {"enabled": False, "rules": [], "records_changed": 0, "changes": 0, "removed_lines": 0}
+                    self.repo.save_build(current_build)
             # Persist deterministic records before any metadata call. A provider
             # failure can therefore never discard successful segmentation work.
             self.repo.save_records(build_id, records)

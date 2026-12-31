@@ -1305,11 +1305,28 @@ class PdfCorpusRepository:
     def save_checkpoint(self, build_id: str, name: str, payload: Any) -> None:
         # Order: repository then checkpoint. Never reacquire repository while
         # holding checkpoint admission. Canonical Record writers are unchanged.
+        self.commit_checkpoint(build_id, name, lambda: payload)
+
+    def commit_checkpoint(self, build_id: str, name: str, mutate: Callable[[], Any]) -> None:
+        """Write a checkpoint whose payload is produced inside the same lock as the write.
+
+        ``mutate`` runs under the per-build checkpoint lock that also guards the
+        file write, so a caller that mutates shared in-memory state and serializes
+        it does both atomically with respect to other committers. Boundary-decision
+        workers use this: the decisions dict is shared by every chunk future of a
+        pass, and without the pairing one worker's serialization could iterate the
+        dict while another inserts a key ("dictionary changed size during
+        iteration"), losing the first worker's committed-looking work.
+
+        Lock order matches ``save_checkpoint``: repository, then checkpoint. The
+        caller's mutation must not block on anything that needs those locks.
+        """
         with self._lock:
             self._read_build_snapshot(build_id)
             lock = self._checkpoint_locks.setdefault(build_id, threading.RLock())
             lock.acquire()
         try:
+            payload = mutate()
             _json_write(self.build_checkpoint_path(build_id, name), payload)
             if name == "document_intelligence":
                 system_store.mark_semantic_map_dirty(build_id, reason="document_intelligence_checkpoint")
@@ -1320,6 +1337,99 @@ class PdfCorpusRepository:
         self.get_build(build_id)
         payload = _json_read(self.build_checkpoint_path(build_id, name), default)
         return _migrate_status_vocabulary(payload) if payload is not default else payload
+
+    def llm_trace_journal_path(self, build_id: str) -> Path:
+        return self.root / "builds" / build_id / "checkpoints" / "llm_trace.jsonl"
+
+    def llm_trace_journal_exists(self, build_id: str) -> bool:
+        return self.llm_trace_journal_path(build_id).exists()
+
+    def append_llm_trace_event(self, build_id: str, event: dict[str, Any]) -> int:
+        """Append one diagnostic trace event as a single JSON line; return the file's byte growth.
+
+        The trace is build-local administrator diagnostics, not canonical scholarly state.
+        Each event is one append to a file opened in append mode, serialized by the caller
+        (the build lifecycle's manager lock), so no whole-file read-modify-write is needed
+        per event. The line is flushed so subsequent readers see it; a power loss may lose
+        the trace tail.
+
+        A crash mid-append can leave the file ending in a partial line with no newline.
+        Appending straight onto that tail would merge the damaged fragment with the new
+        event into one physical line, and the reader would discard both. So before writing,
+        the append checks the final byte (a one-byte read of the file end, so appends stay
+        O(1)) and, when the tail is unterminated, first writes a single newline that
+        terminates it. A tail that was a complete event missing only its newline is thereby
+        preserved; a genuinely truncated tail — including one cut mid-UTF-8 sequence — stays
+        malformed and the reader skips it. The returned byte count covers the repair byte,
+        so callers' size accounting stays exact. Compaction, when the caps force one,
+        rewrites the file atomically.
+        """
+        path = self.llm_trace_journal_path(build_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
+        data = line.encode("utf-8")
+        repaired = 0
+        with path.open("ab+") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            if size:
+                handle.seek(size - 1)
+                # A serialized JSON line contains no raw newline except its terminator
+                # (the writer escapes control characters), so an unterminated tail is
+                # always the single damaged final line — there is nothing earlier to
+                # inspect or preserve beyond leaving those bytes untouched.
+                if handle.read(1) != b"\n":
+                    repaired = 1
+                    handle.write(b"\n")
+            handle.write(data)
+            handle.flush()
+        return len(data) + repaired
+
+    def read_llm_trace_journal(self, build_id: str) -> list[dict[str, Any]]:
+        """Read journal events in append order; a torn final line is ignored.
+
+        The framing delimiter is the newline character and nothing else. ``str.splitlines``
+        must not be used here: it also splits on U+2028, U+2029, and U+0085, which the
+        writer emits literally inside JSON strings (``ensure_ascii=False``). DerridAI
+        processes multilingual material, so those characters are realistic content;
+        splitting on them would shred one valid event into unparseable fragments.
+        """
+        path = self.llm_trace_journal_path(build_id)
+        if not path.exists():
+            return []
+        events: list[dict[str, Any]] = []
+        text = path.read_text(encoding="utf-8", errors="replace")
+        for line in text.split("\n"):
+            if not line.strip():
+                continue
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                # A crash mid-append can leave a partial final line. Everything before it
+                # is intact; the diagnostic tail is expendable by contract.
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+        return events
+
+    def compact_llm_trace_journal(self, build_id: str, keep: list[dict[str, Any]]) -> None:
+        """Atomically rewrite the journal, keeping exactly `keep` events in order."""
+        path = self.llm_trace_journal_path(build_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+        tmp = Path(tmp_name)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                for event in keep:
+                    handle.write(json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n")
+                handle.flush()
+                os.fsync(handle.fileno())
+            _atomic_replace(tmp, path)
+        finally:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
 
     def create_build(self, payload: dict[str, Any]) -> dict[str, Any]:
         build_id = f"build-{uuid.uuid4().hex[:16]}"
