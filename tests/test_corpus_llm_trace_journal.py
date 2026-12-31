@@ -690,15 +690,22 @@ def test_repeated_recovery_and_compaction_keep_framing_and_counters(tmp_path: Pa
     _finish(manager, build_id, f"{build_id}:2", raw_response="{}")
     assert manager._llm_trace_stats[build_id]["bytes"] == path.stat().st_size
 
-    # Compaction over the recovered journal (cap binds) keeps the framing clean
-    # and the intact events; the torn tail is gone.
+    # Compaction over the recovered journal (cap binds) rewrites the file. The
+    # torn fragment was never a parseable event — the reader skips it under any
+    # framing — so asserting its bytes are gone is what distinguishes "compaction
+    # ran and serialized only the selected events" from "compaction never rewrote
+    # anything" (which would leave the fragment on disk). Without this assertion
+    # the test cannot tell a real cleanup from no cleanup at all.
     monkeypatch.setattr(cbl, "LLM_TRACE_CALL_CAP", 2)
     _start(manager, build_id, f"{build_id}:3")
-    text = path.read_text(encoding="utf-8")
-    assert text.endswith("\n")
-    events = repo.read_llm_trace_journal(build_id)
-    assert events
-    assert all(event.get("call_id") != "x" for event in events)
+    raw = path.read_bytes()
+    assert b'{"epoch":"x","call_id":"' not in raw  # the rewrite dropped the torn tail
+    assert raw.endswith(b"\n")  # clean framing
+    call_ids = {event["call_id"] for event in repo.read_llm_trace_journal(build_id)}
+    # Intact events survive: the in-flight call is never evicted, and the newest
+    # completed call is kept down to the watermark (cap 2 → watermark 1).
+    assert f"{build_id}:3" in call_ids
+    assert f"{build_id}:2" in call_ids
 
 
 @pytest.mark.parametrize("character", ["\u2028", "\u2029", "\u0085"])

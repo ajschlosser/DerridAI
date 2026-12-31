@@ -494,7 +494,7 @@ class JournalWriteCounter:
     ``calls_ever_observed`` is the pre-eviction call count. Updates take a lock, so
     concurrent provider operations cannot silently lose instrumentation updates.
     Wrapping is filtered per build_id: stacking counters on one shared repository
-    (the repeat scenario) cannot mix two builds' volumes.
+    (the repeat scenario) cannot mix two builds' volumes or failure counts.
     """
 
     def __init__(self) -> None:
@@ -527,8 +527,13 @@ class JournalWriteCounter:
             try:
                 written = original_append(build_id, event)
             except Exception:
-                with counter._lock:
-                    counter.append_failures += 1
+                # Attribute the failure only to this counter's build: stacked
+                # counters (the repeat scenario) must not record another build's
+                # failure, so the isolation the docstring claims covers failures
+                # too, not just volumes.
+                if build_id == counter._build_id:
+                    with counter._lock:
+                        counter.append_failures += 1
                 raise
             if build_id != counter._build_id:
                 return written
@@ -549,8 +554,11 @@ class JournalWriteCounter:
             try:
                 result = original_compact(build_id, keep)
             except Exception:
-                with counter._lock:
-                    counter.compaction_failures += 1
+                # Per-build attribution, as for appends: a stacked counter records
+                # only its own build's compaction failures.
+                if build_id == counter._build_id:
+                    with counter._lock:
+                        counter.compaction_failures += 1
                 raise
             if build_id != counter._build_id:
                 return result

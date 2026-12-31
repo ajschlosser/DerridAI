@@ -383,6 +383,38 @@ def test_two_builds_on_one_repo_keep_separate_counters(tmp_path):
     assert summary_b["retained_journal_bytes"] == repo.llm_trace_journal_path(build_b).stat().st_size
 
 
+def test_failure_attribution_is_per_build(tmp_path):
+    """A failed write counts only against the counter for the build that failed it.
+
+    The isolation stacked counters claim must cover failures, not just volumes: a
+    failed append or compaction for build B is recorded by B's counter alone, while
+    A's counter stays at zero even though its wrapper is in the call chain.
+    """
+    repo = harness.cb.PdfCorpusRepository(tmp_path / "repo")
+    build_a = _build(repo, "build-a")
+    build_b = _build(repo, "build-b")
+    counter_a = harness.JournalWriteCounter()
+    counter_a.wrap_repo(repo, build_a)
+    counter_b = harness.JournalWriteCounter()
+    counter_b.wrap_repo(repo, build_b)  # stacked on top of counter_a's wrapper
+
+    # A successful append to build A is counted by counter_a alone.
+    repo.append_llm_trace_event(build_a, {"kind": "start", "call_id": "a1", "epoch": "e1"})
+    # A failed append for build B (unserializable event): only counter_b records it.
+    with pytest.raises(TypeError):
+        repo.append_llm_trace_event(build_b, {"kind": "start", "bad": object()})
+    # A failed compaction for build B: likewise only counter_b records it.
+    with pytest.raises(TypeError):
+        repo.compact_llm_trace_journal(build_b, [{"kind": "start", "bad": object()}])
+
+    summary_a = counter_a.summary()
+    summary_b = counter_b.summary()
+    assert summary_a["appends"] == 1
+    assert summary_a["append_failures"] == 0 and summary_a["compaction_failures"] == 0
+    assert summary_b["appends"] == 0
+    assert summary_b["append_failures"] == 1 and summary_b["compaction_failures"] == 1
+
+
 def test_legacy_checkpoint_entries_are_not_counted_as_journal_writes(tmp_path):
     """Legacy trace data stays out of the journal write accounting when it is read."""
     repo = harness.cb.PdfCorpusRepository(tmp_path / "repo")
