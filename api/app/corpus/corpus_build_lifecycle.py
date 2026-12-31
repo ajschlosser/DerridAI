@@ -246,7 +246,7 @@ class BuildLifecycleMixin:
         def invalidate_fingerprint_memos(self) -> None: ...
         def _update(self, build_id: str, **changes: Any) -> dict[str, Any]: ...
         def _increment_metric(self, build_id: str, key: str, amount: int = 1) -> None: ...
-        def _rewrite_and_validate(self, build_id: str, records: list[dict[str, Any]], *, persist_records: bool = True) -> dict[str, Any]: ...
+        def _validate_record_states(self, build: dict[str, Any], records: list[dict[str, Any]]) -> None: ...
         def _profile_for(self, build_id: str) -> dict[str, Any]: ...
         def _schema_for(self, build_id: str) -> Any: ...
         def _run(self, build_id: str, request: dict[str, Any], resume: bool = False) -> None: ...
@@ -1107,40 +1107,52 @@ class BuildLifecycleMixin:
 
     @_serialize_record_mutation
     def _autonomous_settle(self, build_id: str, policy: AutonomousPolicy) -> dict[str, Any]:
-        records = self.repo.load_records(build_id)
+        """Settle eligible Records as bounded deltas, validating against committed rows.
+
+        Settlement used to rewrite the whole record store from a snapshot taken
+        before the loop. It now routes through the delta reconcile path (plan W4):
+        the callback receives the current database rows — not a stale snapshot —
+        settles the eligible subset, and then runs the document-wide validation
+        against the full row list, because the build aggregates are derived from
+        every Record. Validation inside the callback is what keeps the settlement
+        summary and the publication-time recomputation from disagreeing: untouched
+        Records that validation syncs are committed too (the diff is computed
+        against the captured rows), and the build summary is saved only after the
+        Records commit, so a failing summary save never hides committed Records.
+        A concurrent external commit retries the pass against fresh rows.
+        """
         profile = self._profile_for(build_id)
-        filled_total = accepted = 0
-        decision_total = 0
+        filled_total = accepted = decision_total = record_count = 0
         exceptions: list[dict[str, Any]] = []
-        for record in records:
-            if str(record.get("review_disposition") or "") in {"accepted", "rejected"} or _human_touched(record):
-                continue  # a person already decided this record
-            outcome = settle_record(record, policy)
-            filled_total += len(outcome["filled"])
-            decision_total += len(outcome.get("decisions") or [])
-            _sync_record_metadata_state(record, profile)
-            ok, reasons = may_accept(record)
-            if policy.accept_records and ok:
-                record["review_disposition"] = "accepted"
-                record["accepted"] = True
-                record["rejected"] = False
-                record["needs_review"] = False
-                record["review_reason"] = ""
-                record["accepted_by"] = "autonomous"
-                record["acceptance_mode"] = "autonomous"
-                record["acceptance_actor_kind"] = "policy"
-                record["autonomous_decision"] = {
-                    "at": iso_now(),
-                    "actor_kind": "autonomous_policy",
-                    "policy": policy.public(),
-                    "filled": outcome["filled"],
-                    "decisions": outcome.get("decisions") or [],
-                    "settled_fields": [f["field"] for f in outcome["filled"]],
-                }
-                record["record_revision"] = int(record.get("record_revision") or 1) + 1
-                accepted += 1
-            else:
-                if outcome.get("decisions"):
+        base: dict[str, Any] = {}
+        build: dict[str, Any] = {}
+
+        def settle_and_validate(records: list[dict[str, Any]]) -> None:
+            nonlocal base, build, filled_total, accepted, decision_total, record_count, exceptions
+            # A retry re-runs this callback; every counter restarts with the capture.
+            filled_total = accepted = decision_total = 0
+            record_count = len(records)
+            exceptions = []
+            with self._lock:
+                base = self.repo.get_build(build_id)
+            # Validation mutates the build copy; `base` must stay the captured
+            # snapshot so the current-state check compares against it.
+            build = json.loads(json.dumps(base))
+            for record in records:
+                if str(record.get("review_disposition") or "") in {"accepted", "rejected"} or _human_touched(record):
+                    continue  # a person already decided this record
+                outcome = settle_record(record, policy)
+                filled_total += len(outcome["filled"])
+                decision_total += len(outcome.get("decisions") or [])
+                _sync_record_metadata_state(record, profile)
+                ok, reasons = may_accept(record)
+                if policy.accept_records and ok:
+                    record["review_disposition"] = "accepted"
+                    record["accepted"] = True
+                    record["rejected"] = False
+                    record["needs_review"] = False
+                    record["review_reason"] = ""
+                    record["accepted_by"] = "autonomous"
                     record["acceptance_mode"] = "autonomous"
                     record["acceptance_actor_kind"] = "policy"
                     record["autonomous_decision"] = {
@@ -1148,14 +1160,39 @@ class BuildLifecycleMixin:
                         "actor_kind": "autonomous_policy",
                         "policy": policy.public(),
                         "filled": outcome["filled"],
-                        "decisions": outcome["decisions"],
+                        "decisions": outcome.get("decisions") or [],
                         "settled_fields": [f["field"] for f in outcome["filled"]],
-                        "accepted": False,
                     }
-                exceptions.append({"record_id": record.get("record_id"), "reasons": (reasons or [item["reason"] for item in outcome["left"]] or ["left for review by policy"])[:6]})
-        self._rewrite_and_validate(build_id, records)
+                    record["record_revision"] = int(record.get("record_revision") or 1) + 1
+                    accepted += 1
+                else:
+                    if outcome.get("decisions"):
+                        record["acceptance_mode"] = "autonomous"
+                        record["acceptance_actor_kind"] = "policy"
+                        record["autonomous_decision"] = {
+                            "at": iso_now(),
+                            "actor_kind": "autonomous_policy",
+                            "policy": policy.public(),
+                            "filled": outcome["filled"],
+                            "decisions": outcome["decisions"],
+                            "settled_fields": [f["field"] for f in outcome["filled"]],
+                            "accepted": False,
+                        }
+                    exceptions.append({"record_id": record.get("record_id"), "reasons": (reasons or [item["reason"] for item in outcome["left"]] or ["left for review by policy"])[:6]})
+            self._validate_record_states(build, records)
+
+        def committed() -> None:
+            # The summary must not revert the projection state the delta write
+            # just committed: a stale snapshot would carry the pre-flip value.
+            build["records_projection"] = self.repo.get_build(build_id).get("records_projection")
+            self.repo.save_build(build)
+
+        self.repo.reconcile_records(
+            build_id, settle_and_validate, optimistic=True, coordination_lock=self._lock,
+            is_current=lambda: self.repo.get_build(build_id) == base, on_commit=committed,
+        )
         return {
-            "records": len(records),
+            "records": record_count,
             "fields_filled": filled_total,
             "decisions": decision_total,
             "accepted": accepted,
