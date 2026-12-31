@@ -28,9 +28,14 @@ How: runs real manager/repository code against synthetic blocks in a temporary c
 `chat_complete` replaced by an instrumented stub that answers every structured schema the build
 uses, counts calls, and measures prompt/response volume. Persistence is measured by wrapping the
 repository's JSON writer (every build.json / checkpoint / records.jsonl write is captured with its
-serialized size), the record-store methods, and the manager's stage transitions. No real inference,
-no network, no production stores. DI analysis is stubbed with a structurally representative
-payload; the DI size figures are a synthetic structural estimate, not a real-model measurement.
+serialized size), the record-store methods, and the manager's stage transitions. The append-only
+LLM trace journal bypasses the JSON writer funnel, so its two writers are wrapped directly:
+lifetime append, tail-repair, and compaction volumes are each counted exactly once, because
+retained size alone cannot show write volume once compaction evicts. `--journal-benchmark N` adds
+a bounded synthetic trace workload (no provider, no segmentation) that demonstrates the retention
+watermark keeps journal rewrites rare. No real inference, no network, no production stores. DI
+analysis is stubbed with a structurally representative payload; the DI size figures are a
+synthetic structural estimate, not a real-model measurement.
 
 Usage (from the repository root, with the project virtualenv active):
 
@@ -54,6 +59,7 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -460,6 +466,136 @@ class PersistenceCounter:
         }
 
 
+class JournalWriteCounter:
+    """Count the LLM trace journal's actual production persistence operations, byte-exactly.
+
+    The journal bypasses PersistenceCounter's `_json_write` funnel: it appends single
+    lines and occasionally rewrites atomically when a retention cap binds. Retained
+    file size alone (what `_trace_summary` measures) cannot show lifetime write volume,
+    because compaction evicts — a scenario that appended 342 calls into a 250-call cap
+    looks identical on disk to one that appended 187. This counter wraps the
+    repository's two journal writers and accounts every byte exactly once:
+
+    - ``append_bytes``: successful event-line bytes, serialized with the writer's own
+      options (``ensure_ascii=False``, compact separators, framing newline). The
+      wrapper re-serializes the event it just handed the writer with those same
+      options, so the number is the writer's number — never an estimate from a
+      differently configured serializer.
+    - ``repair_bytes``: tail-repair newlines the writer emits after a torn tail (the
+      crash-recovery framing). The writer returns total file growth; subtracting the
+      event line's bytes isolates the repair byte exactly. Only nonzero after a
+      crash-damaged tail; a clean measurement run produces none.
+    - ``compaction_bytes``: the logical bytes each compaction rewrite asked the OS to
+      write (kept events, same exact serialization).
+
+    Failed attempts are counted separately and never as successes: the original's
+    exception propagates before any success is counted. Counts are cumulative for
+    the build's lifetime — they include calls compaction later evicts, so
+    ``calls_ever_observed`` is the pre-eviction call count. Updates take a lock, so
+    concurrent provider operations cannot silently lose instrumentation updates.
+    Wrapping is filtered per build_id: stacking counters on one shared repository
+    (the repeat scenario) cannot mix two builds' volumes.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._path: Path | None = None
+        self._build_id: str | None = None
+        self.appends = 0
+        self.append_bytes = 0
+        self.repair_bytes = 0
+        self.compactions = 0
+        self.compaction_bytes = 0
+        self.append_failures = 0
+        self.compaction_failures = 0
+        self.events_ever_appended = 0
+        self.calls_ever_observed = 0
+
+    @staticmethod
+    def _event_line_bytes(event: dict[str, Any]) -> int:
+        """The writer's own serialization of one event: compact separators plus the LF framing."""
+        return len(json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+
+    def wrap_repo(self, repo: cb.PdfCorpusRepository, build_id: str) -> None:
+        counter = self
+        self._build_id = build_id
+        self._path = repo.llm_trace_journal_path(build_id)
+        original_append = repo.append_llm_trace_event
+        original_compact = repo.compact_llm_trace_journal
+
+        def wrapped_append(build_id: str, event: dict[str, Any]) -> int:
+            try:
+                written = original_append(build_id, event)
+            except Exception:
+                with counter._lock:
+                    counter.append_failures += 1
+                raise
+            if build_id != counter._build_id:
+                return written
+            line = counter._event_line_bytes(event)
+            with counter._lock:
+                counter.appends += 1
+                counter.append_bytes += line
+                # The writer's return is the authority on file growth: event line
+                # plus any repair byte. The delta is 0 or 1 per torn tail; the
+                # floor guards the arithmetic, not a real failure mode.
+                counter.repair_bytes += max(0, written - line)
+                counter.events_ever_appended += 1
+                if event.get("kind") == "start":
+                    counter.calls_ever_observed += 1
+            return written
+
+        def wrapped_compact(build_id: str, keep: list[dict[str, Any]]) -> None:
+            try:
+                result = original_compact(build_id, keep)
+            except Exception:
+                with counter._lock:
+                    counter.compaction_failures += 1
+                raise
+            if build_id != counter._build_id:
+                return result
+            size = sum(counter._event_line_bytes(event) for event in keep)
+            with counter._lock:
+                counter.compactions += 1
+                counter.compaction_bytes += size
+            return result
+
+        # setattr through a loop variable (the pattern PersistenceCounter.wrap_repo
+        # uses): the attribute names are fixed, but a constant-argument setattr
+        # trips ruff B010, and dynamic-name setattr is what mypy accepts for
+        # shadowing a bound method on an instance.
+        for name, wrapper in (
+            ("append_llm_trace_event", wrapped_append),
+            ("compact_llm_trace_journal", wrapped_compact),
+        ):
+            setattr(repo, name, wrapper)
+
+    def summary(self) -> dict[str, Any]:
+        retained = self._path.stat().st_size if self._path is not None and self._path.exists() else 0
+        total = self.append_bytes + self.repair_bytes + self.compaction_bytes
+        return {
+            "appends": self.appends,
+            "append_bytes": self.append_bytes,
+            "repair_bytes": self.repair_bytes,
+            "compactions": self.compactions,
+            "compaction_bytes": self.compaction_bytes,
+            "append_failures": self.append_failures,
+            "compaction_failures": self.compaction_failures,
+            "events_ever_appended": self.events_ever_appended,
+            "calls_ever_observed": self.calls_ever_observed,
+            "total_journal_write_bytes": total,
+            "retained_journal_bytes": retained,
+            # Journal rewrite overhead: total logical journal write bytes per byte
+            # originally appended. A zero denominator (no appends) is reported as
+            # None, never guessed.
+            "rewrite_overhead_ratio": round(total / self.append_bytes, 4) if self.append_bytes else None,
+            # Cumulative-to-retained: total lifetime journal writes per retained
+            # byte at measurement end. The retained size is a snapshot and is
+            # never added into the cumulative volume above.
+            "cumulative_to_retained_ratio": round(total / retained, 4) if retained else None,
+        }
+
+
 def _build_dir_for(repo: cb.PdfCorpusRepository, build_id: str) -> Path:
     return Path(repo.build_path(build_id)).parent
 
@@ -474,17 +610,26 @@ def _persisted_sizes(build_dir: Path) -> dict[str, int]:
 
 
 def _trace_summary(repo: cb.PdfCorpusRepository, build_id: str) -> dict[str, Any]:
-    """Trace volume from the append-only journal, plus any legacy checkpoint entries.
+    """Retained trace volume: what the journal holds at measurement end, plus legacy entries.
 
     The journal (llm_trace.jsonl) is append-only: single-line appends do not flow
-    through the _json_write rewrite funnel, so PersistenceCounter does not see them;
-    this summary is the plan I0 "trace byte volumes" measurement. A build that
-    straddles the I1 change also has a legacy llm_trace checkpoint; its entries are
-    counted separately.
+    through the _json_write rewrite funnel, so PersistenceCounter does not see them.
+    Everything here is a retained-size snapshot — the file as it stands now. Lifetime
+    write volume (appends, tail-repair bytes, compaction rewrites, and the ratios
+    between them) is a different measurement, because compaction evicts: that is
+    JournalWriteCounter's job, reported alongside this summary under
+    ``trace.journal_writes``. A build that straddles the I1 change also has a legacy
+    llm_trace checkpoint; its entries are counted separately.
     """
     events = repo.read_llm_trace_journal(build_id)
     journal_path = repo.llm_trace_journal_path(build_id)
-    event_sizes = [len(json.dumps(event, ensure_ascii=False).encode("utf-8")) + 1 for event in events]
+    # The writer's own serialization: compact separators plus the LF framing, so the
+    # distribution describes production line sizes exactly (default json.dumps
+    # separators would overestimate every event with spaces after "," and ":").
+    event_sizes = [
+        len(json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+        for event in events
+    ]
     calls = len({(str(event.get("epoch") or ""), str(event.get("call_id") or "")) for event in events})
     summary: dict[str, Any] = {
         "journal_events": len(events),
@@ -615,6 +760,8 @@ def run_build(
     transitions = counter.wrap_stage_tracking(manager)
     counter.install()
     counter.wrap_repo(repo)
+    journal_counter = JournalWriteCounter()
+    journal_counter.wrap_repo(repo, build_id)
     original_chat = cbm.chat_complete
     cbm.chat_complete = provider  # type: ignore[assignment]
 
@@ -646,12 +793,82 @@ def run_build(
         "stage_transitions": transitions,
         "persistence": counter.summary(),
         "provider": provider.summary(),
-        "trace": _trace_summary(repo, build_id),
+        "trace": {**_trace_summary(repo, build_id), "journal_writes": journal_counter.summary()},
         "di_checkpoint": _di_checkpoint_size(repo, build_id),
         "persisted_sizes": _persisted_sizes(build_path.parent),
         "warnings_count": len(final_build.get("warnings") or []),
         "warnings_sample": [str(w) for w in (final_build.get("warnings") or [])[:5]],
     }
+
+
+def run_journal_benchmark(calls: int, *, root: Path | None = None) -> dict[str, Any]:
+    """A bounded synthetic workload that pins the journal's compaction behavior.
+
+    Why: the scenario builds take minutes and their call counts depend on the
+    scenario mix. This benchmark drives the manager's trace methods directly — no
+    provider, no segmentation, no DI — for a fixed number of start/finish pairs with
+    deterministic prompt/response sizes in an isolated root. The retention watermark
+    must keep rewrites rare: roughly one compaction per (call cap - watermark)
+    calls, not one per call. Reports the same journal accounting as a scenario, plus
+    rewrites per 100 calls. Default caps: the call cap binds long before the 16 MiB
+    byte cap for this workload, which is the intended demonstration; the byte-cap
+    path is pinned by the harness test fixtures instead.
+    """
+    base = (
+        Path(root)
+        if root is not None
+        else Path(tempfile.mkdtemp(prefix="derridai-wa-journal-benchmark-", dir=str(_ENV_ROOT)))
+    )
+    repo = cb.PdfCorpusRepository(base / "repo")
+    build = repo.create_build(
+        {
+            "asset_id": ASSET_ID,
+            "source_sha256": f"synthetic-{ASSET_ID}",
+            "source_filename": ASSET_FILENAME,
+            "source_page_count": 1,
+            "source_block_count": 1,
+            "schema_version": cb.SCHEMA_VERSION,
+            "profile_id": cb.PROFILE_VERSION,
+            "profile_version": 2,
+            "provider": "ollama",
+            "model": "measurement-stub",
+            "request": {},
+            "warnings": [],
+        }
+    )
+    build_id = build["build_id"]
+    manager = cbm.PdfCorpusBuildManager(repo, max_workers=1)
+    counter = JournalWriteCounter()
+    counter.wrap_repo(repo, build_id)
+    started = time.monotonic()
+    try:
+        for index in range(calls):
+            manager._llm_trace_start(
+                build_id,
+                call_id=f"{build_id}:{index}",
+                schema_name="benchmark",
+                role="benchmark",
+                attempt=1,
+                provider="stub",
+                model="measurement-stub",
+                prompt=f"benchmark prompt {index}: " + "p" * 200,
+                response_schema={"type": "object"},
+                generation={},
+                max_tokens=100,
+            )
+            manager._llm_trace_finish(
+                build_id, f"{build_id}:{index}", raw_response='{"result": "ok"} ' + "r" * 200
+            )
+    finally:
+        manager._executor.shutdown(wait=True)
+    elapsed = time.monotonic() - started
+    summary = counter.summary()
+    summary["calls"] = calls
+    summary["elapsed_seconds"] = round(elapsed, 2)
+    summary["compactions_per_100_calls"] = (
+        round(summary["compactions"] * 100.0 / calls, 2) if calls else None
+    )
+    return summary
 
 
 def main() -> None:
@@ -666,6 +883,13 @@ def main() -> None:
         help="comma-separated subset of fresh,repeat,autonomous,faulty",
     )
     parser.add_argument("--fault-boundary-calls", type=int, default=3, help="K for the faulty scenario")
+    parser.add_argument(
+        "--journal-benchmark",
+        type=int,
+        default=0,
+        metavar="CALLS",
+        help="also run the bounded synthetic trace-journal benchmark with CALLS calls (0 disables)",
+    )
     args = parser.parse_args()
 
     blocks = _blocks(args.blocks, args.chars_per_block)
@@ -682,10 +906,27 @@ def main() -> None:
         "chars_per_block": args.chars_per_block,
         "max_workers": args.max_workers,
         "scenarios": {},
+        "measurement_boundary": {
+            "json_writes": (
+                "Logical application serialization bytes at the repository's JSON writer funnel "
+                "(build.json, checkpoints, records.jsonl, asset metadata): what the process asked "
+                "the OS to write. Not filesystem block accounting."
+            ),
+            "journal_writes": (
+                "Logical application serialization bytes at the trace journal writers: appended "
+                "event lines, tail-repair newlines, and compaction rewrites, each counted exactly "
+                "once at the production call site. Filesystem-visible block bytes and physical "
+                "device writes differ by filesystem and device behavior and are not measured here."
+            ),
+            "persisted_sizes": "Retained storage at measurement end (final on-disk file sizes) — a snapshot, never a write volume.",
+            "claim_limit": "No claim about physical SSD-write reduction follows from logical serialization counts alone.",
+        },
         "limitations": [
             "Instrumented stub provider: no real inference and no real model prompts. Call counts, prompt volume, and write patterns are real; semantic content is synthetic.",
             "DI checkpoint sizes are a structural synthetic estimate (representative entity/quotation volume per record), not a real-model measurement.",
             "Directory sizes are retained-size evidence only, never the sole evidence of reduced write amplification (plan §14).",
+            "Journal ratios: rewrite overhead = total logical journal write bytes / original append bytes; cumulative-to-retained = total logical journal write bytes / final retained journal bytes. A null ratio means a zero denominator (no appends, or an empty journal) — reported as null, never guessed.",
+            "Tail-repair newlines (crash-recovery framing) are counted separately from event appends; a clean measurement run produces none.",
             "max_workers=1 keeps write ordering deterministic; production concurrency changes interleaving but not per-event write counts.",
         ],
     }
@@ -753,6 +994,9 @@ def main() -> None:
                 raise SystemExit(f"unknown scenario: {name}")
     finally:
         cbm.analyze_document = original_analyze  # type: ignore[assignment]
+
+    if args.journal_benchmark > 0:
+        report["journal_benchmark"] = run_journal_benchmark(args.journal_benchmark)
 
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     if args.output:
