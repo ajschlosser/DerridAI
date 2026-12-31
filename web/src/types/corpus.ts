@@ -29,6 +29,7 @@ export interface CorpusSegmentationTelemetry {
   absoluteSafetySplits?: number;
   budgetSkipped?: number;
   classifierFailures?: number;
+  classifierOmissions?: number;
   reviewCount?: number;
 }
 

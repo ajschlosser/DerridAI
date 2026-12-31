@@ -69,6 +69,7 @@ const segmentation = computed(() => ({
   absoluteSafetySplits: props.build.absolute_safety_boundary_count || 0,
   budgetSkipped: props.build.boundary_budget_skipped_count || 0,
   classifierFailures: props.build.boundary_classifier_failure_count || 0,
+  classifierOmissions: props.build.boundary_classifier_omission_count || 0,
   reviewCount: props.build.boundary_review_count || 0,
 }));
 const unresolved = computed(

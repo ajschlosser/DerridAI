@@ -172,3 +172,65 @@ def test_transport_failure_uses_bounded_retry():
     assert result == {"answer": 3}
     assert len(calls) == 2
     assert "RETRY CORRECTION" in calls[1].prompt
+
+
+def test_interrupted_request_finishes_the_attempt_and_is_not_retried():
+    """Cancellation re-raises, but the started attempt still gets its finish callback.
+
+    Pairing contract: a consumer that records one entry per started attempt (the corpus
+    trace journal) must not be left with an unmatched start when the provider call is
+    cancelled mid-flight. The outcome carries the cancellation error and an empty raw
+    response (nothing was received); cancellation is never retried.
+    """
+    calls = []
+    started = []
+    finished = []
+
+    def request(context):
+        calls.append(context)
+        raise InterruptedError("cancelled by operator")
+
+    with pytest.raises(InterruptedError):
+        complete_structured_json(
+            request,
+            prompt="Return JSON.",
+            attempts=3,
+            on_attempt_start=started.append,
+            on_attempt_finish=finished.append,
+            sleep_fn=lambda _: None,
+        )
+
+    assert len(calls) == 1, "cancellation must not retry"
+    assert len(started) == 1
+    assert len(finished) == 1
+    outcome = finished[0]
+    assert isinstance(outcome.error, InterruptedError)
+    assert outcome.raw_response == ""
+    assert outcome.value is None
+    assert outcome.context.attempt == 1
+
+
+def test_interrupted_validation_finishes_the_attempt_with_the_raw_response():
+    """A cancellation during validation keeps the model's raw response on the outcome."""
+    finished = []
+
+    def request(context):
+        return '{"answer": 1}'
+
+    def validate(value):
+        raise InterruptedError("cancelled during validation")
+
+    with pytest.raises(InterruptedError):
+        complete_structured_json(
+            request,
+            prompt="Return JSON.",
+            validate=validate,
+            attempts=2,
+            on_attempt_finish=finished.append,
+            sleep_fn=lambda _: None,
+        )
+
+    assert len(finished) == 1
+    outcome = finished[0]
+    assert isinstance(outcome.error, InterruptedError)
+    assert outcome.raw_response == '{"answer": 1}'

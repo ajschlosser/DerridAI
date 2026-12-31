@@ -905,6 +905,7 @@ export interface CorpusBuild {
   boundary_llm_keep_count?: number;
   boundary_budget_skipped_count?: number;
   boundary_classifier_failure_count?: number;
+  boundary_classifier_omission_count?: number;
   boundary_second_reader_count?: number;
   boundary_second_reader_keep_count?: number;
   boundary_second_reader_move_count?: number;

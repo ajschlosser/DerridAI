@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import time
 import urllib.request
+import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -70,6 +71,141 @@ def _same_label(a: Any, b: Any) -> bool:
     return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
 
 
+# The LLM trace journal (llm_trace.jsonl) records one start event and one completion event
+# per model call; the reader joins them by (epoch, call_id). The join key needs the epoch
+# because call_id is "{build_id}:{sequence}" and the sequence restarts at every API
+# restart, so ids from different processes can collide inside one build's journal. The
+# epoch is generated once per process; events from a dead process' epoch are never joined
+# with a live process' calls, and an incomplete start from an older epoch reads as
+# "interrupted" rather than silently adopting a later completion.
+PROCESS_EPOCH = uuid.uuid4().hex
+
+# Diagnostic retention caps (plan §7 W3). The entry cap keeps the historical 250-call
+# horizon; the byte cap bounds prompt-heavy journals. Both are enforced at append time by
+# compacting only when over cap. Compaction evicts down to a lower watermark (three
+# quarters of the cap) rather than to the cap itself, so one rewrite buys a quarter-cap of
+# further appends before the next rewrite binds: without that gap, every append past the
+# cap would rewrite the whole journal — bounded, but per-event, which is exactly the
+# write amplification this increment removes. The byte default derives from the I0
+# baseline measurement of trace entry volumes (plan §14); calls are kilobyte-scale but
+# prompt-embedding entries carry rendered source text.
+LLM_TRACE_CALL_CAP = 250
+LLM_TRACE_BYTE_CAP = 16 * 1024 * 1024
+LLM_TRACE_KEEP_WATERMARK_FRACTION = 3 / 4
+
+
+def _join_trace_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Join journal events into the legacy per-call entry shape the diagnostics UI consumes.
+
+    Starts and completions pair within their own (epoch, call_id). An orphan completion
+    (no start in the same epoch) is ignored. A start without a completion reads as
+    "running" when its epoch is this process and "interrupted" otherwise — a call that
+    died with its process must stay visibly unfinished rather than look completed.
+    """
+    calls: list[dict[str, Any]] = []
+    index: dict[tuple[str, str], dict[str, Any]] = {}
+    for event in events:
+        kind = event.get("kind")
+        key = (str(event.get("epoch") or ""), str(event.get("call_id") or ""))
+        if kind == "start":
+            call = {"start": event, "completion": None}
+            calls.append(call)
+            index[key] = call
+        elif kind in ("complete", "failed"):
+            call = index.get(key)
+            if call is not None and call["completion"] is None:
+                call["completion"] = event
+    joined: list[dict[str, Any]] = []
+    for call in calls:
+        start = call["start"]
+        entry = {name: value for name, value in start.items() if name not in ("kind", "epoch")}
+        completion = call["completion"]
+        if completion is not None:
+            for name in ("raw_response", "validated_response", "finished_at"):
+                if completion.get(name) is not None:
+                    entry[name] = completion[name]
+            entry["error"] = completion.get("error")
+            entry["status"] = "failed" if completion.get("error") else "complete"
+        else:
+            entry["status"] = "running" if str(start.get("epoch") or "") == PROCESS_EPOCH else "interrupted"
+        joined.append(entry)
+    return joined
+
+
+def _select_trace_events_to_keep(
+    events: list[dict[str, Any]],
+    *,
+    current_epoch: str,
+    keep_call_watermark: int,
+    keep_byte_watermark: int,
+) -> list[dict[str, Any]]:
+    """Choose journal events to survive a compaction, newest completed calls first.
+
+    Triggering happens at the caps (the caller decides); this function evicts down to
+    the lower watermarks, so one compaction buys roughly a quarter-cap of appends
+    before the next one binds. Without the watermark gap, every append past the cap
+    would rewrite the whole journal — bounded, but not rare, which defeats the
+    purpose.
+
+    Keeps: the newest completed calls down to the watermarks, and every incomplete
+    start from the current process epoch (in-flight calls are bounded and must never
+    be evicted mid-call). Drops: completed calls beyond the watermarks (oldest
+    first), and incomplete starts from older epochs (their processes are gone; they
+    read as "interrupted" only until this compaction). Returns the kept events in
+    original order.
+    """
+    calls: list[dict[str, Any]] = []
+    index: dict[tuple[str, str], dict[str, Any]] = {}
+    for event in events:
+        kind = event.get("kind")
+        key = (str(event.get("epoch") or ""), str(event.get("call_id") or ""))
+        if kind == "start":
+            call = {"start": event, "completion": None}
+            calls.append(call)
+            index[key] = call
+        elif kind in ("complete", "failed"):
+            call = index.get(key)
+            if call is not None and call["completion"] is None:
+                call["completion"] = event
+
+    def event_bytes(call: dict[str, Any]) -> int:
+        return len(
+            json.dumps(call["start"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            + (
+                json.dumps(call["completion"], ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+                if call["completion"] is not None
+                else b""
+            )
+        )
+
+    completed = [call for call in calls if call["completion"] is not None]
+    running_current = [
+        call
+        for call in calls
+        if call["completion"] is None and str(call["start"].get("epoch") or "") == current_epoch
+    ]
+    # Start from the newest completed calls and walk backwards until a watermark binds.
+    kept_completed: list[dict[str, Any]] = []
+    retained_bytes = sum(event_bytes(call) for call in running_current)
+    for call in reversed(completed):
+        size = event_bytes(call)
+        if len(kept_completed) >= keep_call_watermark or (
+            retained_bytes + size > keep_byte_watermark and kept_completed
+        ):
+            break
+        kept_completed.append(call)
+        retained_bytes += size
+    keep_ids = {id(call) for call in kept_completed} | {id(call) for call in running_current}
+    keep: list[dict[str, Any]] = []
+    for call in calls:
+        if id(call) not in keep_ids:
+            continue
+        keep.append(call["start"])
+        if call["completion"] is not None:
+            keep.append(call["completion"])
+    return keep
+
+
 class BuildLifecycleMixin:
     """Mixin members declared here exist on PdfCorpusBuildManager, not on this mixin itself.
 
@@ -100,6 +236,7 @@ class BuildLifecycleMixin:
         _runtime_requests: dict[str, dict[str, Any]]
         _llm_inflight: dict[str, dict[int, dict[str, Any]]]
         _llm_call_sequence: int
+        _llm_trace_stats: dict[str, dict[str, Any]]
         _loaded_models_cache: tuple[float, str, set[str]]
         _provider_epoch: dict[str, int]
         _schemas: Any
@@ -132,19 +269,26 @@ class BuildLifecycleMixin:
         with self._lock:
             self._cancel.clear()
             self._runtime_requests.clear()
+            self._llm_trace_stats.clear()
 
     def invalidate_corpus_write_state(self) -> None:
-        """Forget write counters and fingerprint memos after an external tree replacement.
+        """Forget write counters, fingerprint memos, and trace counters after an external tree replacement.
 
         An administrative restore replaces the corpus tree on disk under this
         long-lived repository. The in-memory per-Record write counters and
         pass-learning fingerprint memos then describe content that no longer
         exists, and keeping them could let pre-restore derivations be reused
-        for restored Records. Call this immediately after replacing the tree;
-        clearing the state only ever forces recomputation.
+        for restored Records. The per-build LLM trace journal counters are
+        in-memory derivations of the journal file the same way: a restore
+        replaces that file, so the counters are cleared too (the nuke path
+        already clears them via reset_in_memory_state). Call this immediately
+        after replacing the tree; clearing the state only ever forces
+        recomputation or a reseed from disk.
         """
         self.repo.invalidate_record_write_tokens()
         self.invalidate_fingerprint_memos()
+        with self._lock:
+            self._llm_trace_stats.clear()
 
 
     def _mark_interrupted(self) -> None:
@@ -239,13 +383,18 @@ class BuildLifecycleMixin:
         reported metadata_concurrency metric follow the switch without restarting
         the build (see _effective_metadata_concurrency).
         """
-        build = self.repo.get_build(build_id)
-        if build.get("status") == "published":
-            raise ValueError("Published builds are immutable; create a new build instead.")
-        profile_id = str(request.get("provider_profile_id") or "").strip()
-        if not profile_id:
-            raise ValueError("Choose an LLM provider profile.")
-        with self._lock:
+        # The provider switch is a read-modify-write of build.json. Reading the
+        # build outside the lock and writing it back after could clobber a
+        # concurrent write (or be clobbered by one), so the read, the validation,
+        # and the merge all happen under the same manager+repository double lock
+        # as _update.
+        with self._lock, self.repo._lock:
+            build = self.repo.get_build(build_id)
+            if build.get("status") == "published":
+                raise ValueError("Published builds are immutable; create a new build instead.")
+            profile_id = str(request.get("provider_profile_id") or "").strip()
+            if not profile_id:
+                raise ValueError("Choose an LLM provider profile.")
             prior = dict(self._runtime_requests.get(build_id) or {})
             # Preserve corpus-build policy/budgets while replacing only provider
             # configuration and optional escalation provider.
@@ -488,10 +637,15 @@ class BuildLifecycleMixin:
 
     def _reopen_due_rechecks(self, build_id: str, records: list[dict[str, Any]], just_decided: dict[str, Any], profile: dict[str, Any]) -> None:
         """Count this decision, then reopen, blind, any earlier decision whose turn has come."""
-        build = self.repo.get_build(build_id)
-        count = int(build.get("human_decision_count") or 0) + 1
-        build["human_decision_count"] = count
-        self.repo.save_build(build)
+        # The decision count is a read-modify-write; take the same double lock as
+        # _update so a concurrent decision or telemetry write cannot lose this
+        # increment or be overwritten by it. The rest of this method touches
+        # records and the ledger, not build.json, so it stays outside the lock.
+        with self._lock, self.repo._lock:
+            build = self.repo.get_build(build_id)
+            count = int(build.get("human_decision_count") or 0) + 1
+            build["human_decision_count"] = count
+            self.repo.save_build(build)
         for record in records:
             scheduled = record.get("recheck_scheduled")
             if record is just_decided or not isinstance(scheduled, dict):
@@ -594,16 +748,25 @@ class BuildLifecycleMixin:
 
         Credentials and connection details are deliberately excluded. The trace is
         build-local provenance, not canonical scholarly evidence.
+
+        The journal is append-only: one start event per call, one completion event when
+        the call ends, joined by (epoch, call_id) at read time. No whole-file rewrite
+        happens per event; compaction runs only when the retention caps bind.
         """
         if not build_id or not call_id:
             return
+        # Preserve the legacy validation: a trace for a build that no longer exists must
+        # fail loudly here rather than recreate an orphan journal directory.
+        self.repo.get_build(build_id)
         generation_payload = (
             generation.model_dump(mode="json")
             if hasattr(generation, "model_dump")
             else {}
         )
-        entry = {
+        event = {
+            "epoch": PROCESS_EPOCH,
             "call_id": call_id,
+            "kind": "start",
             "schema_name": schema_name,
             "role": role,
             "attempt": attempt,
@@ -614,17 +777,75 @@ class BuildLifecycleMixin:
             "generation": generation_payload,
             "max_tokens": max_tokens,
             "started_at": iso_now(),
-            "status": "running",
         }
         with self._lock:
-            trace = self.repo.load_checkpoint(build_id, "llm_trace", [])
-            if not isinstance(trace, list):
-                trace = []
-            trace.append(entry)
-            # Keep enough history for book-scale builds without allowing an
-            # accidentally unbounded diagnostic checkpoint.
-            self.repo.save_checkpoint(build_id, "llm_trace", trace[-250:])
+            appended = self.repo.append_llm_trace_event(build_id, event)
+            self._note_trace_append(build_id, appended, started=True)
 
+    def _note_trace_append(self, build_id: str, appended_bytes: int, *, started: bool) -> None:
+        """Track journal size in memory so appends stay O(1) and caps bind without reads.
+
+        The per-build counters initialize lazily on first use in this process: one
+        journal read seeds the event count, start count, and byte size, so a resumed
+        build's retained history counts toward the caps instead of restarting the
+        count at zero. After that, appends are pure arithmetic until a cap binds.
+        """
+        stats = self._llm_trace_stats.get(build_id)
+        if stats is None:
+            # Seed from the journal. The read happens after the current event was
+            # appended, so the seed already includes it and the increment below is
+            # skipped on this path — otherwise the very first append would be
+            # double-counted and the cap would bind one event late.
+            events = self.repo.read_llm_trace_journal(build_id)
+            journal_path = self.repo.llm_trace_journal_path(build_id)
+            stats = {
+                "events": len(events),
+                "bytes": journal_path.stat().st_size if journal_path.exists() else 0,
+                "starts": sum(1 for event in events if event.get("kind") == "start"),
+            }
+            self._llm_trace_stats[build_id] = stats
+        else:
+            stats["events"] += 1
+            stats["bytes"] += appended_bytes
+            if started:
+                stats["starts"] += 1
+        if stats["starts"] > LLM_TRACE_CALL_CAP or stats["bytes"] > LLM_TRACE_BYTE_CAP:
+            self._compact_trace_journal(build_id)
+
+    def _compact_trace_journal(self, build_id: str) -> None:
+        """Rewrite the journal when a cap binds: bounded, rare, and never per event.
+
+        Runs under the manager lock (the caller holds it). Keeps the newest completed
+        calls down to the watermark (three quarters of the cap) and every in-flight
+        start of this process; drops older completed calls first and incomplete starts
+        from dead processes. The watermark gap means the next cap binding is roughly a
+        quarter-cap of appends away, so compaction stays rare even for builds that
+        outgrow the caps.
+        """
+        events = self.repo.read_llm_trace_journal(build_id)
+        watermark_calls = max(1, int(LLM_TRACE_CALL_CAP * LLM_TRACE_KEEP_WATERMARK_FRACTION))
+        watermark_bytes = max(1024, int(LLM_TRACE_BYTE_CAP * LLM_TRACE_KEEP_WATERMARK_FRACTION))
+        keep = _select_trace_events_to_keep(
+            events,
+            current_epoch=PROCESS_EPOCH,
+            keep_call_watermark=watermark_calls,
+            keep_byte_watermark=watermark_bytes,
+        )
+        if len(keep) == len(events):
+            return
+        self.repo.compact_llm_trace_journal(build_id, keep)
+        stats = self._llm_trace_stats.get(build_id)
+        if stats is not None:
+            stats["events"] = len(keep)
+            # Reset the start count to what the compacted journal actually holds.
+            # Leaving it at the pre-compaction value would re-trigger compaction on
+            # every following append — one rewrite per event, the very amplification
+            # this journal exists to avoid.
+            stats["starts"] = sum(1 for event in keep if event.get("kind") == "start")
+            stats["bytes"] = sum(
+                len(json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+                for event in keep
+            )
 
     def _llm_trace_finish(
         self,
@@ -637,28 +858,36 @@ class BuildLifecycleMixin:
     ) -> None:
         if not build_id or not call_id:
             return
+        # Same legacy validation as the start side: never write a journal for a build
+        # that no longer exists.
+        self.repo.get_build(build_id)
+        event = {
+            "epoch": PROCESS_EPOCH,
+            "call_id": call_id,
+            "kind": "failed" if error else "complete",
+            "raw_response": raw_response,
+            "validated_response": validated_response,
+            "error": error,
+            "finished_at": iso_now(),
+        }
         with self._lock:
-            trace = self.repo.load_checkpoint(build_id, "llm_trace", [])
-            if not isinstance(trace, list):
-                return
-            for entry in reversed(trace):
-                if isinstance(entry, dict) and entry.get("call_id") == call_id:
-                    if raw_response is not None:
-                        entry["raw_response"] = raw_response
-                    if validated_response is not None:
-                        entry["validated_response"] = validated_response
-                    entry["error"] = error
-                    entry["status"] = "failed" if error else "complete"
-                    entry["finished_at"] = iso_now()
-                    break
-            self.repo.save_checkpoint(build_id, "llm_trace", trace)
-
+            appended = self.repo.append_llm_trace_event(build_id, event)
+            self._note_trace_append(build_id, appended, started=False)
 
     def llm_trace(self, build_id: str) -> dict[str, Any]:
-        """Return build-local prompt/output provenance for the administrator UI."""
+        """Return build-local prompt/output provenance for the administrator UI.
+
+        Dual-read: a legacy `.json` checkpoint (written before the journal) stays readable,
+        and a build that straddles the change shows its legacy entries first, then the
+        journal's joined calls. The response shape is unchanged.
+        """
         self.repo.get_build(build_id)
-        trace = self.repo.load_checkpoint(build_id, "llm_trace", [])
-        items = trace if isinstance(trace, list) else []
+        items: list[dict[str, Any]] = []
+        legacy = self.repo.load_checkpoint(build_id, "llm_trace", [])
+        if isinstance(legacy, list):
+            items.extend(entry for entry in legacy if isinstance(entry, dict))
+        if self.repo.llm_trace_journal_exists(build_id):
+            items.extend(_join_trace_events(self.repo.read_llm_trace_journal(build_id)))
         return {"items": items, "total": len(items)}
 
 

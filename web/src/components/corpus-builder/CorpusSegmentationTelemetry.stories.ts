@@ -35,6 +35,7 @@ const meta = {
     absoluteSafetySplits: 0,
     budgetSkipped: 6,
     classifierFailures: 0,
+    classifierOmissions: 0,
     reviewCount: 0,
   },
 } satisfies Meta<typeof CorpusSegmentationTelemetry>;
@@ -43,5 +44,8 @@ type Story = StoryObj<typeof meta>;
 export const Typical: Story = {};
 export const RecoverableFailures: Story = {
   args: { classifierFailures: 3, llmSplits: 2, llmKeeps: 10, reviewCount: 0 },
+};
+export const OmittedTransitions: Story = {
+  args: { classifierOmissions: 2, llmSplits: 3, llmKeeps: 9, reviewCount: 0 },
 };
 export const ProvenanceHazard: Story = { args: { reviewCount: 1, provisionalSplits: 1 } };

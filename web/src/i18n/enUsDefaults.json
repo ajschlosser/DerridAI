@@ -2091,6 +2091,7 @@
   "pdf_corpus.boundary_budget_skipped": "{count} lower-value candidate(s) resolved to KEEP by the LLM budget.",
   "pdf_corpus.boundary_candidates": "Candidates",
   "pdf_corpus.boundary_failures_kept": "{count} classifier failure(s) resolved to KEEP.",
+  "pdf_corpus.boundary_omissions_kept": "{count} omitted transition(s) resolved to KEEP.",
   "pdf_corpus.boundary_review_required": "Review-required boundaries",
   "pdf_corpus.build_configuration": "Build configuration",
   "pdf_corpus.build_error": "Build error",

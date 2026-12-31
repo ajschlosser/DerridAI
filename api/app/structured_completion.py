@@ -209,6 +209,12 @@ def complete_structured_json[T](
     Timeouts are terminal by default because a hard read timeout normally
     consumed the caller's stage budget. Other transport failures are retried
     within the same bounded attempt count.
+
+    Every started attempt also finishes: ``on_attempt_finish`` receives exactly one
+    outcome per attempt that began, including attempts ended by cancellation
+    (``InterruptedError``, which is never retried). Consumers that pair attempts —
+    such as the corpus LLM trace journal — rely on this so a cancelled call never
+    leaves an unmatched start behind.
     """
 
     total_attempts = max(1, int(attempts))
@@ -265,7 +271,21 @@ def complete_structured_json[T](
 
         try:
             raw = request_once(context)
-        except InterruptedError:
+        except InterruptedError as exc:
+            # Cancellation is terminal and never retried, but this attempt already
+            # started: emit its completion before re-raising. Consumers that pair
+            # attempts (the corpus LLM trace journal) would otherwise hold a start
+            # with no completion forever — it reads as a running call that is gone
+            # and retention can never evict it. No response was received, so the
+            # outcome carries an empty raw response; failure_kind stays None because
+            # cancellation is not a model failure.
+            finish(
+                StructuredAttemptOutcome(
+                    context=context,
+                    raw_response="",
+                    error=exc,
+                )
+            )
             raise
         except Exception as exc:  # noqa: BLE001 - normalize provider-specific failures
             last_error = exc
@@ -328,7 +348,18 @@ def complete_structured_json[T](
 
         try:
             value = validate(parsed.value) if validate is not None else cast(T, parsed.value)
-        except InterruptedError:
+        except InterruptedError as exc:
+            # Same pairing contract as the request site above: the response arrived
+            # but validation was cancelled. Keep the raw response on the outcome so
+            # the trace still shows what the model produced.
+            finish(
+                StructuredAttemptOutcome(
+                    context=context,
+                    raw_response=last_raw,
+                    error=exc,
+                    repaired=parsed.repaired,
+                )
+            )
             raise
         except Exception as exc:  # noqa: BLE001 - caller validator defines its own error type
             last_error = exc
