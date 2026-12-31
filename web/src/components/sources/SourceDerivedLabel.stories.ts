@@ -31,4 +31,16 @@ export const SentenceRule: Story = {};
 export const GroupedParagraphs: Story = {
   args: { policy: { mode: "paragraph", per: 3 } },
 };
+export const GroupedSentences: Story = {
+  args: { policy: { mode: "sentence", per: 5 } },
+};
+export const CharacterWindows: Story = {
+  args: { policy: { mode: "chars", chars: 500 } },
+};
+export const AutomaticSegmentation: Story = {
+  args: { policy: { mode: "auto", max_chars: 800 } },
+};
+export const SentenceRuleWithLanguage: Story = {
+  args: { policy: { mode: "sentence", language: "fr" } },
+};
 export const WithoutPolicy: Story = { args: { policy: null } };

@@ -40,6 +40,8 @@ export interface SourceUnitPolicy {
   chars?: number;
   /** Group this many paragraphs or sentences into one unit (1 or absent = no grouping). */
   per?: number;
+  /** Longest paragraph kept whole in mode "auto"; longer paragraphs are divided into sentences. */
+  max_chars?: number;
 }
 
 export interface SourceUnitPreview {
