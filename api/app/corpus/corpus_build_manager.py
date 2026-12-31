@@ -4434,6 +4434,11 @@ is not permitted to see are filtered exactly as they are in the interactive revi
         build["progress"] = 1.0
         build["published_at"] = created_at
         build["finished_at"] = created_at
+        # The dirty-projection refresh above wrote records_projection state
+        # after this build copy was captured. Carry the on-disk state into the
+        # save so the refresh's cleared flag is not clobbered back to stale —
+        # the same guard the settlement and bounded-delta commits use.
+        build["records_projection"] = self.repo.get_build(build_id).get("records_projection")
         self.repo.save_build(build)
         note_resource_changed("corpus_records")
         return publication
