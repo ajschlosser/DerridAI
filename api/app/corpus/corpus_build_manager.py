@@ -42,6 +42,7 @@ import time
 import uuid
 import zipfile
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -3570,6 +3571,46 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         )
         return build
 
+    def _bounded_review_delta(
+        self,
+        build_id: str,
+        mutate: Callable[[list[dict[str, Any]]], None],
+    ) -> dict[str, Any]:
+        """Commit a bounded review mutation with document-wide validation (plan W4).
+
+        Interactive review edits change a few Records, but review invariants and
+        build aggregates are still derived over the whole list. The callback
+        mutates the current database rows in place and runs that validation
+        inside the callback — the placement the settlement reconciliation uses —
+        so untouched Records keep derived fields that agree with the build
+        summary the reviewer sees. Only rows that actually changed are
+        committed; the on-disk JSONL projection stays stale-but-flagged until an
+        explicit refresh completes it. Concurrent writers are handled by the
+        same optimistic retry discipline settlement uses, and the summary is
+        saved after the records commit, so a failing summary save stays visible
+        without hiding committed Records.
+        """
+        base: dict[str, Any] = {}
+        build: dict[str, Any] = {}
+
+        def validate_current(records: list[dict[str, Any]]) -> None:
+            nonlocal base, build
+            with self._lock:
+                base = self.repo.get_build(build_id)
+            build = json.loads(json.dumps(base))
+            mutate(records)
+            self._validate_record_states(build, records)
+
+        def committed() -> None:
+            build["records_projection"] = self.repo.get_build(build_id).get("records_projection")
+            self.repo.save_build(build)
+
+        self.repo.reconcile_records(
+            build_id, validate_current, optimistic=True, coordination_lock=self._lock,
+            is_current=lambda: self.repo.get_build(build_id) == base, on_commit=committed,
+        )
+        return build
+
     def _validate_record_states(self, build: dict[str, Any], records: list[dict[str, Any]]) -> None:
         """Derive validation and review state without performing durable writes."""
         automation_running = str(build.get("status") or "") in {"queued", "running"} and str(build.get("stage") or "") in {"enriching", "metadata_retry"}
@@ -4141,30 +4182,34 @@ is not permitted to see are filtered exactly as they are in the interactive revi
     def set_text_touchup_proposal_status(self, build_id: str, record_id: str, status: str) -> dict[str, Any]:
         if status not in {"pending_review", "dismissed"}:
             raise ValueError("Proposal status must be pending_review or dismissed.")
-        records = self.repo.load_records(build_id)
-        record = next((row for row in records if row.get("record_id") == record_id), None)
-        if record is None:
-            raise KeyError(record_id)
-        proposal = record.get("text_touchup_proposal")
-        if not isinstance(proposal, dict) or not proposal.get("proposed_text"):
-            raise ValueError("This record has no text touch-up proposal.")
-        proposal["status"] = status
-        proposal["updated_at"] = iso_now()
-        record["text_touchup_proposal"] = proposal
-        if status == "dismissed":
-            reasons = [
-                reason
-                for reason in record.get("metadata_attention_reasons") or []
-                if "text touch-up proposal" not in str(reason).casefold()
-            ]
-            record["metadata_attention_reasons"] = reasons
-            if not record.get("metadata_review_fields") and not record.get("metadata_incomplete_fields"):
-                record["metadata_needs_attention"] = False
-                record["needs_review"] = bool(record.get("source_quality_issues"))
-        else:
-            record["metadata_needs_attention"] = True
-            record["needs_review"] = True
-        self._rewrite_and_validate(build_id, records)
+
+        def apply_status(records: list[dict[str, Any]]) -> None:
+            # Guards and mutation judge the current rows, so a record that
+            # changed since the request started is judged on its current state.
+            record = next((row for row in records if row.get("record_id") == record_id), None)
+            if record is None:
+                raise KeyError(record_id)
+            proposal = record.get("text_touchup_proposal")
+            if not isinstance(proposal, dict) or not proposal.get("proposed_text"):
+                raise ValueError("This record has no text touch-up proposal.")
+            proposal["status"] = status
+            proposal["updated_at"] = iso_now()
+            record["text_touchup_proposal"] = proposal
+            if status == "dismissed":
+                reasons = [
+                    reason
+                    for reason in record.get("metadata_attention_reasons") or []
+                    if "text touch-up proposal" not in str(reason).casefold()
+                ]
+                record["metadata_attention_reasons"] = reasons
+                if not record.get("metadata_review_fields") and not record.get("metadata_incomplete_fields"):
+                    record["metadata_needs_attention"] = False
+                    record["needs_review"] = bool(record.get("source_quality_issues"))
+            else:
+                record["metadata_needs_attention"] = True
+                record["needs_review"] = True
+
+        self._bounded_review_delta(build_id, apply_status)
         return next(
             row for row in self.repo.load_records(build_id)
             if row.get("record_id") == record_id
@@ -4172,11 +4217,10 @@ is not permitted to see are filtered exactly as they are in the interactive revi
 
     @_serialize_record_mutation
     def save_text_touchup_proposal(self, build_id: str, record_id: str, proposal: dict[str, Any]) -> dict[str, Any]:
-        records = self.repo.load_records(build_id)
-        record = next((row for row in records if row.get("record_id") == record_id), None)
-        if record is None:
-            raise KeyError(record_id)
-        record["text_touchup_proposal"] = {
+        # The proposal payload comes from the caller, not the rows, so it is
+        # built once; an optimistic retry re-applies the same content to the
+        # current rows (a stable proposal_id across retries).
+        proposal_state: dict[str, Any] = {
             "proposal_id": str(proposal.get("proposal_id") or f"touchup-{uuid.uuid4().hex[:12]}"),
             "run_id": str(proposal.get("run_id") or ""),
             "status": "pending_review",
@@ -4189,13 +4233,20 @@ is not permitted to see are filtered exactly as they are in the interactive revi
             "created_at": iso_now(),
         }
         if isinstance(proposal.get("pipeline"), dict):
-            record["text_touchup_proposal"]["pipeline"] = dict(proposal["pipeline"])
-        record["needs_review"] = True
-        record["metadata_needs_attention"] = True
-        reasons = list(record.get("metadata_attention_reasons") or [])
-        reasons.append("An LLM text touch-up proposal is available for review; reviewed text remains unchanged until approved.")
-        record["metadata_attention_reasons"] = list(dict.fromkeys(reasons))[-50:]
-        self._rewrite_and_validate(build_id, records)
+            proposal_state["pipeline"] = dict(proposal["pipeline"])
+
+        def apply_proposal(records: list[dict[str, Any]]) -> None:
+            record = next((row for row in records if row.get("record_id") == record_id), None)
+            if record is None:
+                raise KeyError(record_id)
+            record["text_touchup_proposal"] = proposal_state
+            record["needs_review"] = True
+            record["metadata_needs_attention"] = True
+            reasons = list(record.get("metadata_attention_reasons") or [])
+            reasons.append("An LLM text touch-up proposal is available for review; reviewed text remains unchanged until approved.")
+            record["metadata_attention_reasons"] = list(dict.fromkeys(reasons))[-50:]
+
+        self._bounded_review_delta(build_id, apply_proposal)
         return next(row for row in self.repo.load_records(build_id) if row.get("record_id") == record_id)
 
     @_serialize_record_mutation

@@ -94,6 +94,7 @@ class EnrichmentRerunsMixin:
         def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool: ...
         def _rewrite_and_validate(self, build_id: str, records: list[dict[str, Any]], *, persist_records: bool = True) -> dict[str, Any]: ...
         def _reconcile_and_validate(self, build_id: str) -> dict[str, Any]: ...
+        def _bounded_review_delta(self, build_id: str, mutate: Callable[[list[dict[str, Any]]], None]) -> dict[str, Any]: ...
         def _allowed_fields(self, build_id: str) -> set[str]: ...
         def _refresh_workflow_fields(self, build: dict[str, Any]) -> dict[str, Any]: ...
         def _schema_for(self, build_id: str) -> MetadataSchema: ...
@@ -1001,6 +1002,9 @@ class EnrichmentRerunsMixin:
         rerun_request["_interactive_provider_override"] = True
         rerun_request["_capacity_priority"] = "foreground"
         index = records.index(target)
+        # The enrichment (a provider call) runs before the reconcile: the
+        # callback only replaces the target row's content with the enriched
+        # snapshot, so only that record is committed.
         self._enrich_record(
             target,
             build.get("manifest") or {},
@@ -1009,6 +1013,14 @@ class EnrichmentRerunsMixin:
             next_text=str(records[index + 1].get("text") or "") if index + 1 < len(records) else "",
             build_id=build_id,
         )
-        self._rewrite_and_validate(build_id, records)
+
+        def apply_rerun(rows: list[dict[str, Any]]) -> None:
+            row = next((candidate for candidate in rows if candidate.get("record_id") == record_id), None)
+            if row is None:
+                raise KeyError(record_id)
+            row.clear()
+            row.update(target)
+
+        self._bounded_review_delta(build_id, apply_rerun)
         note_record_metadata(build_id, record_id, "record_completed")
         return target
