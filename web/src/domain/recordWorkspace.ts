@@ -139,7 +139,18 @@ export function createRecordWorkspace(deps: Deps) {
     delete out.annotations;
     return cloneAuditValue(out);
   }
-  async function researcherCurrentRecord() {
+  /**
+   * The researcher's current record. `established`, when passed, receives whether
+   * the returned record object came from the server: an explicit "load newer"
+   * acknowledges only when it did, because a record the server no longer has
+   * falls back to a cached neighbour, and a stand-in is not the current data
+   * the reader asked for. The other callers re-derive the view from whatever is
+   * loaded and do not acknowledge.
+   */
+  async function researcherCurrentRecord(
+    options: { fresh?: boolean } = {},
+    established?: { serverFetched: boolean },
+  ) {
     try {
       await refreshServerAnnotations();
     } catch {
@@ -148,21 +159,34 @@ export function createRecordWorkspace(deps: Deps) {
     if (!state.activeStore) {
       try {
         await refreshStores();
-      } catch {
-        // Best effort: keep going with what we have.
+      } catch (exc) {
+        // Best effort normally — but a fresh read must not present "no records"
+        // when the store list itself failed: surface it so the reader sees the
+        // error and keeps the newer-data notice.
+        if (options.fresh) throw exc;
       }
       if (!state.activeStore) return null;
     }
     let id = state.researcherRecordId;
-    let record = researcherDbRecords().find(
-      (item: Any) => String(item._chroma_id || item.record_id || "") === String(id),
-    );
+    // A fresh read (an explicit "load newer") skips the merged cache and reads the
+    // server's current copy of the record on screen. A record the server no longer
+    // has falls through to the fallback below; any other fetch failure surfaces, so
+    // the reader keeps the newer-data notice instead of being shown a cached copy
+    // presented as current.
+    let record = options.fresh
+      ? null
+      : researcherDbRecords().find(
+          (item: Any) => String(item._chroma_id || item.record_id || "") === String(id),
+        );
+    let serverFetched = false;
     if (!record && id) {
       try {
         record = await api(
           `/api/stores/${encodeURIComponent(state.activeStore)}/records/${encodeURIComponent(id)}`,
         );
-      } catch {
+        serverFetched = true;
+      } catch (exc) {
+        if (options.fresh && Number((exc as Any).status) !== 404) throw exc;
         record = null;
       }
     }
@@ -178,11 +202,13 @@ export function createRecordWorkspace(deps: Deps) {
       id = String(record?._chroma_id || record?.record_id || "");
       state.researcherRecordId = id;
     }
+    if (established) established.serverFetched = serverFetched;
     return record;
   }
-  async function getRecordWorkspaceSnapshot() {
+  async function getRecordWorkspaceSnapshot(options: { fresh?: boolean } = {}) {
     if (isResearcher()) {
-      const record = await researcherCurrentRecord();
+      const established = { serverFetched: false };
+      const record = await researcherCurrentRecord(options, established);
       if (!record)
         return {
           available: false,
@@ -212,6 +238,10 @@ export function createRecordWorkspace(deps: Deps) {
       return {
         available: true,
         mode: "database",
+        // Whether this snapshot's record was established from the server. A
+        // fresh read that fell back to a cached neighbour says false; the view
+        // must not acknowledge a newer-data notice with it.
+        server_fetched: established.serverFetched,
         record: recordWorkspaceRecord(record),
         record_id: id,
         file_name: null,

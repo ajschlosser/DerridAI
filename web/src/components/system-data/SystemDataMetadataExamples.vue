@@ -60,6 +60,23 @@ const activeFilters = computed(() =>
 function t(key: string, fallback: string) {
   return i18n.t(key, fallback);
 }
+// The backlog banner used to blame the embedding provider for every refresh
+// failure, but a stale SQLite handle against a deleted database file fails the
+// same way in the logs and sent reviewers down the wrong path. Offer the
+// storage reading only for signatures that specifically name a persistence-
+// layer failure. Ordinary words such as "database", "locked", "disk" or
+// "permission denied" also appear in unrelated failures — an unavailable
+// remote database, a blocked request, a denied provider — and a hint that
+// pointed those at storage sent reviewers down the wrong path just the same.
+// The errno-qualified forms ("[Errno 13]", "[Errno 30]") name local filesystem
+// operations and cannot come from a remote provider.
+const STORAGE_FAILURE_PATTERN =
+  /unable to open database file|attempt to write a readonly database|database(?: table)? is locked|disk i\/o error|database disk image is malformed|database or disk is full|no space left on device|disk full|read-only file system|errno 13|errno 30/i;
+const looksLikeStorageFailure = computed(() =>
+  Object.values(page.value.projection_backlog?.errors ?? {}).some((message) =>
+    STORAGE_FAILURE_PATTERN.test(message),
+  ),
+);
 function valueText(value: unknown) {
   if (value === null || value === undefined || value === "") return "—";
   return typeof value === "string" ? value : JSON.stringify(value);
@@ -272,9 +289,17 @@ watch(
       <span>{{
         t(
           "runtime.system_metadata_backlog_help",
-          "Reviewed values are saved, but the example index could not be refreshed. Check that the embedding provider and its model are available.",
+          "Reviewed values are saved, but the example index could not be refreshed. The entries below name the scope and error of each failed refresh.",
         )
       }}</span>
+      <span v-if="looksLikeStorageFailure">
+        {{
+          t(
+            "runtime.system_metadata_backlog_storage_hint",
+            "Some of these errors look like storage failures — for example a stale database handle, a read-only file or a full disk — rather than an unavailable embedding provider. Check the database file, its permissions and the free disk space before changing provider settings.",
+          )
+        }}
+      </span>
       <span v-for="(message, scope) in page.projection_backlog.errors" :key="scope"
         >{{ scope }}: {{ message }}</span
       >

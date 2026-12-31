@@ -210,6 +210,22 @@ class ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin):
             kwargs["database"] = database
         return chromadb.HttpClient(**kwargs)
 
+    @staticmethod
+    def _close_client_quietly(client) -> None:
+        """Release a superseded or throwaway client, never raising from cleanup.
+
+        chromadb reference-counts one shared system per backend path and only
+        stops it when the last client closes. An unclosed client — a failed
+        probe, a replaced connection — therefore pins its system (and its open
+        SQLite handle) for the lifetime of the process.
+        """
+        close = getattr(client, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                logger.debug("Could not close a superseded Chroma client", exc_info=True)
+
     def _probe_client(self, client) -> dict[str, Any]:
         heartbeat_ok = False
         version = getattr(chromadb, "__version__", None)
@@ -316,17 +332,35 @@ class ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin):
             except OSError as exc:
                 raise ValueError(f"Chroma path is not writable: {target}: {exc}") from exc
             client = chromadb.PersistentClient(path=str(target))
-            probed = self._probe_client(client)
-            if commit:
-                self._mode = "embedded"
-                self._path = str(target)
-                self._client = client
-            return self.health() if commit else self._health_from(
-                mode="embedded",
-                path=str(target),
-                probed=probed,
-                error=None,
-            )
+            try:
+                probed = self._probe_client(client)
+            except Exception:
+                # A failed probe must not leave its handle behind: chromadb
+                # reference-counts one shared system per path, and a cached
+                # system outlives the directory it was opened against, which
+                # is what makes a stale handle fail with SQLITE_READONLY_DBMOVED
+                # after the tree is wiped (see the nuke in chroma_backup).
+                self._close_client_quietly(client)
+                raise
+            if not commit:
+                # Throwaway probe: closing it releases the shared system when
+                # this was the only client on the path.
+                self._close_client_quietly(client)
+                return self._health_from(
+                    mode="embedded",
+                    path=str(target),
+                    probed=probed,
+                    error=None,
+                )
+            previous = self._client
+            self._mode = "embedded"
+            self._path = str(target)
+            self._client = client
+            if previous is not None and previous is not client:
+                # Reconnected: the replaced client keeps its system alive
+                # otherwise, pinning a path that is no longer ours.
+                self._close_client_quietly(previous)
+            return self.health()
 
         next_http = {
             "url": str(url or current_http.get("url") or DEFAULT_HTTP_URL).rstrip("/"),
@@ -339,18 +373,27 @@ class ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin):
             or DEFAULT_DATABASE,
         }
         client = self._open_http_client(next_http)
-        probed = self._probe_client(client)
-        if commit:
-            self._mode = "http"
-            self._http = next_http
-            self._client = client
-        return self.health() if commit else self._health_from(
-            mode="http",
-            path=None,
-            http=next_http,
-            probed=probed,
-            error=None,
-        )
+        try:
+            probed = self._probe_client(client)
+        except Exception:
+            self._close_client_quietly(client)
+            raise
+        if not commit:
+            self._close_client_quietly(client)
+            return self._health_from(
+                mode="http",
+                path=None,
+                http=next_http,
+                probed=probed,
+                error=None,
+            )
+        previous = self._client
+        self._mode = "http"
+        self._http = next_http
+        self._client = client
+        if previous is not None and previous is not client:
+            self._close_client_quietly(previous)
+        return self.health()
 
     def _health_from(
         self,

@@ -95,21 +95,24 @@ export function createCompareLibrary(deps: Deps) {
     if (!item?.record) return null;
     return { record: item.record, label: recordOptionLabel(item.file, item.record, item.index) };
   }
-  async function ensureCompareLibrary() {
+  async function ensureCompareLibrary(options: { strict?: boolean } = {}) {
     if (!isResearcher()) return getCompareLibrary();
     if (!state.activeStore) {
       try {
         await refreshStores();
-      } catch {
-        /* stores may be unavailable */
+      } catch (error) {
+        // Best effort by default: the library can still be built from what is
+        // loaded. A strict caller ("load newer") needs the failure: a library it
+        // cannot establish as current must not clear the newer-data notice.
+        if (options.strict) throw error;
       }
     }
     if (!state.storeRecords.length && state.activeStore) {
       state.storePageSize = Math.max(Number(state.storePageSize || 50), 100);
       try {
         await loadStorePage();
-      } catch {
-        /* page load is best-effort for Compare */
+      } catch (error) {
+        if (options.strict) throw error;
       }
     }
     return getCompareLibrary();

@@ -58,6 +58,7 @@ import { commonWorkValue, workCoverUrl } from "../domain/workMetadata";
 import AppIcon from "../components/AppIcon.vue";
 import UiTooltip from "../components/ui/UiTooltip.vue";
 import UiLoadingState from "../components/ui/UiLoadingState.vue";
+import DashboardMetricCarousel from "../components/dashboard/DashboardMetricCarousel.vue";
 import { useI18nStore } from "../stores/i18n";
 import { corpusState } from "../state/workspaceState";
 import { useJobsStore } from "../stores/jobs";
@@ -83,7 +84,6 @@ const mainEl = ref<HTMLElement>();
 const searchQueryInputEl = ref<HTMLInputElement>();
 const searchWorkSelectEl = ref<HTMLSelectElement>();
 const worksCarouselEl = ref<HTMLElement>();
-const metricDotEls = ref<HTMLButtonElement[]>([]);
 
 const isResearcher = ref(false);
 const totals = ref<Record<string, number>>({ records: 0, dbs: 0 });
@@ -117,14 +117,8 @@ let coreRequestSerial = 0;
 let activityRequestSerial = 0;
 let previewRequestSerial = 0;
 
-const activeMetric = () => metricSets.value[activeMetricIndex.value] as Record<string, Any>;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
-
-function metricBodyHtml() {
-  const metric = activeMetric();
-  return metric ? recordPresenters.dashboardMetricBody(metric) : "";
-}
 
 function applyDashboardCore() {
   totals.value = dashboardData.dashboardTotals();
@@ -561,22 +555,6 @@ async function selectMetric(index: number) {
   await persistRecordViewAndRefresh();
 }
 
-async function onMetricDotKeydown(event: KeyboardEvent) {
-  if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-  event.preventDefault();
-  const count = metricSets.value.length;
-  if (event.key === "Home") recordViewStore.dashboardMetricIndex = 0;
-  else if (event.key === "End") recordViewStore.dashboardMetricIndex = count - 1;
-  else
-    recordViewStore.dashboardMetricIndex =
-      (Number(recordViewStore.dashboardMetricIndex) +
-        (event.key === "ArrowRight" ? 1 : -1) +
-        count) %
-      count;
-  await persistRecordViewAndRefresh();
-  queueMicrotask(() => metricDotEls.value[activeMetricIndex.value]?.focus());
-}
-
 function openAnnotations() {
   navigateTo("annotations");
 }
@@ -755,76 +733,14 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </article>
-        <article
-          class="card dashboard-average-card dashboard-metric-carousel"
-          aria-roledescription="carousel"
-        >
-          <div class="dashboard-metric-head">
-            <div class="dashboard-card-title">
-              <span class="dashboard-title-icon"><AppIcon name="chart" /></span>
-              <b>{{ coreReady ? activeMetric()?.title : i18n.t("ui.loading") }}</b>
-            </div>
-            <div class="dashboard-metric-controls">
-              <button
-                class="dashboard-metric-arrow"
-                id="dashMetricPrev"
-                type="button"
-                :aria-label="i18n.t('dashboard.previous_chart')"
-                :disabled="!coreReady || !metricSets.length"
-                @click="stepMetric(-1)"
-                v-text="'←'"
-              ></button>
-              <span>
-                {{
-                  coreReady && metricSets.length
-                    ? `${activeMetricIndex + 1} / ${metricSets.length}`
-                    : "—"
-                }}
-              </span>
-              <button
-                class="dashboard-metric-arrow"
-                id="dashMetricNext"
-                type="button"
-                :aria-label="i18n.t('dashboard.next_chart')"
-                :disabled="!coreReady || !metricSets.length"
-                @click="stepMetric(1)"
-                v-text="'→'"
-              ></button>
-            </div>
-          </div>
-          <UiLoadingState
-            v-if="coreLoading && !coreReady"
-            variant="status"
-            :label="i18n.t('ui.loading')"
-          />
-          <div
-            v-else
-            class="dashboard-metric-body"
-            v-html="metricBodyHtml()"
-            @click="onMetricBodyClick"
-          ></div>
-          <div
-            v-if="coreReady"
-            class="dashboard-metric-dots"
-            role="tablist"
-            :aria-label="i18n.t('dashboard.work_charts')"
-          >
-            <button
-              v-for="(metric, index) in metricSets"
-              :key="String(metric.id)"
-              ref="metricDotEls"
-              type="button"
-              role="tab"
-              :data-dashboard-metric="index"
-              :class="{ active: index === activeMetricIndex }"
-              :aria-label="String(metric.title)"
-              :aria-selected="index === activeMetricIndex"
-              :tabindex="index === activeMetricIndex ? 0 : -1"
-              @click="selectMetric(index)"
-              @keydown="onMetricDotKeydown"
-            ></button>
-          </div>
-        </article>
+        <DashboardMetricCarousel
+          :metrics="metricSets"
+          :active-index="activeMetricIndex"
+          :loading="coreLoading && !coreReady"
+          @step="stepMetric"
+          @select="selectMetric"
+          @body-click="onMetricBodyClick"
+        />
         <article class="card dashboard-activity-card">
           <div class="dashboard-card-title">
             <span class="dashboard-title-icon"><AppIcon name="history" /></span>

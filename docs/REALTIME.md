@@ -136,6 +136,7 @@ Each topic is authorized independently at subscribe time; every event is also fi
 - The client ignores duplicate `event_id`s and stale lower revisions.
 - The replay ring holds the last `REALTIME_REPLAY_EVENTS` events, excluding ephemeral ones. A resume inside the ring is replayed (filtered by the reconnecting user's authorization); otherwise the server sends `connection.resync_required` and the client reloads from REST. If `connection.ready` reports a lower `last_event_id` than the client has seen, the server restarted and the client resyncs.
 - The first connection of a session always performs one REST resync, closing the gap between the bootstrap listing and the socket becoming ready.
+- Recovering from fallback polling depends on whether a replay can follow. If the client has seen events, it resumes with its position and the server replays the gap or answers `connection.resync_required`, so the recovery itself is not a data event. If the client never saw an event (for example, the socket was down for the whole session), the fresh-session subscription carries no resume position: nothing will be replayed and no `resync_required` will come, so the client reports the recovery as a gap (`recovered_no_replay`) and reader pages are allowed to raise their newer-data notice. Changes committed while the socket was down surface nowhere else.
 
 ### Backpressure and coalescing
 

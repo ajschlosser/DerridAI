@@ -19,7 +19,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryObserver } from "@tanstack/vue-query";
 import { RealtimeClient, type SocketLike } from "../../src/realtime/client";
-import { startDataBridge } from "../../src/realtime/dataBridge";
+import { onDataSignal, startDataBridge, type DataSignal } from "../../src/realtime/dataBridge";
 import { dataKey } from "../../src/realtime/resourceKeys";
 
 class FakeSocket implements SocketLike {
@@ -134,5 +134,137 @@ describe("data bridge", () => {
     queryClient.setQueryData(dataKey("users"), [{ id: 1 }]);
     client.stop();
     expect(queryClient.getQueryData(dataKey("users"))).toBeUndefined();
+  });
+
+  // Reader pages turn these signals into a "newer data" notice, so the cause has to
+  // survive the trip: a committed change and a gap resync mean "newer data may
+  // exist", while the bootstrap resync of a fresh session fires on every page load
+  // whether or not anything changed.
+  function recordSignals() {
+    const signals: DataSignal[] = [];
+    const stop = onDataSignal((signal) => signals.push(signal));
+    return { signals, stop };
+  }
+
+  it("signals readers when a followed resource changes", async () => {
+    const { socket, queryClient, stop } = setup();
+    const { unsubscribe } = observe(queryClient, "users");
+    await vi.waitFor(() => expect(socket.sent.length).toBeGreaterThan(0));
+    const { signals, stop: stopSignals } = recordSignals();
+
+    socket.push(changed("users", 1));
+    expect(signals).toEqual([{ resource: "users", cause: "changed" }]);
+
+    stopSignals();
+    unsubscribe();
+    stop();
+  });
+
+  it("signals a gap resync for every followed resource", async () => {
+    const { socket, queryClient, stop } = setup();
+    const users = observe(queryClient, "users");
+    const roles = observe(queryClient, "roles");
+    await vi.waitFor(() => expect(users.fetcher).toHaveBeenCalled());
+    await vi.waitFor(() => expect(roles.fetcher).toHaveBeenCalled());
+    const { signals, stop: stopSignals } = recordSignals();
+
+    socket.push({
+      type: "connection.resync_required",
+      payload: { reason: "backpressure", last_event_id: 0 },
+    });
+    expect(new Set(signals.map((signal) => `${signal.resource}:${signal.cause}`))).toEqual(
+      new Set(["users:gap", "roles:gap"]),
+    );
+
+    stopSignals();
+    users.unsubscribe();
+    roles.unsubscribe();
+    stop();
+  });
+
+  it("does not signal the bootstrap resync of a fresh session", async () => {
+    const { socket, queryClient, stop } = setup();
+    const { unsubscribe } = observe(queryClient, "users");
+    await vi.waitFor(() => expect(socket.sent.length).toBeGreaterThan(0));
+    const { signals, stop: stopSignals } = recordSignals();
+
+    // A second fresh-session ready frame: the client has seen no events, so the
+    // stream "connects" again from scratch. Nothing was missed; nothing may signal.
+    socket.push({
+      type: "connection.ready",
+      payload: {
+        protocol_version: 1,
+        connection_id: "c",
+        last_event_id: 0,
+        heartbeat_seconds: 20,
+        idle_timeout_seconds: 60,
+      },
+    });
+    expect(signals).toEqual([]);
+
+    stopSignals();
+    unsubscribe();
+    stop();
+  });
+
+  it("signals a gap when fallback recovers with no events seen, because no replay can follow", async () => {
+    const { socket, client, queryClient, stop } = setup();
+    const { unsubscribe } = observe(queryClient, "users");
+    await vi.waitFor(() => expect(socket.sent.length).toBeGreaterThan(0));
+    const { signals, stop: stopSignals } = recordSignals();
+
+    // The socket was down for the whole session: the client has seen no events,
+    // so the fresh-session subscription carries no resume position. The server
+    // will replay nothing and answer no resync_required — changes committed
+    // during the fallback window surface nowhere else, so this recovery is a
+    // genuine gap and readers must be allowed to know.
+    client.fallbackActive = true;
+    socket.push({
+      type: "connection.ready",
+      payload: {
+        protocol_version: 1,
+        connection_id: "c",
+        last_event_id: 0,
+        heartbeat_seconds: 20,
+        idle_timeout_seconds: 60,
+      },
+    });
+    expect(new Set(signals.map((signal) => `${signal.resource}:${signal.cause}`))).toEqual(
+      new Set(["users:gap"]),
+    );
+
+    stopSignals();
+    unsubscribe();
+    stop();
+  });
+
+  it("does not signal a fallback recovery on the resume path, where replays cover the gap", async () => {
+    const { socket, client, queryClient, stop } = setup();
+    const { unsubscribe } = observe(queryClient, "users");
+    await vi.waitFor(() => expect(socket.sent.length).toBeGreaterThan(0));
+    // One delivered event gives the client a resume position.
+    socket.push(changed("users", 5));
+    const { signals, stop: stopSignals } = recordSignals();
+    signals.length = 0;
+
+    // Fallback recovery with a resume position: the client subscribes with its
+    // position and the server replays the gap or answers resync_required, so
+    // the recovery itself is not a data event.
+    client.fallbackActive = true;
+    socket.push({
+      type: "connection.ready",
+      payload: {
+        protocol_version: 1,
+        connection_id: "c",
+        last_event_id: 5,
+        heartbeat_seconds: 20,
+        idle_timeout_seconds: 60,
+      },
+    });
+    expect(signals).toEqual([]);
+
+    stopSignals();
+    unsubscribe();
+    stop();
   });
 });

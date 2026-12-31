@@ -33,6 +33,7 @@ import AppIcon from "../AppIcon.vue";
 import UiStatusBadge from "../ui/UiStatusBadge.vue";
 import UiTooltip from "../ui/UiTooltip.vue";
 import UiTableColumnsDialog from "../ui/UiTableColumnsDialog.vue";
+import SourceDerivedLabel from "./SourceDerivedLabel.vue";
 
 /**
  * Server-paginated, server-sorted table of registered sources. Rows are compact (identity, language,
@@ -113,6 +114,19 @@ const ALL_COLUMNS: ColumnKey[] = [
   "added",
   "actions",
 ];
+// The default layout must fit a 1600px viewport without clipping: the
+// bibliographic extras below stay one Columns click away, and the scroll card
+// takes over when a viewer re-adds them.
+const DEFAULT_COLUMNS: ColumnKey[] = [
+  "source",
+  "provider",
+  "language",
+  "edition",
+  "acquisition",
+  "build",
+  "added",
+  "actions",
+];
 const COMPACT_COLUMNS: ColumnKey[] = ["source", "language", "provider", "build", "actions"];
 const SORTABLE: Partial<Record<ColumnKey, SourceSort>> = {
   source: "title",
@@ -141,7 +155,7 @@ function storedColumns(): ColumnKey[] {
   } catch {
     /* per-viewer convenience only */
   }
-  return [...ALL_COLUMNS];
+  return [...DEFAULT_COLUMNS];
 }
 
 const columns = ref<ColumnKey[]>(props.compact ? COMPACT_COLUMNS : storedColumns());
@@ -580,6 +594,11 @@ onBeforeUnmount(() => {
                   row.filename
                 }}</small>
                 <small v-if="row.document_author">{{ row.document_author }}</small>
+                <SourceDerivedLabel
+                  v-if="row.derived_from_asset_id"
+                  :origin-id="row.derived_from_asset_id"
+                  :policy="row.unit_policy"
+                />
               </th>
               <td v-else-if="key === 'provider'">
                 {{ label("provider", row.provider) }}

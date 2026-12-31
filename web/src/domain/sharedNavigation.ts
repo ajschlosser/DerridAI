@@ -31,6 +31,16 @@ import { unmountOperationsPanel } from "./operationsPanelHost";
 
 let nativeShellRefreshEpoch = 0;
 
+// The native operations view owns its panel lifecycle: it mounts the panel in
+// onMounted and unmounts it in onBeforeUnmount. A compatibility resync that
+// lands while the view is still mounted — a history pop back onto the same
+// route, or a URL-state write — must not tear the panel down: doing so blanks
+// the page with no error and no recovery short of navigating away. Only a
+// panel whose host has left the document is a leftover worth releasing.
+function unmountDetachedOperationsPanel() {
+  if (!document.querySelector("#operationsPanelHost")) unmountOperationsPanel();
+}
+
 function refreshNativeShellAfterPaint() {
   const epoch = ++nativeShellRefreshEpoch;
   const refresh = () => {
@@ -57,7 +67,7 @@ function refreshNativeShellAfterPaint() {
 export function renderView() {
   // Native Vue routes do not mount `#main`; compatibility rendering must not overwrite them with a URL sync.
   if (!document.querySelector("#main")) {
-    unmountOperationsPanel();
+    unmountDetachedOperationsPanel();
     refreshShell();
     return null;
   }
@@ -77,7 +87,7 @@ export function repaintAfterLocationChange() {
     // already updated the compatibility model; do not serialize the legacy
     // workspace preference record on every route change. Defer the one shell
     // compatibility refresh until after the destination has painted.
-    unmountOperationsPanel();
+    unmountDetachedOperationsPanel();
     refreshNativeShellAfterPaint();
     return;
   }

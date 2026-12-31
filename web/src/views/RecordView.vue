@@ -193,12 +193,20 @@ async function loadTraceability(current: RecordWorkspaceSnapshot) {
     if (request === graphRequest) graphLoading.value = false;
   }
 }
-async function load() {
+async function load(options: { acknowledge?: boolean } = {}) {
   const request = ++readRequest;
+  // Only an explicit "load newer" acknowledges: that is the reader choosing to
+  // accept current server data. Navigation, mutation refreshes and watchers
+  // re-derive what is loaded and must preserve outstanding notices. The fresh
+  // flag also bypasses the cached store page, so the re-derivation reflects the
+  // server's current copy of the record instead of a cached one.
+  const token = options.acknowledge ? newer.beginRead() : null;
   loading.value = true;
   error.value = "";
   try {
-    const next = (await recordWorkspace.getRecordWorkspaceSnapshot()) as RecordWorkspaceSnapshot;
+    const next = (await recordWorkspace.getRecordWorkspaceSnapshot(
+      token !== null ? { fresh: true } : undefined,
+    )) as RecordWorkspaceSnapshot;
     if (request !== readRequest) return;
     if (next.record_id !== snapshot.value.record_id) editOpen.value = false;
     snapshot.value = next;
@@ -206,6 +214,13 @@ async function load() {
     void loadRecordSchema(next.record || {});
     void loadTraceability(snapshot.value);
     loadSemanticMap();
+    // A fresh read acknowledges only when it established current server state:
+    // an unavailable snapshot establishes nothing, and a record the server no
+    // longer has falls back to a cached neighbour — a stand-in, not the current
+    // data the reader asked for. The notice stands until a read actually
+    // fetches it, and the reader can navigate away and back to reset.
+    if (token !== null && next.available && next.server_fetched !== false)
+      newer.acknowledgeRead(token);
   } catch (exc) {
     if (request !== readRequest) return;
     if (
@@ -224,8 +239,9 @@ async function load() {
 }
 const newer = useNewerData();
 async function loadNewer() {
-  newer.acknowledge();
-  await load();
+  // The notice clears when the fresh read lands, not before: a failed refresh
+  // must leave the notice (and its retry path) standing.
+  await load({ acknowledge: true });
 }
 async function refreshAfter(action: () => Promise<unknown> | unknown) {
   try {

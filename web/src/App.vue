@@ -991,6 +991,11 @@ watch(
   font: inherit;
   font-size: 0.75rem;
   font-weight: 650;
+  /* The topbar squeezes its children when the search field and the status
+     pills need room; without this the label folds into a 2×2 block. Keep it
+     on one line and let the search field absorb the squeeze instead. */
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
 .shell-command-palette-button:hover,
@@ -1005,6 +1010,12 @@ watch(
 .vue-breadcrumb-path a {
   color: var(--muted);
   text-decoration: none;
+}
+/* Page labels stay whole; the trailing description is the expendable part
+   and already ellipsizes on its own. */
+.vue-breadcrumb-path a,
+.vue-breadcrumb-path strong {
+  flex-shrink: 0;
 }
 .vue-breadcrumb-path a:hover,
 .vue-breadcrumb-path a:focus-visible {

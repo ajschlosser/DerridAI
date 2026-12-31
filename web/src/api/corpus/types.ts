@@ -40,6 +40,8 @@ export interface SourceUnitPolicy {
   chars?: number;
   /** Group this many paragraphs or sentences into one unit (1 or absent = no grouping). */
   per?: number;
+  /** Longest paragraph kept whole in mode "auto"; longer paragraphs are divided into sentences. */
+  max_chars?: number;
 }
 
 export interface SourceUnitPreview {
@@ -1756,6 +1758,8 @@ export interface SourceRow {
   source_hash_short: string | null;
   created_at: string | null;
   derived_from_asset_id: string | null;
+  /** The unit rule that produced a derived asset's units, when one was applied. */
+  unit_policy?: SourceUnitPolicy | null;
   block_count: number | null;
   capture_ids: string[];
   build_status: SourceBuildStatus;
