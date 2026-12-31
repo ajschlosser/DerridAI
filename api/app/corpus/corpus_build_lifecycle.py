@@ -605,7 +605,9 @@ class BuildLifecycleMixin:
         if not isinstance(item, dict) or item.get("done") or not me or item.get("first_reviewer") == me:
             raise ValueError("There is no second opinion for you to give on this field.")
         agreed = self._log_second_opinion(build_id, record, field, value, item)
-        self.repo.save_records(build_id, records)
+        # A single-record answer writes a single record: the delta path keeps the
+        # rest of the store (and the JSONL projection) untouched (plan W4).
+        self.repo.update_record(build_id, record)
         return {"record_id": record_id, "field": field, "agreed": agreed}
 
 

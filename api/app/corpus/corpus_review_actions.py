@@ -35,7 +35,7 @@ import difflib
 import hashlib
 import json
 import uuid
-from functools import wraps
+from functools import partial, wraps
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
@@ -176,6 +176,59 @@ def _equivalence_audit(prior_value: Any, equivalence: ValueEquivalenceResult) ->
     if equivalence.relation == "exact" or prior_value in (None, "", []):
         return {}
     return {"prior_value": prior_value, **equivalence.audit()}
+
+
+def _project_voice_assignment(
+    records: list[dict[str, Any]],
+    *,
+    asset_id: str,
+    resolved: dict[str, str],
+    schema: MetadataSchema | None,
+    reviewer: str,
+    changed: list[int],
+) -> None:
+    """Reconcile callback: project reviewed diarized-voice names onto eligible records.
+
+    Mutates the rows in place; the caller commits only the records that changed
+    (plan W4's bounded delta). Eligibility is recomputed against the current
+    rows, so a record that changed since the reviewer started is judged on its
+    current state and skipped when it is no longer eligible.
+    """
+    for record in records:
+        if str(record.get("source_asset_id") or record.get("source_document_id") or "") != asset_id:
+            continue
+        spans = list(record.get("source_spans") or [])
+        voices: list[str] = []
+        for span in spans:
+            voice_id = str(span.get("speaker") or "").strip()
+            if not voice_id:
+                continue
+            voices.append(voice_id)
+            name = resolved.get(voice_id, "")
+            if name:
+                span["resolved_speaker"] = name
+            else:
+                span.pop("resolved_speaker", None)
+        if not voices or len(voices) != len(spans) or len(set(voices)) != 1:
+            continue
+        voice_id = voices[0]
+        value = resolved.get(voice_id) or voice_id
+        prior = current_assertion_by_name(record, "speaker")
+        create_human_assertion(
+            record,
+            "speaker",
+            value,
+            schema=schema,
+            supersedes=prior,
+            override=True,
+            actor=reviewer,
+            method="human_voice_assignment",
+            reason=f"Reviewer assigned the diarized voice {voice_id}.",
+        )
+        project_record_assertions(record)
+        record["record_revision"] = int(record.get("record_revision") or 0) + 1
+        record["updated_at"] = iso_now()
+        changed[0] += 1
 
 
 class ReviewActionsMixin:
@@ -1144,47 +1197,21 @@ class ReviewActionsMixin:
             offset += len(items)
         for build in builds:
             build_id = str(build.get("build_id") or "")
-            records = self.repo.load_records(build_id)
-            changed = False
             schema = self._schema_for(build_id)
-            for record in records:
-                if str(record.get("source_asset_id") or record.get("source_document_id") or "") != asset_id:
-                    continue
-                spans = list(record.get("source_spans") or [])
-                voices: list[str] = []
-                for span in spans:
-                    voice_id = str(span.get("speaker") or "").strip()
-                    if not voice_id:
-                        continue
-                    voices.append(voice_id)
-                    name = resolved.get(voice_id, "")
-                    if name:
-                        span["resolved_speaker"] = name
-                    else:
-                        span.pop("resolved_speaker", None)
-                if not voices or len(voices) != len(spans) or len(set(voices)) != 1:
-                    continue
-                voice_id = voices[0]
-                value = resolved.get(voice_id) or voice_id
-                prior = current_assertion_by_name(record, "speaker")
-                create_human_assertion(
-                    record,
-                    "speaker",
-                    value,
-                    schema=schema,
-                    supersedes=prior,
-                    override=True,
-                    actor=reviewer,
-                    method="human_voice_assignment",
-                    reason=f"Reviewer assigned the diarized voice {voice_id}.",
-                )
-                project_record_assertions(record)
-                record["record_revision"] = int(record.get("record_revision") or 0) + 1
-                record["updated_at"] = iso_now()
-                changed = True
-                changed_records += 1
-            if changed:
-                self.repo.save_records(build_id, records)
+            # The projection is a bounded delta (plan W4): the reconcile callback
+            # recomputes eligibility against the current rows and only changed
+            # records are committed; the JSONL projection stays stale-but-flagged
+            # until an explicit refresh completes it.
+            changed = [0]
+            self.repo.reconcile_records(
+                build_id,
+                partial(
+                    _project_voice_assignment,
+                    asset_id=asset_id, resolved=resolved, schema=schema,
+                    reviewer=reviewer, changed=changed,
+                ),
+            )
+            changed_records += changed[0]
         return {"asset": asset, "records_updated": changed_records}
 
     def semantic_alias_sources(self, build_id: str) -> list[dict[str, Any]]:
