@@ -52,6 +52,13 @@ from app.corpus import stage_cache as sc
 from app.data_retention import RetentionPolicy, RetentionRule, RetentionService
 from app.pipelines.store import PipelineStore
 
+# The publication regression publishes a real build: keep it independent of
+# derived-index workers, exactly as the delta-write acceptance file does.
+# Without the stub the exemplar projection touches the application-level Chroma
+# store, and a same-process admin backup/restore test that swaps the vector
+# store directory collides with the handle.
+pytestmark = pytest.mark.usefixtures("isolated_metadata_projection")
+
 
 class _Settings:
     """The settings-repository stub the retention service needs."""
