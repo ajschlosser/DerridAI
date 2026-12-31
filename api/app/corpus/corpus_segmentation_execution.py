@@ -82,10 +82,11 @@ def _stable_pipeline_identity(request: dict[str, Any]) -> dict[str, Any] | None:
     paths, which change per pass and per call and are therefore excluded from
     comparison. What the comparison binds is the part that says "the same
     pipeline": feature, pipeline id, version, and resolved hash. None means the
-    pipeline could not be resolved on this pass; the pass cannot make calls
-    anyway (opening a session uses the same resolution), pending questions
-    become visible failures, and cached decisions stay comparable on their
-    fingerprint alone.
+    pipeline could not be resolved on this pass. Segmentation has no
+    pipeline-independent mode, so None always means resolution failed: opening
+    a session (the same resolution) would fail, and the reuse gate treats every
+    cached decision as unverifiable — the pass's questions become its visible
+    classifier failures rather than silent cache hits.
     """
     try:
         from ..pipelines.execution_resolution import resolve_execution_pipeline
@@ -153,8 +154,11 @@ def _boundary_decision_reusable(
       real decision, so omissions are re-asked like failures;
     - the pipeline identity matches — a decision adjudicated under a different
       pipeline (id, version, or resolved hash) is not evidence about this
-      pipeline's behavior. When the pipeline is unresolvable on this pass no
-      comparison is possible; the pass makes no calls anyway.
+      pipeline's behavior. When the pipeline is unresolvable on this pass,
+      equivalence cannot be established at all: no cached decision is reused
+      (an unverifiable cache hit would silently settle a boundary as if the
+      current pipeline had adjudicated it), and the questions become the
+      pass's visible classifier failures instead.
     """
     if not isinstance(cached, dict):
         return False
@@ -167,12 +171,19 @@ def _boundary_decision_reusable(
         return False
     if pair.get("source") == _OMISSION_SOURCE:
         return False
-    if current_pipeline is not None:
-        stored = cached.get("pipeline")
-        if not isinstance(stored, dict):
-            return False
-        if any(stored.get(key) != value for key, value in current_pipeline.items()):
-            return False
+    if current_pipeline is None:
+        # Segmentation has no pipeline-independent mode, so None always means
+        # resolution failed on this pass. Every cached decision is therefore
+        # unverifiable evidence: it joins the pending set, which surfaces as
+        # the same visible failure an unresolvable pipeline produces with
+        # nothing cached. Entries are preserved, so a later pass whose
+        # pipeline resolves again can still reuse them.
+        return False
+    stored = cached.get("pipeline")
+    if not isinstance(stored, dict):
+        return False
+    if any(stored.get(key) != value for key, value in current_pipeline.items()):
+        return False
     return True
 
 
@@ -607,8 +618,10 @@ Return one decision for the exact boundary id. `signals` should contain compact 
 
         # Reuse only provenance-compatible local decisions. The fingerprint binds
         # the prompt version, evidence text, model, and relevant generation knobs.
-        # Failed, omitted, and pipeline-mismatched decisions are never reused:
-        # they are re-asked on this pass (subject to the budget below).
+        # Failed, omitted, pipeline-mismatched, and unverifiable decisions (the
+        # pipeline is unresolvable on this pass, so no equivalence can be
+        # established) are never reused: they join the pending set on this pass
+        # (subject to the budget below).
         current_pipeline=_stable_pipeline_identity(request)
         pending=[]
         for candidate in llm_candidates:

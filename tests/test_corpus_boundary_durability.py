@@ -24,8 +24,9 @@ shared decisions mutation and its serialization happen together, so concurrent w
 interleave one with the other), and the reuse gate re-asks any question whose cached answer
 failed, was omitted, or came from a different pipeline. These tests drive the real ``_segment``
 path with scripted provider replies: a simulated process crash, a provider failure, omitted
-transitions, a pipeline switch, an entry with unknown provenance, a partial final batch, and
-barrier-synchronized concurrent commits.
+transitions, a pipeline switch, an entry with unknown provenance, an unresolvable pipeline
+(cached decisions are unverifiable evidence, never silently reused), a partial final batch,
+and barrier-synchronized concurrent commits.
 """
 
 from __future__ import annotations
@@ -400,3 +401,120 @@ def test_concurrent_chunk_commits_never_lose_decisions(monkeypatch, manager, tra
     assert sorted(asked) == ["b1", "b3", "b5", "b7"]
     assert len(commits) == 4  # one durable commit per chunk; none lost to the race
     assert set(_decisions(manager, build_id)) == {"b1", "b3", "b5", "b7"}
+
+
+def _break_pipeline(monkeypatch) -> None:
+    """Simulate the pipeline becoming unresolvable on a later pass.
+
+    Both the reuse gate's identity helper and session open resolve through
+    ``pipeline_manager.resolve`` (this request carries no frozen run bindings),
+    so raising here produces the state a removed system assignment — or a
+    frozen binding whose strategy version vanished after an upgrade — creates:
+    ``_stable_pipeline_identity`` returns None and ``SegmentationSession.open``
+    raises.
+    """
+    def _unresolvable(_feature):
+        raise RuntimeError("no segmentation pipeline is resolvable")
+
+    monkeypatch.setattr(manager_module.pipeline_manager, "resolve", _unresolvable)
+
+
+def test_unresolvable_pipeline_does_not_silently_reuse_cached_decisions(monkeypatch, manager, traces):
+    """A cached decision is unverifiable evidence when the pipeline cannot resolve.
+
+    The fingerprint binds prompt, evidence text, model, and knobs — not the
+    pipeline registry. When the pipeline becomes unresolvable between passes,
+    pipeline equivalence cannot be established, so the cached decision must not
+    be silently applied to topology; the question joins the pending set and
+    becomes the same visible failure an unresolvable pipeline produces with
+    nothing cached (counted, warned, deterministic KEEP). The checkpoint entry
+    is preserved for a later pass.
+    """
+    build_id = _build(manager)
+    _stub(monkeypatch, {"primary-model": [SPLIT_B5]})
+    _run_pass(manager, monkeypatch, build_id)
+    assert set(_decisions(manager, build_id)) == {"b5"}
+
+    _break_pipeline(monkeypatch)
+    quiet_calls = _stub(monkeypatch, {"primary-model": []})
+    boundaries = _run_pass(manager, monkeypatch, build_id)
+
+    # The cached SPLIT is not silently applied to topology...
+    assert not any(b.get("source") == "cached_local_classifier" for b in boundaries)
+    # ...and the question becomes a visible failure instead.
+    build = manager.repo.get_build(build_id)
+    assert build["boundary_classifier_failure_count"] == 1
+    assert build["llm_metrics"]["local_boundary_classifier_failures"] == 1
+    assert any("kept without a model call" in str(w) for w in build.get("warnings") or [])
+    # No call was possible, and the entry survives for a later pass.
+    assert quiet_calls == []
+    assert set(_decisions(manager, build_id)) == {"b5"}
+
+
+def test_unresolvable_pipeline_reasks_cached_and_uncached_questions_alike(monkeypatch, manager, traces):
+    build_id = _build(manager)
+    # One batch answers b5 and omits b7: b5 is adjudicated, b7 stores an omission.
+    _stub(monkeypatch, {"primary-model": [_batch(["b5"])]})
+    _run_pass(manager, monkeypatch, build_id, indexes=(5, 7))
+    assert set(_decisions(manager, build_id)) == {"b5", "b7"}
+
+    _break_pipeline(monkeypatch)
+    _stub(monkeypatch, {"primary-model": []})
+    boundaries = _run_pass(manager, monkeypatch, build_id, indexes=(5, 7))
+
+    # Both questions are pending — the cached one is unverifiable, the omission
+    # was never re-askable — so both count as visible failures.
+    build = manager.repo.get_build(build_id)
+    assert build["boundary_classifier_failure_count"] == 2
+    assert not any(b.get("source") == "cached_local_classifier" for b in boundaries)
+
+
+def test_cached_decision_is_reusable_once_the_pipeline_resolves_again(monkeypatch, manager, traces):
+    build_id = _build(manager)
+    original_resolve = manager_module.pipeline_manager.resolve
+    _stub(monkeypatch, {"primary-model": [SPLIT_B5]})
+    _run_pass(manager, monkeypatch, build_id)
+
+    _break_pipeline(monkeypatch)
+    _stub(monkeypatch, {"primary-model": []})
+    _run_pass(manager, monkeypatch, build_id)
+    # The unverifiable entry is not silently reused on the broken pass either.
+    assert manager.repo.get_build(build_id)["boundary_classifier_failure_count"] == 1
+
+    # The pipeline resolves again: the preserved entry is verifiable evidence
+    # again (its stored identity matches the current pipeline) and is reused
+    # without a new call.
+    monkeypatch.setattr(manager_module.pipeline_manager, "resolve", original_resolve)
+    quiet_calls = _stub(monkeypatch, {"primary-model": []})
+    boundaries = _run_pass(manager, monkeypatch, build_id)
+    assert quiet_calls == []
+    assert [b["after_block_id"] for b in boundaries if b.get("source") == "cached_local_classifier"] == ["b5"]
+
+
+def test_unresolvable_pipeline_does_not_reuse_entries_without_provenance(monkeypatch, manager, traces):
+    build_id = _build(manager)
+    blocks = _blocks()
+    fingerprint = manager._boundary_cache_fingerprint(blocks[5], blocks[6], REQUEST, manifest={})
+    manager.repo.save_checkpoint(build_id, "local_boundary_state", {
+        "decisions": {
+            "b5": {
+                "pair": {
+                    "after_block_id": "b5", "decision": "split", "confidence": 0.9,
+                    "changes": ["speaker"], "source": "local_batch_classifier",
+                },
+                "failure": None,
+                "fingerprint": fingerprint,
+                # No "pipeline" key: the entry shape that predates provenance storage.
+            }
+        }
+    })
+
+    _break_pipeline(monkeypatch)
+    _stub(monkeypatch, {"primary-model": []})
+    boundaries = _run_pass(manager, monkeypatch, build_id)
+
+    # The stored-provenance check must not depend on the current pipeline being
+    # resolvable: an entry with no provenance is unverifiable under any current
+    # pipeline state, and the question becomes a visible failure.
+    assert not any(b.get("source") == "cached_local_classifier" for b in boundaries)
+    assert manager.repo.get_build(build_id)["boundary_classifier_failure_count"] == 1
