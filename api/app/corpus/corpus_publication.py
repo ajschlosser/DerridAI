@@ -190,6 +190,11 @@ def serialize_public_record(record: dict[str, Any]) -> dict[str, Any]:
         "full_citation",
         "text_length",
         "corpus_build_details",
+        # Operational cache telemetry (§4.9, PUB-ID-004): the bounded
+        # stage-cache summary belongs to build.json alone. The block is
+        # build-level today; this entry keeps a record-level copy from ever
+        # reaching a publication payload.
+        "stage_cache",
     }
     return {
         k: v

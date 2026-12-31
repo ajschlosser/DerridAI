@@ -693,3 +693,324 @@ def test_the_write_state_invalidation_hook_resets_stage_cache_ledgers(tmp_path):
         assert store.flush_access("build-x") == 0  # the ledger was dropped by the hook
     finally:
         manager._executor.shutdown(wait=True)
+
+
+# --- Reuse visibility: build block, ledger disclosure, PUB-ID-004 (plan §4.9) ------------------
+
+
+def test_a_hit_carries_its_reuse_basis_for_per_entry_disclosure(tmp_path):
+    """A consulted hit reports its identity strength, so a ledger entry can disclose it per entry (§4.9)."""
+    store = _store(tmp_path)
+    store.publish_batch(
+        [_entry("k1", identity=sc.ModelIdentity(strength=sc.IDENTITY_TAG, value="model-x"))]
+    )
+    client = sc.StageCacheClient(store, build_id="build-b")
+    result = client.consult(
+        "boundary",
+        "k1",
+        current_identity=sc.ModelIdentity(strength=sc.IDENTITY_TAG, value="model-x"),
+    )
+    assert result.hit
+    assert result.identity_strength == sc.IDENTITY_STRENGTH_TAG_ONLY
+    assert sc.reuse_disclosure(result) == {
+        "reuse_origin_build_id": "build-a",
+        "reuse_identity_strength": "tag-only",
+        "reuse_published_at": result.published_at,
+    }
+
+
+def test_a_miss_carries_no_disclosure_and_a_downgrade_is_flagged(tmp_path):
+    """Misses disclose nothing; the mixed-strength case is flagged, never hidden (§4.4, §4.9)."""
+    store = _store(tmp_path)
+    store.publish_batch(
+        [
+            _entry(
+                "k1",
+                identity=sc.ModelIdentity(
+                    strength=sc.IDENTITY_DIGEST, value="model-x", digest="d1"
+                ),
+            )
+        ]
+    )
+    client = sc.StageCacheClient(store, build_id="build-b")
+    assert sc.reuse_disclosure(client.consult("boundary", "absent")) == {}
+    # The layer was published under a known digest; this build's discovery
+    # produced none, so the reuse is allowed but flagged.
+    hit = client.consult(
+        "boundary",
+        "k1",
+        current_identity=sc.ModelIdentity(strength=sc.IDENTITY_TAG, value="model-x"),
+    )
+    assert hit.hit
+    assert hit.identity_strength == sc.IDENTITY_STRENGTH_DOWNGRADED
+    assert (
+        sc.reuse_disclosure(hit)["reuse_identity_strength"]
+        == sc.IDENTITY_STRENGTH_DOWNGRADED
+    )
+
+
+def test_the_client_takes_the_build_policy_and_rides_the_warning_channel(tmp_path):
+    """Client creation honors the build's policy; a cache failure warns on the build (§4.8, §4.9)."""
+    from app.corpus import corpus_builder as cb
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    scratch_bid = repo.create_build({"asset_id": "a", "stage_cache_policy": "scratch"})["build_id"]
+    reuse_bid = repo.create_build({"asset_id": "b"})["build_id"]
+    # A store file that is not a database at all: the read fails, and the
+    # failure must degrade to a warned miss on the build's warning channel —
+    # never a build failure.
+    cache_dir = repo.root / sc.STAGE_CACHE_DIR_NAME
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / sc.STORE_FILE_NAME).write_bytes(b"not a sqlite database")
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    try:
+        assert manager._stage_cache_client(scratch_bid).policy == "scratch"
+        client = manager._stage_cache_client(reuse_bid)
+        assert client.policy == sc.POLICY_REUSE
+        assert manager._stage_cache_client(reuse_bid) is client  # one client per build
+        result = client.consult("boundary", "k1")
+        assert not result.hit
+        assert result.reason == sc.MISS_REASON_CACHE_ERROR
+        warnings = repo.get_build(reuse_bid).get("warnings") or []
+        assert any("stage cache" in str(w) for w in warnings)
+    finally:
+        manager._executor.shutdown(wait=True)
+
+
+def test_the_terminal_boundary_folds_the_bounded_summary_into_the_build(tmp_path):
+    """Build end flushes the access ledger, folds the bounded summary, drops the client (§4.9, §6)."""
+    from app.corpus import corpus_builder as cb
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    build = repo.create_build({"asset_id": "a"})
+    bid = build["build_id"]
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    try:
+        client = manager._stage_cache_client(bid)
+        client.publish("boundary", [_entry("k1"), _entry("k2")])
+        client.consult("boundary", "k1")
+        client.record_access("k1")
+        flushed = []
+        original_flush = client.flush_access
+        client.flush_access = lambda: (flushed.append(True), original_flush())[1]
+
+        manager._close_stage_cache(bid)
+
+        assert flushed == [True]  # the build-end access flush (§6)
+        block = repo.get_build(bid)["stage_cache"]
+        assert block["policy"] == "reuse"
+        stage = block["stages"]["boundary"]
+        assert stage["published"] == 2
+        assert stage["hits"] == 1
+        assert stage["misses"] == 0
+        assert bid not in manager._stage_cache_clients  # only in-flight builds are held
+    finally:
+        manager._executor.shutdown(wait=True)
+
+
+def test_the_pipeline_end_folds_the_summary_even_on_an_early_exit(tmp_path, monkeypatch):
+    """The pipeline's terminal boundary folds whatever cache activity the build touched (§4.9)."""
+    from app.corpus import corpus_builder as cb
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    build = repo.create_build({"asset_id": "a"})
+    bid = build["build_id"]
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    try:
+        client = manager._stage_cache_client(bid)
+        client.publish("metadata", [_entry("k1")])
+        # A build whose preparation ends early still reaches the terminal boundary.
+        monkeypatch.setattr(manager, "_prepare_build_scope", lambda *a, **k: None)
+        manager._run(bid, {})
+        block = repo.get_build(bid)["stage_cache"]
+        assert block["stages"]["metadata"]["published"] == 1
+        assert bid not in manager._stage_cache_clients
+    finally:
+        manager._executor.shutdown(wait=True)
+
+
+def test_a_build_that_never_touched_the_cache_gets_no_block(tmp_path):
+    """Existing builds are unaffected: no client, no fold, no stage_cache key (§13 I5 row)."""
+    from app.corpus import corpus_builder as cb
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    build = repo.create_build({"asset_id": "a"})
+    bid = build["build_id"]
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    try:
+        manager._close_stage_cache(bid)
+        assert "stage_cache" not in repo.get_build(bid)
+    finally:
+        manager._executor.shutdown(wait=True)
+
+
+def _install_publishable(repo):
+    """An asset, a ready build, and two accepted complete records (the acceptance-file idiom)."""
+    import json
+
+    from app.corpus import corpus_builder as cb
+
+    asset = {
+        "asset_id": "pdf-test", "sha256": "source-sha", "filename": "test.pdf",
+        "page_count": 1, "block_count": 2, "ocr_pages": 0, "warnings": [],
+        "metadata": {}, "pages": [],
+    }
+    cb._json_write(repo.asset_meta_path("pdf-test"), asset)
+    repo.asset_blocks_path("pdf-test").write_text(
+        "".join(
+            json.dumps({
+                "block_id": block_id, "page": 1, "bbox": [0, 0, 1, 1], "type": "paragraph",
+                "text": text, "extraction_method": "native", "confidence": 1.0,
+            }) + "\n"
+            for block_id, text in (("b1", "Record text"), ("b2", "Second record text"))
+        ),
+        encoding="utf-8",
+    )
+    build = repo.create_build({
+        "asset_id": "pdf-test", "source_sha256": "source-sha", "source_filename": "test.pdf",
+        "schema_version": cb.SCHEMA_VERSION, "profile_id": cb.PROFILE_VERSION,
+        "profile_version": 8, "app_version": "0.60.0",
+        "document_prompt_version": cb.DOCUMENT_PROMPT_VERSION,
+        "segmentation_prompt_version": cb.SEGMENTATION_PROMPT_VERSION,
+        "metadata_prompt_version": cb.METADATA_PROMPT_VERSION,
+        "provider": "ollama", "model": "profile-model",
+        "request": {"provider_profile_id": "primary", "record_sizing": {"preferred_record_chars": 1750}},
+        "manifest": {"title": "Test Book", "document_author": "Test Author"},
+        "validation": {"valid": True},
+    })
+    bid = build["build_id"]
+    review_fields = {
+        "region_type": {"status": "human_confirmed"},
+        "primary_text": {"status": "human_confirmed"},
+        "discourse_role": {"status": "human_confirmed"},
+    }
+    repo.save_records(bid, [
+        {
+            "record_id": record_id, "record_revision": 1, "text": text, "text_length": len(text),
+            "source_asset_id": "pdf-test", "source_block_ids": [block_id],
+            "source_spans": [{"block_id": block_id, "page": 1}],
+            "accepted": True, "review_disposition": "accepted", "needs_review": False,
+            "region_type": "main_text", "primary_text": True, "discourse_role": "assertion",
+            "metadata_complete": True, "metadata_incomplete_fields": [],
+            "metadata_field_status": dict(review_fields),
+        }
+        for record_id, block_id, text in (
+            ("r1", "b1", "Record text"), ("r2", "b2", "Second record text"),
+        )
+    ])
+    build = repo.get_build(bid)
+    build.update({
+        "record_count": 2, "accepted_count": 2, "rejected_count": 0, "needs_review_count": 0,
+        "validation": {"valid": True}, "status": "ready", "stage": "ready", "progress": 0.98,
+    })
+    repo.save_build(build)
+    return bid
+
+
+def test_ledger_disclosures_survive_the_record_round_trip(tmp_path):
+    """Per-entry cache disclosures persist with the record: they are build-ledger state (§4.9)."""
+    from app.corpus import corpus_builder as cb
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    bid = _install_publishable(repo)
+    result = sc.ConsultResult(
+        hit=True,
+        origin_build_id="build-x",
+        published_at="2027-01-01T00:00:00+00:00",
+        identity_strength=sc.IDENTITY_STRENGTH_TAG_ONLY,
+    )
+    disclosure = sc.reuse_disclosure(result)
+    assert disclosure
+
+    def decorate(rows: list[dict]) -> None:
+        rows[0]["metadata_execution_ledger"] = {
+            "boundary": {
+                "state": "complete",
+                "reuse_count": 1,
+                "reused_at": "2027-02-01T00:00:00+00:00",
+                **disclosure,
+            }
+        }
+
+    repo.reconcile_records(bid, decorate)
+    stored = next(row for row in repo.load_records(bid) if row["record_id"] == "r1")
+    entry = stored["metadata_execution_ledger"]["boundary"]
+    assert entry["reuse_origin_build_id"] == "build-x"
+    assert entry["reuse_identity_strength"] == sc.IDENTITY_STRENGTH_TAG_ONLY
+    assert entry["reuse_published_at"] == "2027-01-01T00:00:00+00:00"
+
+
+def test_cache_telemetry_never_reaches_a_publication_payload(tmp_path):
+    """PUB-ID-004 regression: cache fields stay out of published Records (§4.9).
+
+    The build carries the bounded stage_cache block in build.json; a Record's
+    execution ledger carries the per-entry cache-reuse disclosure; and a stray
+    record-level cache key exercises the scrub set's defense. None of them may
+    appear in the publication payload — the block and its digests are
+    operational telemetry, build.json only.
+    """
+    import json
+
+    from app.corpus import corpus_builder as cb
+    from app.derridai_ledger import read_jsonl_zst
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    try:
+        bid = _install_publishable(repo)
+        # The build's cache activity: publish a layer, consult it, fold at end.
+        client = manager._stage_cache_client(bid)
+        client.publish("boundary", [_entry("k1", origin=bid)])
+        hit = client.consult("boundary", "k1")
+        assert hit.hit
+        manager._close_stage_cache(bid)
+        assert "stage_cache" in repo.get_build(bid)  # the block is in build.json
+
+        def decorate(rows: list[dict]) -> None:
+            rows[0]["metadata_execution_ledger"] = {
+                "boundary": {"state": "complete", **sc.reuse_disclosure(hit)}
+            }
+            # Defense in depth: a record-level copy of the block must not publish.
+            rows[0]["stage_cache"] = {"policy": "scratch", "stages": {"boundary": {"hits": 1}}}
+
+        repo.reconcile_records(bid, decorate)
+        publication = manager.publish(bid)
+        published = read_jsonl_zst(repo.publication_path(publication["publication_id"]))
+        assert len(published) == 2
+        for row in published:
+            assert "stage_cache" not in row
+            serialized = json.dumps(row, ensure_ascii=False)
+            assert "reuse_origin_build_id" not in serialized
+            assert "reuse_identity_strength" not in serialized
+            assert "reuse_published_at" not in serialized
+            assert hit.key_digest not in serialized  # no cache key digest leaks
+    finally:
+        manager._executor.shutdown(wait=True)
+
+
+def test_the_hands_free_entry_also_closes_the_stage_cache(tmp_path, monkeypatch):
+    """start_autonomous is a terminal boundary too: its work wrapper closes the cache (§4.9)."""
+    from app.corpus import corpus_builder as cb
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    try:
+        build = repo.create_build({"asset_id": "a"})
+        bid = build["build_id"]
+        # start_autonomous refuses a queued/running build; the manager is already
+        # constructed, so the startup sweep cannot touch this build.
+        fresh = repo.get_build(bid)
+        fresh["status"] = "awaiting_review"
+        repo.save_build(fresh)
+        client = manager._stage_cache_client(bid)
+        client.publish("boundary", [_entry("k1")])
+        # The settlement machinery itself is not this test's subject; the
+        # terminal boundary's cache close is.
+        monkeypatch.setattr(manager, "run_autonomous", lambda *a, **k: {"left_for_review": 0})
+        manager.start_autonomous(bid, {})
+        manager._executor.shutdown(wait=True)
+        block = repo.get_build(bid).get("stage_cache")
+        assert block and block["stages"]["boundary"]["published"] == 1
+        assert bid not in manager._stage_cache_clients
+    finally:
+        manager._executor.shutdown(wait=True)

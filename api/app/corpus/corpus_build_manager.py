@@ -261,6 +261,7 @@ from .corpus_text_cleanup import (
     TEXT_CLEANUP_RULES,
     apply_automatic_text_cleanup,
 )
+from .stage_cache import POLICY_REUSE, StageCacheClient, get_stage_store
 
 PUBLICATION_SCHEMA_VERSION = "derridai-corpus-jsonl-v1"
 logger = logging.getLogger(__name__)
@@ -456,6 +457,11 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         self._telemetry_flush_interval = _TELEMETRY_FLUSH_INTERVAL_SECONDS
         self._telemetry_timer: threading.Thread | None = None
         self._telemetry_timer_stop = threading.Event()
+        # Per-build Corpus Builder stage-cache clients (§4.9): created lazily the
+        # first time a build touches the cache machinery, closed at the build's
+        # terminal boundary (access flush + the bounded summary fold into
+        # build.json). The dict therefore holds only in-flight builds.
+        self._stage_cache_clients: dict[str, StageCacheClient] = {}
         self._loaded_models_cache: tuple[float, str, set[str]] = (0.0, "", set())
         self._provider_epoch: dict[str, int] = {}  # bumped whenever a build's provider is switched, so a running pass can notice
         self._mark_interrupted()
@@ -1548,6 +1554,46 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             build["warnings"] = warnings[-100:]
             self.repo.save_build(build)
 
+    def _stage_cache_client(self, build_id: str) -> StageCacheClient:
+        """The per-build stage-cache client, created on first touch (§4.9).
+
+        The policy is the build's persisted ``stage_cache_policy`` (reuse is
+        the default); cache warnings ride the established ``_append_warning``
+        channel (§4.8), so they stay visible to reviewers and travel with
+        publications via ``provenance_warnings`` like every other build
+        warning.
+        """
+        with self._lock:
+            client = self._stage_cache_clients.get(build_id)
+            if client is None:
+                build = self.repo.get_build(build_id)
+                policy = str(build.get("stage_cache_policy") or POLICY_REUSE)
+                client = StageCacheClient(
+                    get_stage_store(self.repo.root),
+                    build_id=build_id,
+                    policy=policy,
+                    warn=lambda message: self._append_warning(build_id, message),
+                )
+                self._stage_cache_clients[build_id] = client
+            return client
+
+    def _close_stage_cache(self, build_id: str) -> None:
+        """Close a build's stage-cache participation at its terminal boundary (§4.9, §6).
+
+        Flushes the batched access ledger (the build-end flush), folds the
+        bounded visibility summary into build.json, and drops the client so the
+        registry holds only in-flight builds. A build that never touched the
+        cache machinery has no client and therefore no block: existing builds
+        are unaffected. The block is operational telemetry — it never enters
+        Records or publication payloads (PUB-ID-004).
+        """
+        with self._lock:
+            client = self._stage_cache_clients.pop(build_id, None)
+        if client is None:
+            return
+        client.flush_access()
+        self._update(build_id, stage_cache=client.summary())
+
     def _increment_metric(self, build_id: str, key: str, amount: int = 1) -> None:
         if not build_id:
             return
@@ -2425,6 +2471,12 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             # into the terminal write; drop anything buffered after it so
             # post-terminal telemetry cannot linger (plan §7 W1 buffer lifetime).
             self._discard_telemetry_buffer(build_id)
+            # The build's stage-cache participation ends here: flush the access
+            # ledger, fold the bounded summary into build.json, drop the client
+            # (§4.9, §6). Stage-wiring increments add their own boundaries for
+            # pipelines that outlive this one (a metadata rerun keeps the build
+            # open for review).
+            self._close_stage_cache(build_id)
 
     def _prepare_build_scope(self, build_id: str, request: dict[str, Any], resume: bool) -> BuildScope | None:
         """Restore/review the manifest and conserve the authoritative source scope."""

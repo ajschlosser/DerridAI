@@ -32,6 +32,7 @@ import CorpusSetupWorkspace from "../../src/components/corpus-builder/CorpusSetu
 import {
   corpusCurrentOperation,
   corpusPrimaryStatus,
+  corpusStageCacheCounts,
   corpusStageRail,
   corpusWorkflowSteps,
   type PresentationText,
@@ -175,6 +176,38 @@ describe("workflow presentation", () => {
         (i) => i.state === "complete",
       ),
     ).toBe(true);
+  });
+
+  it("counts reused vs recomputed per rail group from the build's cache block", () => {
+    const counts = corpusStageCacheCounts(
+      build({
+        stage_cache: {
+          policy: "reuse",
+          stages: {
+            boundary: { hits: 12, misses: 2 },
+            document_intelligence: { hits: 5, misses: 1 },
+            metadata_discourse: { hits: 8, misses: 1, bypassed: 3 },
+            some_unrecognized_stage: { hits: 4 },
+          },
+        },
+      }),
+    );
+    expect(counts.groups.construct).toEqual({ reused: 12, recomputed: 2 });
+    // Misses and scratch bypasses together are "recomputed"; both DI and
+    // metadata stages land in the enrich group.
+    expect(counts.groups.enrich).toEqual({ reused: 13, recomputed: 5 });
+    expect(counts.total).toEqual({ reused: 29, recomputed: 7 });
+    // An unmapped identifier is counted, never silently dropped (CORE-ID-014).
+    expect(counts.unmapped).toBe(4);
+  });
+
+  it("reports empty cache counts for a build that never touched the cache", () => {
+    const counts = corpusStageCacheCounts(build());
+    expect(counts.policy).toBe("");
+    expect(counts.total).toEqual({ reused: 0, recomputed: 0 });
+    expect(counts.unmapped).toBe(0);
+    expect(counts.groups.finalize).toEqual({ reused: 0, recomputed: 0 });
+    expect(corpusStageCacheCounts(null)).toEqual(counts);
   });
 
   it("marks steps complete without making completion control navigability", () => {

@@ -24,6 +24,7 @@ import { useI18nStore } from "../../stores/i18n";
 import { corpusRecordCounts } from "../../domain/corpusBuildPresentation";
 import {
   corpusPrimaryStatus,
+  corpusStageCacheCounts,
   corpusStageLabel,
   corpusStageRail,
 } from "../../features/corpus-builder/domain/workflowPresentation";
@@ -56,6 +57,10 @@ const confirmingDelete = ref(false);
 const status = computed(() => corpusPrimaryStatus(props.build, i18n));
 const percent = computed(() => Math.round((props.build.progress || 0) * 100));
 const rail = computed(() => corpusStageRail(props.build));
+const cacheCounts = computed(() => corpusStageCacheCounts(props.build));
+const hasCacheConsultations = computed(
+  () => cacheCounts.value.total.reused + cacheCounts.value.total.recomputed > 0,
+);
 const operation = computed(() => status.value.detail);
 const settled = computed(() => isAutomatedProcessingDone(props.build));
 const recordCounts = computed(() => corpusRecordCounts(props.build));
@@ -228,9 +233,32 @@ function confirmDelete() {
           item.state === "complete" ? "✓" : item.state === "current" ? "●" : "○"
         }}</span>
         {{ i18n.t(`pdf_corpus.rail.${item.id}`) }}
+        <span
+          v-if="cacheCounts.groups[item.id].reused + cacheCounts.groups[item.id].recomputed > 0"
+          class="rail-cache-counts"
+          >{{
+            i18n.tf("pdf_corpus.primary_status.rail_cache_counts", {
+              reused: cacheCounts.groups[item.id].reused,
+              recomputed: cacheCounts.groups[item.id].recomputed,
+            })
+          }}</span
+        >
         <span class="sr-only">({{ i18n.t(`pdf_corpus.primary_status.rail_${item.state}`) }})</span>
       </li>
     </ol>
+    <p v-if="hasCacheConsultations" class="sr-only primary-status-cache-totals">
+      {{
+        i18n.tf("pdf_corpus.primary_status.cache_totals_sr", {
+          reused: cacheCounts.total.reused,
+          recomputed: cacheCounts.total.recomputed,
+        })
+      }}
+      <span v-if="cacheCounts.unmapped > 0">{{
+        i18n.tf("pdf_corpus.primary_status.cache_unmapped_sr", {
+          unmapped: cacheCounts.unmapped,
+        })
+      }}</span>
+    </p>
     <p class="sr-only">{{ corpusStageLabel(String(build.stage || ""), i18n) }}</p>
   </section>
 </template>
@@ -414,6 +442,13 @@ function confirmDelete() {
 .primary-status-rail li[data-state="current"] {
   color: var(--text-primary);
   font-weight: var(--fw-bold);
+}
+.rail-cache-counts {
+  margin-inline-start: var(--space-2);
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 @media (max-width: 900px) {
   .primary-status-handoff {

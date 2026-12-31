@@ -282,6 +282,87 @@ export function corpusStageRail(build: CorpusBuild | null | undefined): CorpusSt
   }));
 }
 
+/** One rail group's cache consultation totals. */
+export interface CorpusStageCacheGroupCounts {
+  reused: number;
+  recomputed: number;
+}
+
+export interface CorpusStageCacheCounts {
+  policy: string;
+  groups: Record<CorpusStageRailId, CorpusStageCacheGroupCounts>;
+  total: CorpusStageCacheGroupCounts;
+  /** Consultations whose stage identifier maps to no rail group — counted, never dropped. */
+  unmapped: number;
+}
+
+/**
+ * The prefix contract mapping backend cache stage identifiers to rail groups.
+ * Stage-wiring increments name their cache stages with one of these prefixes
+ * (the identifiers are theirs to choose; the mapping is the shared contract).
+ */
+const CACHE_STAGE_GROUP_PREFIXES: Array<[string, CorpusStageRailId]> = [
+  ["prepare", "prepare"],
+  ["manifest", "prepare"],
+  ["structure", "structure"],
+  ["document_review", "structure"],
+  ["boundary", "construct"],
+  ["segmentation", "construct"],
+  ["topology", "construct"],
+  ["construct", "construct"],
+  ["document_intelligence", "enrich"],
+  ["di", "enrich"],
+  ["nlp", "enrich"],
+  ["linguistic", "enrich"],
+  ["annotation", "enrich"],
+  ["metadata", "enrich"],
+  ["enrich", "enrich"],
+  ["finalize", "finalize"],
+  ["review", "finalize"],
+  ["handoff", "finalize"],
+];
+
+/**
+ * Reused-vs-recomputed counts per rail group from the build's bounded cache
+ * block (§4.9). The backend counts per cache stage; the rail groups them.
+ * "recomputed" counts misses and scratch-policy bypasses together — under a
+ * scratch policy a bypass is a policy choice rather than a cache failure, and
+ * the block keeps the breakdown. An identifier that maps to no group is
+ * counted in `unmapped` and included in the total, so nothing is silently
+ * dropped (CORE-ID-014).
+ */
+export function corpusStageCacheCounts(
+  build: CorpusBuild | null | undefined,
+): CorpusStageCacheCounts {
+  const groups = Object.fromEntries(RAIL.map((id) => [id, { reused: 0, recomputed: 0 }])) as Record<
+    CorpusStageRailId,
+    CorpusStageCacheGroupCounts
+  >;
+  const block = build?.stage_cache;
+  let reused = 0;
+  let recomputed = 0;
+  let unmapped = 0;
+  for (const [stageId, counts] of Object.entries(block?.stages ?? {})) {
+    const hits = Number(counts?.hits) || 0;
+    const misses = (Number(counts?.misses) || 0) + (Number(counts?.bypassed) || 0);
+    reused += hits;
+    recomputed += misses;
+    const group = CACHE_STAGE_GROUP_PREFIXES.find(([prefix]) => stageId.startsWith(prefix))?.[1];
+    if (group) {
+      groups[group].reused += hits;
+      groups[group].recomputed += misses;
+    } else {
+      unmapped += hits + misses;
+    }
+  }
+  return {
+    policy: String(block?.policy || ""),
+    groups,
+    total: { reused, recomputed },
+    unmapped,
+  };
+}
+
 /** Status token shared by build history, workflow status and queue state. */
 export function corpusStatusTone(build: Pick<CorpusBuild, "status" | "publication">): WorkflowTone {
   if (build.publication) return "success";

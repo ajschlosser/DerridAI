@@ -281,6 +281,40 @@ class ConsultResult:
     model_identity: ModelIdentity | None = None
     meta: dict[str, Any] = field(default_factory=dict)
     key_digest: str | None = None
+    # The reuse basis under the current build's identity (§4.4), set on a hit:
+    # one of the IDENTITY_STRENGTH_* tokens. A stage recording the reuse in its
+    # ledger discloses this per entry, not just per stage (§4.9).
+    identity_strength: str | None = None
+
+
+def reuse_disclosure(result: ConsultResult) -> dict[str, Any]:
+    """The per-entry ledger disclosure fields for one cache-sourced reuse (§4.9).
+
+    A stage that records a cache-sourced reuse in its execution ledger adds
+    these fields to that ledger entry, so a reviewer inspecting one reused
+    value can see where it came from and how strongly its model identity is
+    known — digest-verified, explicit label, tag-only, or flagged
+    ``identity-strength-downgraded`` when the layer was published under a
+    known digest the current build could not verify. Aggregate per-stage
+    strength alone is not disclosure at the point of consumption.
+
+    The fields are build-ledger disclosures: canonical Record provenance
+    keeps its own model strings (assertion identity is never transferred),
+    and the ledger never reaches publication payloads (PUB-ID-004).
+    ``reuse_published_at`` is the layer's publication timestamp; the age at
+    reuse derives from it. A miss carries no disclosure.
+    """
+
+    if not result.hit:
+        return {}
+    disclosure: dict[str, Any] = {}
+    if result.origin_build_id:
+        disclosure["reuse_origin_build_id"] = result.origin_build_id
+    if result.identity_strength:
+        disclosure["reuse_identity_strength"] = result.identity_strength
+    if result.published_at:
+        disclosure["reuse_published_at"] = result.published_at
+    return disclosure
 
 
 class StageCacheError(RuntimeError):
@@ -822,6 +856,7 @@ class StageCacheClient:
             model_identity=row.model_identity,
             meta=row.meta,
             key_digest=key_digest,
+            identity_strength=strength,
         )
 
     def publish(self, stage: str, entries: list[PublishEntry]) -> list[PublishResult]:
