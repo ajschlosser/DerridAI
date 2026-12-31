@@ -34,7 +34,9 @@ import hashlib
 import sqlite3
 import sys
 import types
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -47,6 +49,38 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
 from app.corpus import stage_cache as sc
+from app.data_retention import RetentionPolicy, RetentionRule, RetentionService
+from app.pipelines.store import PipelineStore
+
+
+class _Settings:
+    """The settings-repository stub the retention service needs."""
+
+    def __init__(self):
+        self.values = {}
+
+    def get_setting(self, key):
+        return self.values.get(key)
+
+    def put_setting(self, key, value):
+        self.values[key] = value
+
+
+@pytest.fixture
+def stage_world(tmp_path):
+    """A retention service wired to a stage-cache store on a temporary corpus tree."""
+    database = PipelineStore(tmp_path / "system.sqlite3").database
+    store = sc.StageCacheStore(tmp_path / "corpus")
+    settings = _Settings()
+    service = RetentionService(
+        settings_repository=settings,
+        pipeline_database=database,
+        job_managers=lambda: [],
+        response_cache_collection=lambda: None,
+        known_trace_features=lambda: [],
+        stage_cache_store=lambda: store,
+    )
+    return SimpleNamespace(store=store, service=service, settings=settings, database=database)
 
 
 def _store(tmp_path: Path) -> sc.StageCacheStore:
@@ -482,3 +516,139 @@ def test_a_client_publishes_as_its_own_build(tmp_path):
 
     client.publish("boundary", [_entry("k2", origin="build-c")])
     assert store.read("k2").row.origin_build_id == "build-c"
+
+
+# --- Retention registration (plan I5, §6) --------------------------------------------------
+
+
+def _stage_row(service: RetentionService) -> dict:
+    rows = {row["store_id"]: row for row in service.overview()["stores"]}
+    return rows["corpus_stage_cache"]
+
+
+def test_the_stage_cache_is_registered_and_reports_its_sizes(stage_world):
+    """The store appears in the retention overview with its real sizes and the built-in cap (§6)."""
+    stage_world.store.publish_batch([_entry("k1", payload=b"abc"), _entry("k2", payload=b"de")])
+    row = _stage_row(stage_world.service)
+    assert row["count"] == 2
+    assert row["bytes"] == 5
+    assert row["effective_rule"] == {"mode": "max_size_gb", "value": 4.0}
+    assert row.get("error") is None
+
+
+def test_a_cold_store_reports_zero_without_error(stage_world):
+    """A cache that has never published is normal state, not a retention failure (§4.12)."""
+    row = _stage_row(stage_world.service)
+    assert row["count"] == 0
+    assert row["bytes"] == 0
+    assert "error" not in row
+
+
+def test_items_report_last_accessed_as_created_at(stage_world):
+    """The documented approximate-LRU mapping: created_at carries the layer's last access (§6)."""
+    store = stage_world.store
+    store.publish_batch([_entry("k1"), _entry("k2")])
+    store.record_access("build-x", "k1", accessed_at="2027-02-01T00:00:00+00:00")
+    store.record_access("build-x", "k2", accessed_at="2027-03-01T00:00:00+00:00")
+    assert store.flush_access("build-x") == 2
+    retention = next(s for s in stage_world.service.stores() if s.store_id == "corpus_stage_cache")
+    items = {item.key: item for item in retention.items()}
+    assert items["k1"].created_at == datetime(2027, 2, 1, tzinfo=UTC)
+    assert items["k2"].created_at == datetime(2027, 3, 1, tzinfo=UTC)
+    assert items["k1"].size == len(_entry("k1").payload)
+
+
+def test_the_size_cap_evicts_least_recently_accessed_first(stage_world):
+    """Oldest-first eviction over the last-accessed mapping is LRU: the never-accessed layer goes first (§6)."""
+    store = stage_world.store
+    payload = b"x" * 400_000
+    store.publish_batch([_entry("k1", payload=payload), _entry("k2", payload=payload), _entry("k3", payload=payload)])
+    # k3 is never accessed (publish time is the oldest); k2 and k1 are accessed
+    # in that order through the batched ledger.
+    store.record_access("build-x", "k2", accessed_at="2027-01-02T00:00:00+00:00")
+    store.record_access("build-x", "k1", accessed_at="2027-01-03T00:00:00+00:00")
+    assert store.flush_access("build-x") == 2
+
+    stage_world.service.save_policy(RetentionPolicy(
+        stores={"corpus_stage_cache": RetentionRule(mode="max_size_gb", value=0.001)}  # 1 MB cap
+    ))
+    result = stage_world.service.apply(store_ids={"corpus_stage_cache"})
+    row = next(r for r in result["stores"] if r["store_id"] == "corpus_stage_cache")
+    assert row["removed_count"] == 1
+    # The oldest-accessed layer was evicted; the two recent accesses survived.
+    assert store.read("k3").reason == sc.MISS_REASON_MISSING
+    assert store.read("k1").row is not None
+    assert store.read("k2").row is not None
+
+
+def test_age_rules_are_rejected_for_the_stage_cache(stage_world):
+    """An age rule would evict by last access while named for creation age; it is refused clearly (§6)."""
+    with pytest.raises(ValueError, match="does not support max_age_days"):
+        stage_world.service.save_policy(RetentionPolicy(
+            stores={"corpus_stage_cache": RetentionRule(mode="max_age_days", value=30)}
+        ))
+
+
+def test_an_inherited_age_rule_falls_back_to_the_cap(stage_world):
+    """The system default cannot drag the store into age eviction; the built-in cap governs (§6)."""
+    stage_world.service.save_policy(RetentionPolicy(default=RetentionRule(mode="max_age_days", value=30)))
+    store = stage_world.store
+    store.publish_batch([_entry("k1")])
+    store.record_access("build-x", "k1", accessed_at="2020-01-01T00:00:00+00:00")  # ancient access
+    assert store.flush_access("build-x") == 1
+
+    row = _stage_row(stage_world.service)
+    assert row["effective_rule"] == {"mode": "max_size_gb", "value": 4.0}
+    result = stage_world.service.apply(store_ids={"corpus_stage_cache"})
+    applied = next(r for r in result["stores"] if r["store_id"] == "corpus_stage_cache")
+    assert applied.get("removed_count", 0) == 0
+    assert store.read("k1").row is not None  # the ancient-access layer survived
+
+
+def test_an_unsupported_stored_override_is_downgraded_with_a_visible_note(stage_world):
+    """A policy stored before the mode restriction existed degrades visibly, never silently (§6)."""
+    stage_world.settings.values["data_retention"] = {
+        "default": {"mode": "keep"},
+        "stores": {"corpus_stage_cache": {"mode": "max_age_days", "value": 30}},
+    }
+    store = stage_world.store
+    store.publish_batch([_entry("k1")])
+    store.record_access("build-x", "k1", accessed_at="2020-01-01T00:00:00+00:00")
+    store.flush_access("build-x")
+
+    row = _stage_row(stage_world.service)
+    assert row["effective_rule"] == {"mode": "max_size_gb", "value": 4.0}
+    assert "note" in row
+    result = stage_world.service.apply(store_ids={"corpus_stage_cache"})
+    applied = next(r for r in result["stores"] if r["store_id"] == "corpus_stage_cache")
+    assert applied.get("removed_count", 0) == 0
+    assert store.read("k1").row is not None
+
+
+def test_keep_override_is_honored(stage_world):
+    """An explicit keep is accepted for the store and evicts nothing (§6)."""
+    stage_world.service.save_policy(RetentionPolicy(
+        stores={"corpus_stage_cache": RetentionRule(mode="keep")}
+    ))
+    row = _stage_row(stage_world.service)
+    assert row["effective_rule"]["mode"] == "keep"
+
+
+def test_a_broken_stage_cache_store_does_not_hide_the_others(stage_world):
+    """Per-store failure isolation: an unreadable stage cache reports its own error and nothing more (§6)."""
+
+    class BrokenStore:
+        def listing(self):
+            raise RuntimeError("disk unreadable")
+
+    broken = RetentionService(
+        settings_repository=stage_world.settings,
+        pipeline_database=stage_world.database,
+        job_managers=lambda: [],
+        response_cache_collection=lambda: None,
+        known_trace_features=lambda: [],
+        stage_cache_store=lambda: BrokenStore(),
+    )
+    rows = {row["store_id"]: row for row in broken.overview()["stores"]}
+    assert "error" in rows["corpus_stage_cache"]
+    assert "error" not in rows["job_history"]

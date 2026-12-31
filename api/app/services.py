@@ -69,6 +69,19 @@ def _known_trace_features() -> list[str]:
     return [assignment.feature for assignment in BUILT_IN_ASSIGNMENTS]
 
 
+def _stage_cache_store():
+    """The Corpus Builder stage-cache store for this instance's corpus tree.
+
+    Imported lazily: the corpus package is heavy, and retention must stay
+    constructible without it. The store is lazy-opened; a cold cache (no file
+    yet) reports zero rows without error.
+    """
+    from .corpus.corpus_repository import corpus_root
+    from .corpus.stage_cache import get_stage_store
+
+    return get_stage_store(corpus_root())
+
+
 def _retention_service() -> RetentionService:
     from .persistence import system_repository
     from .pipelines.store import pipeline_store
@@ -79,6 +92,7 @@ def _retention_service() -> RetentionService:
         job_managers=lambda: [llm_jobs, llm_tool_jobs, rag_jobs, upsert_jobs, capture_jobs, document_nlp_pack_jobs],
         response_cache_collection=_response_cache_collection,
         known_trace_features=_known_trace_features,
+        stage_cache_store=_stage_cache_store,
     )
 
 

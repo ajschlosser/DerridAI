@@ -17,18 +17,24 @@
 """Retention for operational data stores.
 
 Only operational history is eligible: pipeline traces (one store per feature),
-pipeline benchmark results, finished job history, and saved Research
-responses (the Response Library). Canonical scholarly data (corpus records,
-reviews, field assertions, metadata exemplars, validated claims, response
-memory, pipeline definitions, benchmark cases, users) never expires and is
-not represented here.
+pipeline benchmark results, finished job history, saved Research responses
+(the Response Library), and the Corpus Builder stage cache (rebuildable
+derived layers — never scholarly state). Canonical scholarly data (corpus
+records, reviews, field assertions, metadata exemplars, validated claims,
+response memory, pipeline definitions, benchmark cases, users) never expires
+and is not represented here.
 
 A policy is system-wide with optional per-store overrides. Each rule keeps
 everything, removes records older than N days, or caps a store at N gigabytes
 (decimal: 1 GB = 1,000,000,000 bytes of stored payload) by removing the oldest
 records first. Records another retained record depends on are pinned and never
 removed: a Research pipeline trace stays while its Research job exists, and
-active jobs are never touched. The default keeps everything.
+active jobs are never touched. The default keeps everything, except that a
+store may carry a built-in default rule (the stage cache carries a generous
+size cap so the disposable layer store is bounded from its first release).
+A store may also restrict which modes it accepts; an inherited rule outside
+those modes falls back to the store's default instead of being silently
+reinterpreted.
 """
 
 from __future__ import annotations
@@ -52,6 +58,16 @@ GIGABYTE = 1_000_000_000
 BATCH = 500
 ACTIVE_JOB_STATUSES = frozenset({"queued", "running", "cancelling"})
 RESEARCH_TRACE_FEATURE = "research"
+
+# The generous default cap the plan requires with the first cache increment
+# (§6). Derivation from the increment-0 measurement: a book-length build
+# (~10,000 Records) yields on the order of 40,000 candidate layers (§4.2:
+# ~30,000 metadata-family + ~10,000 NLP + boundary/document-level); family
+# and NLP payloads are kilobyte-scale and the measured Document Intelligence
+# checkpoint is 674 bytes per record, putting a book at roughly 0.1-0.5 GB.
+# 4 GB holds on the order of 8-40 books: generous, bounded, and adjustable
+# per store through the retention policy.
+STAGE_CACHE_DEFAULT_CAP_GB = 4.0
 
 Mode = Literal["inherit", "keep", "max_age_days", "max_size_gb"]
 
@@ -102,6 +118,12 @@ class OperationalStore:
     store_id: str
     kind: str
     feature: str | None = None
+    # Modes a store accepts; None accepts every mode. A resolved rule outside
+    # the allowed modes falls back to the store's built-in default (or keep),
+    # and the overview row says so instead of silently reinterpreting it.
+    allowed_modes: frozenset[str] | None = None
+    # The rule a store applies when no per-store override is configured.
+    builtin_default: RetentionRule | None = None
 
     def items(self) -> list[RetentionItem]:
         raise NotImplementedError
@@ -311,6 +333,52 @@ class ResponseCacheRetention(OperationalStore):
         return len(keys)
 
 
+class StageCacheRetention(OperationalStore):
+    """The Corpus Builder stage cache: rebuildable derived layers, size-capped.
+
+    Layers are disposable computational state — a Record's scholarship never
+    depends on them (the cache-independence acceptance test proves it) — so
+    this store may evict, and the plan requires it to stay bounded from its
+    first release.
+
+    Approximate LRU mapping (plan §6): the retention framework orders
+    candidates by created_at, and this store reports each layer's
+    last-accessed timestamp there instead. The framework's oldest-first
+    eviction therefore becomes least-recently-accessed-first, driven by the
+    build-side access ledger's batched flushes — bounded writes per build,
+    never per hit. Eviction sees slightly stale access order; that is
+    accepted for rebuildable data and stated rather than hidden. The
+    overview's oldest_at for this store is the oldest last-access, not a
+    creation date.
+
+    Age rules are not offered: under the mapping they would evict by last
+    access while the rule is named and documented for creation age, so the
+    store accepts only keep and size caps and reports sizes without an age
+    dimension.
+    """
+
+    store_id = "corpus_stage_cache"
+    kind = "corpus_stage_cache"
+    allowed_modes = frozenset({"keep", "max_size_gb"})
+    builtin_default = RetentionRule(mode="max_size_gb", value=STAGE_CACHE_DEFAULT_CAP_GB)
+
+    def __init__(self, stage_cache_store: Any) -> None:
+        self._store = stage_cache_store
+
+    def items(self) -> list[RetentionItem]:
+        return [
+            RetentionItem(
+                key=row.layer_key,
+                created_at=_parse_time(row.last_accessed),
+                size=row.size_bytes,
+            )
+            for row in self._store.listing()
+        ]
+
+    def delete(self, keys: list[str]) -> int:
+        return self._store.delete(keys)
+
+
 def plan(items: list[RetentionItem], rule: RetentionRule, *, now: datetime) -> dict[str, Any]:
     """Which records a rule removes. Unknown ages are kept by age rules and removed last by size caps."""
 
@@ -355,12 +423,14 @@ class RetentionService:
         job_managers: Callable[[], list[Any]],
         response_cache_collection: Callable[[], Any | None],
         known_trace_features: Callable[[], list[str]],
+        stage_cache_store: Callable[[], Any] | None = None,
     ) -> None:
         self.settings = settings_repository
         self.database = pipeline_database
         self.job_managers = job_managers
         self.response_cache_collection = response_cache_collection
         self.known_trace_features = known_trace_features
+        self._stage_cache_store = stage_cache_store
         self._apply_lock = threading.Lock()
 
     def policy(self) -> RetentionPolicy:
@@ -374,10 +444,17 @@ class RetentionService:
             return RetentionPolicy()
 
     def save_policy(self, policy: RetentionPolicy) -> RetentionPolicy:
-        known = {store.store_id for store in self.stores()}
-        unknown = sorted(set(policy.stores) - known)
+        known = {store.store_id: store for store in self.stores()}
+        unknown = sorted(set(policy.stores) - set(known))
         if unknown:
             raise ValueError("Unknown data store(s): " + ", ".join(unknown))
+        for store_id, rule in policy.stores.items():
+            allowed = known[store_id].allowed_modes
+            if rule.mode != "inherit" and allowed is not None and rule.mode not in allowed:
+                raise ValueError(
+                    f"Store {store_id} does not support {rule.mode} rules; "
+                    f"it accepts only: {', '.join(sorted(allowed))}."
+                )
         stores = {key: rule for key, rule in policy.stores.items() if rule.mode != "inherit"}
         clean = RetentionPolicy(default=policy.default, stores=stores)
         self.settings.put_setting(SETTING_KEY, clean.model_dump(mode="json"))
@@ -395,12 +472,15 @@ class RetentionService:
         with self.database.lock, self.database.connect() as conn:
             present = [str(row[0]) for row in conn.execute("SELECT DISTINCT feature FROM pipeline_runs")]
         features = sorted(set(present) | set(self.known_trace_features()))
-        return [
+        stores: list[OperationalStore] = [
             *(PipelineTraceRetention(self.database, feature, self._research_job_ids) for feature in features),
             BenchmarkRunRetention(self.database),
             JobHistoryRetention(self.job_managers),
             ResponseCacheRetention(self.response_cache_collection),
         ]
+        if self._stage_cache_store is not None:
+            stores.append(StageCacheRetention(self._stage_cache_store()))
+        return stores
 
     def overview(self, *, now: datetime | None = None) -> dict[str, Any]:
         """Policy plus each store's size and what its effective rule would remove now."""
@@ -417,7 +497,26 @@ class RetentionService:
         for store in self.stores():
             if store_ids is not None and store.store_id not in store_ids:
                 continue
-            rule = policy.effective(store.store_id)
+            # Rule resolution: a per-store override wins; otherwise the
+            # store's built-in default applies when it carries one; otherwise
+            # the system default. A resolved rule the store does not accept
+            # (an inherited age rule, or one stored before the store's mode
+            # restriction existed) falls back to the built-in default, and
+            # the row says so instead of silently reinterpreting it.
+            override = policy.stores.get(store.store_id)
+            if override is not None and override.mode != "inherit":
+                rule = override
+            elif store.builtin_default is not None:
+                rule = store.builtin_default
+            else:
+                rule = policy.default
+            note: str | None = None
+            if store.allowed_modes is not None and rule.mode not in store.allowed_modes:
+                rule = store.builtin_default or RetentionRule(mode="keep")
+                note = (
+                    "This store does not accept the configured rule; its built-in "
+                    "default applies. It reports sizes without an age dimension."
+                )
             row: dict[str, Any] = {
                 "store_id": store.store_id,
                 "kind": store.kind,
@@ -425,6 +524,8 @@ class RetentionService:
                 "rule": (policy.stores.get(store.store_id) or RetentionRule()).model_dump(mode="json"),
                 "effective_rule": rule.model_dump(mode="json"),
             }
+            if note is not None:
+                row["note"] = note
             try:
                 report = plan(store.items(), rule, now=moment)
             except Exception as exc:  # noqa: BLE001 - one unreadable store must not hide the others
