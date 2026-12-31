@@ -139,7 +139,7 @@ export function createRecordWorkspace(deps: Deps) {
     delete out.annotations;
     return cloneAuditValue(out);
   }
-  async function researcherCurrentRecord() {
+  async function researcherCurrentRecord(options: { fresh?: boolean } = {}) {
     try {
       await refreshServerAnnotations();
     } catch {
@@ -154,15 +154,23 @@ export function createRecordWorkspace(deps: Deps) {
       if (!state.activeStore) return null;
     }
     let id = state.researcherRecordId;
-    let record = researcherDbRecords().find(
-      (item: Any) => String(item._chroma_id || item.record_id || "") === String(id),
-    );
+    // A fresh read (an explicit "load newer") skips the merged cache and reads the
+    // server's current copy of the record on screen. A record the server no longer
+    // has falls through to the fallback below; any other fetch failure surfaces, so
+    // the reader keeps the newer-data notice instead of being shown a cached copy
+    // presented as current.
+    let record = options.fresh
+      ? null
+      : researcherDbRecords().find(
+          (item: Any) => String(item._chroma_id || item.record_id || "") === String(id),
+        );
     if (!record && id) {
       try {
         record = await api(
           `/api/stores/${encodeURIComponent(state.activeStore)}/records/${encodeURIComponent(id)}`,
         );
-      } catch {
+      } catch (exc) {
+        if (options.fresh && Number((exc as Any).status) !== 404) throw exc;
         record = null;
       }
     }
@@ -180,9 +188,9 @@ export function createRecordWorkspace(deps: Deps) {
     }
     return record;
   }
-  async function getRecordWorkspaceSnapshot() {
+  async function getRecordWorkspaceSnapshot(options: { fresh?: boolean } = {}) {
     if (isResearcher()) {
-      const record = await researcherCurrentRecord();
+      const record = await researcherCurrentRecord(options);
       if (!record)
         return {
           available: false,

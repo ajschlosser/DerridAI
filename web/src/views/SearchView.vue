@@ -198,6 +198,10 @@ async function readSnapshot(operation: () => Promise<unknown>) {
 }
 
 async function load(options: { refresh?: boolean; autoRun?: boolean } = {}) {
+  // Only a refreshing read fetches current server state. A local re-projection
+  // (pagination, sorting, filtering, layout, selection, history) re-renders what is
+  // already loaded and must preserve notices it did not fetch.
+  const token = options.refresh === false ? null : newer.beginRead();
   const next = await readSnapshot(() =>
     Promise.resolve(
       searchWorkspace.getSearchWorkspaceSnapshot({
@@ -211,14 +215,15 @@ async function load(options: { refresh?: boolean; autoRun?: boolean } = {}) {
   const mustCreateDatabase =
     !next.has_database && (next.scope === "database" || !next.has_loaded_records);
   // Both early returns still render the state this fetch brought back (the
-  // database-less empty state), so the fetch is the baseline for notices.
+  // database-less empty state), so a successful fetching read covers the notices
+  // that predate it.
   if (noDatabase.value) {
-    newer.acknowledge();
+    if (token !== null) newer.acknowledgeRead(token);
     return;
   }
   if (mustCreateDatabase && next.capabilities.can_manage_database && !redirectedForDatabase) {
     redirectedForDatabase = true;
-    newer.acknowledge();
+    if (token !== null) newer.acknowledgeRead(token);
     toast(i18n.t("search.redirect_database"), { tone: "info" });
     openDatabaseCreationFromResearch();
     return;
@@ -231,9 +236,9 @@ async function load(options: { refresh?: boolean; autoRun?: boolean } = {}) {
     !schemaFilterFields.value.some((field) => field.key === newFilterField.value)
   )
     newFilterField.value = schemaFilterFields.value[0]?.key || next.filter_fields[0]?.key || "";
-  // The page now shows data as of this fetch, so notices that arrived during
-  // the fetch (for example build-progress invalidations) are already included.
-  newer.acknowledge();
+  // The read covered the notices that predated it; a notice that landed while it
+  // was in flight may describe a change this snapshot does not contain.
+  if (token !== null) newer.acknowledgeRead(token);
 }
 function applyQuery(value: string) {
   query.value = value;
@@ -488,7 +493,8 @@ watch(
 );
 const newer = useNewerData();
 async function loadNewer() {
-  newer.acknowledge();
+  // The notice clears when the refreshing read lands, not before: a failed
+  // refresh must leave the notice (and its retry path) standing.
   await load({ refresh: true });
 }
 onMounted(() => {

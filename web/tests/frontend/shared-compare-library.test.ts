@@ -98,4 +98,25 @@ describe("shared Compare library", () => {
     expect(api.mock.calls[1][0]).toContain("offset=10");
     expect(state.storeRecords).toEqual([{ record_id: "x" }]);
   });
+
+  it("swallows a failed page load by default but surfaces it for a strict reader", async () => {
+    // Best effort keeps the ordinary library usable from what is loaded. An
+    // explicit "load newer" needs the failure: a library it cannot establish as
+    // current must not clear the newer-data notice.
+    session.researcher = true;
+    state.activeStore = "s";
+    state.storeRecords = [];
+    api.mockRejectedValue(new Error("store offline"));
+
+    await expect(ensureCompareLibrary()).resolves.toEqual([]);
+    await expect(ensureCompareLibrary({ strict: true })).rejects.toThrow("store offline");
+  });
+
+  it("surfaces a store-list failure for a strict reader", async () => {
+    session.researcher = true;
+    state.activeStore = "";
+    refreshStores.mockRejectedValueOnce(new Error("stores unavailable"));
+
+    await expect(ensureCompareLibrary({ strict: true })).rejects.toThrow("stores unavailable");
+  });
 });

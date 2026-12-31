@@ -176,17 +176,20 @@ function refreshLibrary() {
   library.value = getCompareLibrary();
 }
 
-async function loadLibrary() {
+async function loadLibrary(options: { acknowledge?: boolean } = {}) {
   const request = ++libraryRequest;
+  // Only an explicit "load newer" acknowledges, and only a read that actually
+  // fetched current records may: the library is otherwise re-derived from the
+  // cached store page (or, for workspace records, from loaded corpus state).
+  // Strict mode surfaces fetch failures instead of swallowing them.
+  const token = options.acknowledge ? newer.beginRead() : null;
   libraryLoading.value = true;
   libraryError.value = "";
   try {
-    await ensureCompareLibrary();
+    await ensureCompareLibrary({ strict: token !== null });
     if (request !== libraryRequest) return;
     refreshLibrary();
-    // The library now reflects the fetch, so invalidations that arrived while
-    // it was in flight are already included and must not raise a notice.
-    newer.acknowledge();
+    if (token !== null) newer.acknowledgeRead(token);
   } catch (error) {
     if (request !== libraryRequest) return;
     libraryError.value = error instanceof Error ? error.message : String(error);
@@ -282,9 +285,10 @@ watch(
 const newer = useNewerData();
 // ensureCompareLibrary only loads when the store page is empty, so clear it to read the new data.
 async function loadNewer() {
-  newer.acknowledge();
   invalidateCompareLibrary();
-  await loadLibrary();
+  // The notice clears when the fresh read lands, not before: a failed refresh
+  // must leave the notice (and its retry path) standing.
+  await loadLibrary({ acknowledge: true });
 }
 onMounted(() => {
   void loadLibrary();
@@ -411,7 +415,7 @@ onBeforeUnmount(() => {
           />
           <div v-if="libraryError" class="info error compare-library-error" role="alert">
             <span>{{ libraryError }}</span>
-            <UiButton size="small" :label="i18n.t('ui.retry')" @click="loadLibrary" />
+            <UiButton size="small" :label="i18n.t('ui.retry')" @click="loadLibrary()" />
           </div>
           <ComparePicker
             :model-value="side === 'A' ? keyA : keyB"

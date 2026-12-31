@@ -85,7 +85,11 @@ vi.mock("../../src/api/metadataSchemas", () => ({
   metadataSchemasApi: { list: vi.fn(async () => ({ items: [] })), get: vi.fn(async () => null) },
 }));
 vi.mock("../../src/composables/useNewerData", () => ({
-  useNewerData: () => ({ hasNewer: { value: false }, acknowledge: vi.fn() }),
+  useNewerData: () => ({
+    hasNewer: { value: false },
+    beginRead: () => 0,
+    acknowledgeRead: () => {},
+  }),
 }));
 
 import SearchView from "../../src/views/SearchView.vue";

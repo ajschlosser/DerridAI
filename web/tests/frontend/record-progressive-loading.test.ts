@@ -36,7 +36,11 @@ vi.mock("../../src/domain/sharedRecordWorkspace", () => ({
   },
 }));
 vi.mock("../../src/composables/useNewerData", () => ({
-  useNewerData: () => ({ hasNewer: ref(false), acknowledge: vi.fn() }),
+  useNewerData: () => ({
+    hasNewer: ref(false),
+    beginRead: () => 0,
+    acknowledgeRead: () => {},
+  }),
 }));
 vi.mock("../../src/api/corpus", () => ({
   corpusBuildsApi: { recordSemanticMapBuild: mocks.semantic },
