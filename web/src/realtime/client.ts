@@ -339,7 +339,14 @@ export class RealtimeClient {
       this.revisions.clear();
       this.lastEventId = payload.last_event_id;
       if (topics.length) this.send({ type: "subscribe", topics });
-      this.resync(serverRestarted ? "server_restarted" : recovering ? "recovered" : "connected");
+      // Recovering from fallback polling on this branch is a genuine gap, not a
+      // clean recovery: the subscription carries no resume position, so the
+      // server will replay nothing and no resync_required will follow. Changes
+      // committed while the socket was down surface nowhere else. The resume
+      // branch below is the only place "recovered" means "replays cover it".
+      this.resync(
+        serverRestarted ? "server_restarted" : recovering ? "recovered_no_replay" : "connected",
+      );
       return;
     }
     // Resume: the server replays what we missed, or answers connection.resync_required.

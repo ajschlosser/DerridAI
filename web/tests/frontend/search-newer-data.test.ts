@@ -293,6 +293,8 @@ describe("Search page newer-data notices", () => {
       refresh: true,
       autoRun: true,
     });
+    // Loaded scope re-derives the rows locally; there is no search to re-run.
+    expect(runtime.runSearchWorkspace).not.toHaveBeenCalled();
     expect(bannerVisible(wrapper)).toBe(false);
     wrapper.unmount();
   });
@@ -383,6 +385,108 @@ describe("Search page newer-data notices", () => {
       autoRun: false,
     });
     expect(bannerVisible(wrapper)).toBe(true);
+    wrapper.unmount();
+  });
+
+  // In database scope the displayed results come from the reader's last search
+  // run; the snapshot's store-list refresh does not repeat it. A "load newer"
+  // that acknowledged without re-running the search dismissed the notice
+  // without ever fetching the newer data it promised.
+  function databaseSnapshot(overrides: Record<string, unknown> = {}) {
+    return snapshot({
+      scope: "database",
+      search_has_run: true,
+      query: "hospitality",
+      method: "similarity",
+      ...overrides,
+    });
+  }
+
+  it("re-runs the reader's search before acknowledging a database-scope load newer", async () => {
+    startRealtime();
+    runtime.getSearchWorkspaceSnapshot.mockResolvedValue(databaseSnapshot());
+    runtime.runSearchWorkspace.mockResolvedValue(databaseSnapshot());
+    const wrapper = await mountSearch();
+    streamReady();
+    await flushPromises();
+    corpusChanged();
+    await flushPromises();
+    expect(bannerVisible(wrapper)).toBe(true);
+
+    await wrapper.get(".newer-data-banner__action").trigger("click");
+    await flushPromises();
+
+    // The re-run happens inside the acknowledging read's window, and the
+    // snapshot read follows it.
+    expect(runtime.runSearchWorkspace).toHaveBeenCalledWith({ silent: true });
+    expect(runtime.getSearchWorkspaceSnapshot).toHaveBeenLastCalledWith({
+      refresh: true,
+      autoRun: true,
+    });
+    expect(bannerVisible(wrapper)).toBe(false);
+    wrapper.unmount();
+  });
+
+  it("keeps the banner when the database-scope search re-run fails", async () => {
+    startRealtime();
+    runtime.getSearchWorkspaceSnapshot.mockResolvedValue(databaseSnapshot());
+    runtime.runSearchWorkspace.mockResolvedValue(
+      databaseSnapshot({ search_error: "the store is offline" }),
+    );
+    const wrapper = await mountSearch();
+    streamReady();
+    await flushPromises();
+    corpusChanged();
+    await flushPromises();
+
+    await wrapper.get(".newer-data-banner__action").trigger("click");
+    await flushPromises();
+
+    // A failed re-run fetched nothing current: the notice stands.
+    expect(runtime.runSearchWorkspace).toHaveBeenCalledTimes(1);
+    expect(bannerVisible(wrapper)).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("keeps the banner when a database-scope load newer cannot re-run an emptied query", async () => {
+    startRealtime();
+    runtime.getSearchWorkspaceSnapshot.mockResolvedValue(
+      databaseSnapshot({ query: "", search_has_run: true }),
+    );
+    const wrapper = await mountSearch();
+    streamReady();
+    await flushPromises();
+    corpusChanged();
+    await flushPromises();
+
+    await wrapper.get(".newer-data-banner__action").trigger("click");
+    await flushPromises();
+
+    // The rows on screen still belong to the old query and were not re-fetched;
+    // the read may not acknowledge them.
+    expect(runtime.runSearchWorkspace).not.toHaveBeenCalled();
+    expect(bannerVisible(wrapper)).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("clears a database-scope banner when no search has run yet", async () => {
+    startRealtime();
+    runtime.getSearchWorkspaceSnapshot.mockResolvedValue(
+      databaseSnapshot({ search_has_run: false, query: "" }),
+    );
+    const wrapper = await mountSearch();
+    streamReady();
+    await flushPromises();
+    corpusChanged();
+    await flushPromises();
+
+    await wrapper.get(".newer-data-banner__action").trigger("click");
+    await flushPromises();
+
+    // Nothing on screen came from a search; the store-list refresh brought
+    // the page's current state and any later search will be current.
+    expect(runtime.runSearchWorkspace).not.toHaveBeenCalled();
+    expect(bannerVisible(wrapper)).toBe(false);
     wrapper.unmount();
   });
 });

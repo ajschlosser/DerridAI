@@ -214,7 +214,13 @@ async function load(options: { acknowledge?: boolean } = {}) {
     void loadRecordSchema(next.record || {});
     void loadTraceability(snapshot.value);
     loadSemanticMap();
-    if (token !== null) newer.acknowledgeRead(token);
+    // A fresh read acknowledges only when it established current server state:
+    // an unavailable snapshot establishes nothing, and a record the server no
+    // longer has falls back to a cached neighbour — a stand-in, not the current
+    // data the reader asked for. The notice stands until a read actually
+    // fetches it, and the reader can navigate away and back to reset.
+    if (token !== null && next.available && next.server_fetched !== false)
+      newer.acknowledgeRead(token);
   } catch (exc) {
     if (request !== readRequest) return;
     if (

@@ -92,9 +92,12 @@ export function startDataBridge(client: RealtimeClient, queryClient: QueryClient
     void queryClient.invalidateQueries({ queryKey: ["data"] });
     // Only a resync that follows a genuine gap signals readers. "connected" is the
     // bootstrap resync of a fresh session — it fires on every page load whether or not
-    // anything changed — and "recovered" ends fallback polling, where missed events were
-    // already replayed or answered by a resync_required frame. Both still invalidate the
-    // cache above; neither may raise a newer-data notice.
+    // anything changed — and "recovered" ends fallback polling on the resume path,
+    // where missed events were already replayed or answered by a resync_required
+    // frame. Both still invalidate the cache above; neither may raise a newer-data
+    // notice. A recovery that cannot replay (the client never saw an event, so the
+    // fresh-session branch subscribes without a resume position) arrives as
+    // "recovered_no_replay" and signals like any other gap.
     if (reason === "connected" || reason === "recovered") return;
     for (const resource of observed()) emitSignal({ resource, cause: "gap" });
   });

@@ -197,11 +197,31 @@ async function readSnapshot(operation: () => Promise<unknown>) {
   }
 }
 
-async function load(options: { refresh?: boolean; autoRun?: boolean } = {}) {
-  // Only a refreshing read fetches current server state. A local re-projection
-  // (pagination, sorting, filtering, layout, selection, history) re-renders what is
-  // already loaded and must preserve notices it did not fetch.
-  const token = options.refresh === false ? null : newer.beginRead();
+async function load(
+  options: {
+    refresh?: boolean;
+    autoRun?: boolean;
+    acknowledge?: boolean;
+    rerun?: boolean;
+  } = {},
+) {
+  // Only an explicit "load newer" acknowledges: that is the reader choosing to
+  // accept current data. Mount, local re-projections (pagination, sorting,
+  // filtering, layout, selection, history), retries and account switches
+  // re-derive what is loaded and must preserve notices they did not fetch.
+  const token = options.acknowledge ? newer.beginRead() : null;
+  let rerunFailed = false;
+  if (options.rerun) {
+    // Database-scope results come from the reader's last search run; the
+    // store-list refresh inside the snapshot does not repeat it. Re-run the
+    // search inside this read's window — after the token — so the
+    // acknowledgment covers what was actually fetched. A failed re-run
+    // fetched nothing current: the notice stands and the error shows.
+    const rerun = await readSnapshot(() =>
+      Promise.resolve(searchWorkspace.runSearchWorkspace({ silent: true })),
+    );
+    rerunFailed = !rerun || Boolean(rerun.search_error);
+  }
   const next = await readSnapshot(() =>
     Promise.resolve(
       searchWorkspace.getSearchWorkspaceSnapshot({
@@ -215,15 +235,18 @@ async function load(options: { refresh?: boolean; autoRun?: boolean } = {}) {
   const mustCreateDatabase =
     !next.has_database && (next.scope === "database" || !next.has_loaded_records);
   // Both early returns still render the state this fetch brought back (the
-  // database-less empty state), so a successful fetching read covers the notices
-  // that predate it.
+  // database-less empty state), so a successful fetching read covers the
+  // notices that predate it.
+  const acknowledge = () => {
+    if (token !== null && !rerunFailed) newer.acknowledgeRead(token);
+  };
   if (noDatabase.value) {
-    if (token !== null) newer.acknowledgeRead(token);
+    acknowledge();
     return;
   }
   if (mustCreateDatabase && next.capabilities.can_manage_database && !redirectedForDatabase) {
     redirectedForDatabase = true;
-    if (token !== null) newer.acknowledgeRead(token);
+    acknowledge();
     toast(i18n.t("search.redirect_database"), { tone: "info" });
     openDatabaseCreationFromResearch();
     return;
@@ -238,7 +261,7 @@ async function load(options: { refresh?: boolean; autoRun?: boolean } = {}) {
     newFilterField.value = schemaFilterFields.value[0]?.key || next.filter_fields[0]?.key || "";
   // The read covered the notices that predated it; a notice that landed while it
   // was in flight may describe a change this snapshot does not contain.
-  if (token !== null) newer.acknowledgeRead(token);
+  acknowledge();
 }
 function applyQuery(value: string) {
   query.value = value;
@@ -493,9 +516,19 @@ watch(
 );
 const newer = useNewerData();
 async function loadNewer() {
-  // The notice clears when the refreshing read lands, not before: a failed
-  // refresh must leave the notice (and its retry path) standing.
-  await load({ refresh: true });
+  // The notice clears when a read that actually fetched current data lands, not
+  // before: a failed refresh must leave the notice (and its retry path)
+  // standing. In database scope the displayed results come from the reader's
+  // last search run, which the snapshot's store-list refresh does not repeat,
+  // so the read re-runs that search inside its own window. Results that cannot
+  // be re-run (an emptied query) are not acknowledged at all. Loaded scope has
+  // no server read of the rows; the explicit request acknowledges the local
+  // re-derivation (a documented limitation of the workspace-mode surfaces).
+  const results = snapshot.value?.scope === "database" && Boolean(snapshot.value?.search_has_run);
+  const rerunnable =
+    results &&
+    (String(snapshot.value?.query || "").trim() !== "" || snapshot.value?.method === "filter");
+  await load({ refresh: true, acknowledge: !results || rerunnable, rerun: rerunnable });
 }
 onMounted(() => {
   window.addEventListener("popstate", onBrowserHistoryNavigation);

@@ -64,6 +64,12 @@ export interface RecordWorkspaceCapabilities {
 export interface RecordWorkspaceSnapshot {
   available: boolean;
   mode: "workspace" | "database";
+  /**
+   * Whether a database-mode snapshot's record was established from the server.
+   * Absent for workspace-mode snapshots (local re-derivation) and false when a
+   * fresh read fell back to a cached neighbour.
+   */
+  server_fetched?: boolean;
   reason?: string;
   record?: Record<string, unknown>;
   record_id?: string;

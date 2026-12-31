@@ -250,6 +250,45 @@ describe("Record page newer-data notices", () => {
     wrapper.unmount();
   });
 
+  it("keeps the banner when the fresh read fell back to a cached record", async () => {
+    startRealtime();
+    const wrapper = mountView();
+    streamReady();
+    await flushPromises();
+    corpusChanged();
+    await flushPromises();
+    expect(bannerVisible(wrapper)).toBe(true);
+
+    // The server no longer has the record: the snapshot carries a cached
+    // stand-in (server_fetched false), which is not the current data the
+    // reader asked for. The notice stands.
+    mocks.snapshot.mockResolvedValueOnce(record("A", { mode: "database", server_fetched: false }));
+    await wrapper.get(".newer-data-banner__action").trigger("click");
+    await flushPromises();
+
+    expect(mocks.snapshot).toHaveBeenLastCalledWith({ fresh: true });
+    expect(bannerVisible(wrapper)).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("keeps the banner when the fresh read reports no record at all", async () => {
+    startRealtime();
+    const wrapper = mountView();
+    streamReady();
+    await flushPromises();
+    corpusChanged();
+    await flushPromises();
+
+    mocks.snapshot.mockResolvedValueOnce({ available: false, mode: "workspace" } as never);
+    await wrapper.get(".newer-data-banner__action").trigger("click");
+    await flushPromises();
+
+    // An unavailable snapshot establishes nothing; acknowledging would clear
+    // the notice with no current data on screen.
+    expect(bannerVisible(wrapper)).toBe(true);
+    wrapper.unmount();
+  });
+
   it("keeps the banner and its retry path when the fresh read fails", async () => {
     startRealtime();
     const wrapper = mountView();

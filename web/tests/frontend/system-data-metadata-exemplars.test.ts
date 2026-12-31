@@ -350,7 +350,16 @@ describe("System Data metadata examples", () => {
     ["a disk I/O error", "sqlite3.OperationalError: disk I/O error"],
     ["a malformed database", "sqlite3.DatabaseError: database disk image is malformed"],
     ["a full disk", "OSError: [Errno 28] No space left on device"],
+    ["SQLite's own full-disk message", "sqlite3.OperationalError: database or disk is full"],
     ["a full disk, other phrasing", "the write failed: disk full"],
+    [
+      "a read-only persistence volume",
+      "OSError: [Errno 30] Read-only file system: '/data/chroma/vectors.hnsw'",
+    ],
+    [
+      "an unreadable persistence file",
+      "OSError: [Errno 13] Permission denied: '/data/chroma/vectors.hnsw'",
+    ],
   ])("points %s at storage, with the verbatim error", async (_label, message) => {
     const wrapper = await mountBacklog({ "build-1": message });
     expect(wrapper.text()).toContain("storage failures");

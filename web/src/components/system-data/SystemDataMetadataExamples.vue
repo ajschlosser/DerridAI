@@ -68,8 +68,10 @@ function t(key: string, fallback: string) {
 // "permission denied" also appear in unrelated failures — an unavailable
 // remote database, a blocked request, a denied provider — and a hint that
 // pointed those at storage sent reviewers down the wrong path just the same.
+// The errno-qualified forms ("[Errno 13]", "[Errno 30]") name local filesystem
+// operations and cannot come from a remote provider.
 const STORAGE_FAILURE_PATTERN =
-  /unable to open database file|attempt to write a readonly database|database(?: table)? is locked|disk i\/o error|database disk image is malformed|no space left on device|disk full/i;
+  /unable to open database file|attempt to write a readonly database|database(?: table)? is locked|disk i\/o error|database disk image is malformed|database or disk is full|no space left on device|disk full|read-only file system|errno 13|errno 30/i;
 const looksLikeStorageFailure = computed(() =>
   Object.values(page.value.projection_backlog?.errors ?? {}).some((message) =>
     STORAGE_FAILURE_PATTERN.test(message),

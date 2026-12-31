@@ -90,19 +90,32 @@ describe("record workspace commands", () => {
     });
     harness.state.activeStore = "s";
     harness.state.researcherRecordId = "c1";
-    const current = harness.workspace.researcherCurrentRecord as (options?: {
-      fresh?: boolean;
-    }) => Promise<Record<string, unknown> | null>;
+    const current = harness.workspace.researcherCurrentRecord as (
+      options?: { fresh?: boolean },
+      established?: { serverFetched: boolean },
+    ) => Promise<Record<string, unknown> | null>;
     return { ...harness, current };
+  }
+
+  // The out-parameter reports whether the returned record object came from the
+  // server: a view acknowledges a newer-data notice only when it did.
+  async function callCurrent(
+    current: ReturnType<typeof researcherSetup>["current"],
+    options?: { fresh?: boolean },
+  ) {
+    const established = { serverFetched: false };
+    const record = await current(options, established);
+    return { record, serverFetched: established.serverFetched };
   }
 
   it("serves an ordinary researcher read from the merged cache without a server call", async () => {
     const api = vi.fn(async () => ({ _chroma_id: "c1", record_id: "r9", text: "fresh" }));
     const { current } = researcherSetup(api);
 
-    const record = await current();
+    const { record, serverFetched } = await callCurrent(current);
     expect(api).not.toHaveBeenCalled();
     expect(record?.text).toBe("cached");
+    expect(serverFetched).toBe(false);
   });
 
   it("a fresh researcher read asks the server for the current record", async () => {
@@ -113,10 +126,11 @@ describe("record workspace commands", () => {
     }));
     const { current } = researcherSetup(api);
 
-    const record = await current({ fresh: true });
+    const { record, serverFetched } = await callCurrent(current, { fresh: true });
     expect(api).toHaveBeenCalledTimes(1);
     expect(String(api.mock.calls[0][0])).toContain("/api/stores/s/records/c1");
     expect(record?.text).toBe("fresh");
+    expect(serverFetched).toBe(true);
   });
 
   it("a fresh researcher read surfaces a server failure instead of the cached copy", async () => {
@@ -127,7 +141,7 @@ describe("record workspace commands", () => {
     });
     const { current } = researcherSetup(api);
 
-    await expect(current({ fresh: true })).rejects.toThrow("store unavailable");
+    await expect(callCurrent(current, { fresh: true })).rejects.toThrow("store unavailable");
   });
 
   it("a fresh read of a record the server no longer has falls back like any other miss", async () => {
@@ -139,8 +153,36 @@ describe("record workspace commands", () => {
     const { state, current } = researcherSetup(api);
     state.storeRecords = [{ _chroma_id: "c2", record_id: "r8" }];
 
-    const record = await current({ fresh: true });
+    const { record, serverFetched } = await callCurrent(current, { fresh: true });
     expect(record?.record_id).toBe("r8");
     expect(state.researcherRecordId).toBe("c2");
+    // The stand-in is not the current data the reader asked for: the caller
+    // must be able to tell, so a "load newer" does not acknowledge on it.
+    expect(serverFetched).toBe(false);
+  });
+
+  it("a fresh read surfaces a store-list failure instead of reporting no records", async () => {
+    // Without this, a fresh read would render "no records" for a store-list
+    // outage and the view would acknowledge a notice the read never covered.
+    const harness = setup({
+      isResearcher: () => true,
+      api: vi.fn(async () => ({ _chroma_id: "c1" })),
+      refreshStores: vi.fn(async () => {
+        throw new Error("stores unavailable");
+      }),
+      researcherDbRecords: () => [],
+    });
+    // The workspace state groups are shared across setups in one run; this
+    // test is about the store list being absent, so say so explicitly.
+    harness.state.activeStore = "";
+    harness.state.researcherRecordId = "c1";
+    const current = harness.workspace.researcherCurrentRecord as (
+      options?: { fresh?: boolean },
+      established?: { serverFetched: boolean },
+    ) => Promise<Record<string, unknown> | null>;
+
+    await expect(current({ fresh: true })).rejects.toThrow("stores unavailable");
+    // The ordinary read keeps its best-effort behavior.
+    await expect(current()).resolves.toBeNull();
   });
 });

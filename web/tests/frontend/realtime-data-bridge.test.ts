@@ -207,15 +207,17 @@ describe("data bridge", () => {
     stop();
   });
 
-  it("does not signal a fallback recovery resync, whose real gaps are replayed or resync_required", async () => {
+  it("signals a gap when fallback recovers with no events seen, because no replay can follow", async () => {
     const { socket, client, queryClient, stop } = setup();
     const { unsubscribe } = observe(queryClient, "users");
     await vi.waitFor(() => expect(socket.sent.length).toBeGreaterThan(0));
     const { signals, stop: stopSignals } = recordSignals();
 
-    // Recovering from fallback polling with no events seen: the client performs one
-    // authoritative REST resync. Missed events, if any, arrive as replays or a
-    // resync_required frame — this signal adds nothing a reader must act on.
+    // The socket was down for the whole session: the client has seen no events,
+    // so the fresh-session subscription carries no resume position. The server
+    // will replay nothing and answer no resync_required — changes committed
+    // during the fallback window surface nowhere else, so this recovery is a
+    // genuine gap and readers must be allowed to know.
     client.fallbackActive = true;
     socket.push({
       type: "connection.ready",
@@ -223,6 +225,38 @@ describe("data bridge", () => {
         protocol_version: 1,
         connection_id: "c",
         last_event_id: 0,
+        heartbeat_seconds: 20,
+        idle_timeout_seconds: 60,
+      },
+    });
+    expect(new Set(signals.map((signal) => `${signal.resource}:${signal.cause}`))).toEqual(
+      new Set(["users:gap"]),
+    );
+
+    stopSignals();
+    unsubscribe();
+    stop();
+  });
+
+  it("does not signal a fallback recovery on the resume path, where replays cover the gap", async () => {
+    const { socket, client, queryClient, stop } = setup();
+    const { unsubscribe } = observe(queryClient, "users");
+    await vi.waitFor(() => expect(socket.sent.length).toBeGreaterThan(0));
+    // One delivered event gives the client a resume position.
+    socket.push(changed("users", 5));
+    const { signals, stop: stopSignals } = recordSignals();
+    signals.length = 0;
+
+    // Fallback recovery with a resume position: the client subscribes with its
+    // position and the server replays the gap or answers resync_required, so
+    // the recovery itself is not a data event.
+    client.fallbackActive = true;
+    socket.push({
+      type: "connection.ready",
+      payload: {
+        protocol_version: 1,
+        connection_id: "c",
+        last_event_id: 5,
         heartbeat_seconds: 20,
         idle_timeout_seconds: 60,
       },
