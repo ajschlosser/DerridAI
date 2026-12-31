@@ -6851,7 +6851,7 @@
   "runtime.system_metadata_failed": "Could not load metadata examples.",
   "runtime.system_metadata_backlog": "{count} reviewed metadata changes are waiting to be indexed.",
   "runtime.system_metadata_backlog_help": "Reviewed values are saved, but the example index could not be refreshed. The entries below name the scope and error of each failed refresh.",
-  "runtime.system_metadata_backlog_storage_hint": "These errors look like storage failures — for example a stale database handle or a read-only file — rather than an unavailable embedding provider. Check the database file and its permissions before changing provider settings.",
+  "runtime.system_metadata_backlog_storage_hint": "Some of these errors look like storage failures — for example a stale database handle, a read-only file or a full disk — rather than an unavailable embedding provider. Check the database file, its permissions and the free disk space before changing provider settings.",
   "runtime.system_metadata_loading": "Loading metadata examples…",
   "runtime.system_metadata_not_built": "The metadata exemplar index has not been built yet.",
   "runtime.system_metadata_no_matches": "The index is built, but no examples match these filters.",

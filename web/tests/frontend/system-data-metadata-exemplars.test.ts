@@ -301,6 +301,84 @@ describe("System Data metadata examples", () => {
     wrapper.unmount();
   });
 
+  // The storage hint is a claim about the failures, so it must be as
+  // selective as the evidence. The old pattern matched ordinary words in
+  // unrelated failures — "no such file" for a missing model, "locked"
+  // inside "blocked", "permission denied" from a provider, "database" for
+  // an unavailable remote database — and sent reviewers to check storage
+  // for failures that had nothing to do with it.
+  async function mountBacklog(errors: Record<string, string>, dirty?: number) {
+    vi.mocked(systemApi.systemMetadataExemplars).mockResolvedValueOnce({
+      exists: true,
+      count: 0,
+      limit: 25,
+      offset: 0,
+      facets: { fields: [], kinds: [], languages: [], scopes: [], schemas: [] },
+      rows: [],
+      projection_backlog: {
+        dirty: dirty ?? Object.keys(errors).length,
+        scopes: Object.keys(errors),
+        errors,
+      },
+    });
+    const wrapper = mount(SystemDataMetadataExamples, {
+      global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+    });
+    await flushPromises();
+    return wrapper;
+  }
+
+  it.each([
+    ["a missing model file", "Ollama model 'derrida-8b' not found: no such file or directory"],
+    ["a denied provider", "the embedding provider refused the request: permission denied"],
+    ["a blocked request", "the request was blocked by the upstream proxy"],
+    ["a locked account", "the embedding account is locked"],
+    ["an unavailable remote database", "the remote database is unavailable"],
+    ["a failure with only a class name", "OperationalError"],
+  ])("does not blame storage for %s", async (_label, message) => {
+    const wrapper = await mountBacklog({ "build-1": message });
+    expect(wrapper.text()).toContain("reviewed metadata changes");
+    expect(wrapper.text()).not.toContain("storage failures");
+    wrapper.unmount();
+  });
+
+  it.each([
+    ["a stale database handle", "sqlite3.OperationalError: unable to open database file"],
+    ["a read-only database", "sqlite3.OperationalError: attempt to write a readonly database"],
+    ["a locked database", "sqlite3.OperationalError: database is locked"],
+    ["a locked table", "sqlite3.OperationalError: database table is locked"],
+    ["a disk I/O error", "sqlite3.OperationalError: disk I/O error"],
+    ["a malformed database", "sqlite3.DatabaseError: database disk image is malformed"],
+    ["a full disk", "OSError: [Errno 28] No space left on device"],
+    ["a full disk, other phrasing", "the write failed: disk full"],
+  ])("points %s at storage, with the verbatim error", async (_label, message) => {
+    const wrapper = await mountBacklog({ "build-1": message });
+    expect(wrapper.text()).toContain("storage failures");
+    expect(wrapper.text()).toContain(message);
+    wrapper.unmount();
+  });
+
+  it("names only some errors as storage-shaped in a mixed backlog", async () => {
+    // A mixed collection must not read as one root cause: the hint says
+    // "some of these errors", and every verbatim error stays visible.
+    const wrapper = await mountBacklog({
+      "build-a": "sqlite3.OperationalError: unable to open database file",
+      "build-b": "the embedding provider ollama refused the connection",
+    });
+    const text = wrapper.text();
+    expect(text).toContain("Some of these errors look like storage failures");
+    expect(text).toContain("unable to open database file");
+    expect(text).toContain("ollama refused the connection");
+    wrapper.unmount();
+  });
+
+  it("shows no backlog banner when nothing is waiting to be indexed", async () => {
+    const wrapper = await mountBacklog({}, 0);
+    expect(wrapper.text()).not.toContain("reviewed metadata changes");
+    expect(wrapper.text()).not.toContain("storage failures");
+    wrapper.unmount();
+  });
+
   it("distinguishes a missing index from a built index with no matches", async () => {
     vi.mocked(systemApi.systemMetadataExemplars).mockResolvedValueOnce({
       exists: false,

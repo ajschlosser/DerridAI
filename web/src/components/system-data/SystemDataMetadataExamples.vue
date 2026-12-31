@@ -63,10 +63,13 @@ function t(key: string, fallback: string) {
 // The backlog banner used to blame the embedding provider for every refresh
 // failure, but a stale SQLite handle against a deleted database file fails the
 // same way in the logs and sent reviewers down the wrong path. Offer the
-// storage reading only when the errors carry storage signatures; otherwise
-// let the verbatim errors speak for themselves.
+// storage reading only for signatures that specifically name a persistence-
+// layer failure. Ordinary words such as "database", "locked", "disk" or
+// "permission denied" also appear in unrelated failures — an unavailable
+// remote database, a blocked request, a denied provider — and a hint that
+// pointed those at storage sent reviewers down the wrong path just the same.
 const STORAGE_FAILURE_PATTERN =
-  /database|sqlite|readonly|read-only|disk|storage|no such file|locked|permission denied/i;
+  /unable to open database file|attempt to write a readonly database|database(?: table)? is locked|disk i\/o error|database disk image is malformed|no space left on device|disk full/i;
 const looksLikeStorageFailure = computed(() =>
   Object.values(page.value.projection_backlog?.errors ?? {}).some((message) =>
     STORAGE_FAILURE_PATTERN.test(message),
@@ -291,7 +294,7 @@ watch(
         {{
           t(
             "runtime.system_metadata_backlog_storage_hint",
-            "These errors look like storage failures — for example a stale database handle or a read-only file — rather than an unavailable embedding provider. Check the database file and its permissions before changing provider settings.",
+            "Some of these errors look like storage failures — for example a stale database handle, a read-only file or a full disk — rather than an unavailable embedding provider. Check the database file, its permissions and the free disk space before changing provider settings.",
           )
         }}
       </span>
