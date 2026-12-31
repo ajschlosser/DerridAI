@@ -74,6 +74,7 @@ def asset_row(meta: dict[str, Any]) -> dict[str, Any]:
         "source_hash_short": str(meta.get("sha256") or "")[:12] or None,
         "created_at": meta.get("created_at"),
         "derived_from_asset_id": meta.get("derived_from_asset_id"),
+        "unit_policy": meta.get("unit_policy"),
         "block_count": meta.get("block_count"),
         "_capture_hint": captured.get("capture_id"),
     }

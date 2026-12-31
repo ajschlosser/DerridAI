@@ -206,6 +206,9 @@ async function load() {
     void loadRecordSchema(next.record || {});
     void loadTraceability(snapshot.value);
     loadSemanticMap();
+    // The view now shows data as of this fetch, so invalidations that arrived
+    // while it was in flight are already included.
+    newer.acknowledge();
   } catch (exc) {
     if (request !== readRequest) return;
     if (

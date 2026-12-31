@@ -184,6 +184,9 @@ async function loadLibrary() {
     await ensureCompareLibrary();
     if (request !== libraryRequest) return;
     refreshLibrary();
+    // The library now reflects the fetch, so invalidations that arrived while
+    // it was in flight are already included and must not raise a notice.
+    newer.acknowledge();
   } catch (error) {
     if (request !== libraryRequest) return;
     libraryError.value = error instanceof Error ? error.message : String(error);

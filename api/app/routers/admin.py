@@ -928,6 +928,10 @@ def nuke(response: Response) -> dict[str, Any]:
         for part in ("assets", "builds", "publications"):
             (pdf_corpus_repository.root / part).mkdir(parents=True, exist_ok=True)
         pdf_corpus_builds.reset_in_memory_state()
+        # The corpus tree was deleted under the live repository, the same
+        # bulk replacement the restore path guards: drop the write counters
+        # and fingerprint memos that describe content which no longer exists.
+        pdf_corpus_builds.invalidate_corpus_write_state()
         system_result = system_store.reset_to_fresh_install()
         auth_result = auth_store.reset_to_fresh_install()
         response.delete_cookie(SESSION_COOKIE, path="/")

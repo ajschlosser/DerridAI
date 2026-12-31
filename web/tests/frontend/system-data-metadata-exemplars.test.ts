@@ -237,6 +237,70 @@ describe("System Data metadata examples", () => {
     wrapper.unmount();
   });
 
+  it("points storage-shaped refresh failures at storage, not the embedding provider", async () => {
+    vi.mocked(systemApi.systemMetadataExemplars).mockResolvedValueOnce({
+      exists: true,
+      count: 1,
+      limit: 25,
+      offset: 0,
+      facets: {
+        fields: ["position_holder"],
+        kinds: ["positive"],
+        languages: ["en"],
+        scopes: ["build-1"],
+        schemas: ["derrida"],
+      },
+      rows: [],
+      projection_backlog: {
+        dirty: 22,
+        scopes: ["build-cc1a"],
+        errors: {
+          "build-cc1a":
+            "InternalError: Database error: error returned from database: (code: 1032) attempt to write a readonly database",
+        },
+      },
+    });
+    const wrapper = mount(SystemDataMetadataExamples, {
+      global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("22 reviewed metadata changes");
+    expect(wrapper.text()).toContain("storage failures");
+    expect(wrapper.text()).toContain("attempt to write a readonly database");
+    wrapper.unmount();
+  });
+
+  it("does not blame storage when the refresh errors carry no storage signature", async () => {
+    vi.mocked(systemApi.systemMetadataExemplars).mockResolvedValueOnce({
+      exists: true,
+      count: 1,
+      limit: 25,
+      offset: 0,
+      facets: {
+        fields: ["position_holder"],
+        kinds: ["positive"],
+        languages: ["en"],
+        scopes: ["build-1"],
+        schemas: ["derrida"],
+      },
+      rows: [],
+      projection_backlog: {
+        dirty: 3,
+        scopes: ["build-1"],
+        errors: { "build-1": "embedding provider ollama refused the connection" },
+      },
+    });
+    const wrapper = mount(SystemDataMetadataExamples, {
+      global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain("3 reviewed metadata changes");
+    expect(wrapper.text()).not.toContain("storage failures");
+    wrapper.unmount();
+  });
+
   it("distinguishes a missing index from a built index with no matches", async () => {
     vi.mocked(systemApi.systemMetadataExemplars).mockResolvedValueOnce({
       exists: false,

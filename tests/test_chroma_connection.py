@@ -213,6 +213,94 @@ def test_probe_does_not_replace_the_live_client(tmp_path: Path, monkeypatch):
     assert store._client is original
 
 
+def _tracking_client_class(closed: list, *, broken: bool = False):
+    """A FakeClient subclass that records close() on a shared list."""
+
+    class TrackingClient(FakeClient):
+        def close(self) -> None:
+            closed.append(self)
+
+        def list_collections(self):
+            if broken:
+                raise RuntimeError("database is locked")
+            return super().list_collections()
+
+    return TrackingClient
+
+
+def _tracking_chromadb(closed: list, *, broken: bool = False):
+    """Rebind the fake chromadb module so every client it makes records close()."""
+    TrackingClient = _tracking_client_class(closed, broken=broken)
+
+    def persistent(**kwargs):
+        return TrackingClient(**kwargs)
+
+    def http(**kwargs):
+        return TrackingClient(**kwargs)
+
+    return SimpleNamespace(
+        PersistentClient=persistent,
+        HttpClient=http,
+        __version__="1.1.0",
+    )
+
+
+def test_embedded_probe_closes_the_throwaway_client(tmp_path: Path, monkeypatch):
+    """A dry-run embedded probe must close the client it opened.
+
+    chromadb reference-counts one shared system per backend path and only
+    stops it when the last client closes. An unclosed probe handle pins that
+    system — and its open SQLite handle — for the process lifetime, which is
+    how a wiped path could end up unwritable after NUKE.
+    """
+    store, _, _, cs = _store(tmp_path, monkeypatch, mode="embedded")
+    (tmp_path / "chroma").mkdir()
+    closed: list[FakeClient] = []
+    monkeypatch.setattr(cs, "chromadb", _tracking_chromadb(closed))
+    original = FakeClient()
+    store._client = original
+
+    probed = store.probe_connection(mode="embedded", path=str(tmp_path / "other"))
+
+    assert probed["available"] is True
+    assert len(closed) == 1
+    assert store._client is original
+
+
+def test_failed_probe_closes_the_client_it_opened(tmp_path: Path, monkeypatch):
+    """A probe that cannot talk to Chroma must not leak its handle either."""
+    store, _, _, cs = _store(tmp_path, monkeypatch, mode="embedded")
+    (tmp_path / "chroma").mkdir()
+    closed: list[FakeClient] = []
+    monkeypatch.setattr(cs, "chromadb", _tracking_chromadb(closed, broken=True))
+
+    with pytest.raises(RuntimeError, match="database is locked"):
+        store.probe_connection(mode="embedded", path=str(tmp_path / "locked"))
+
+    assert len(closed) == 1
+
+
+def test_set_connection_closes_the_client_it_replaces(tmp_path: Path, monkeypatch):
+    """Adopting a new backend must release the superseded client.
+
+    The replaced client would otherwise keep chromadb's shared system — and
+    its open handles — alive for the process lifetime, pinning a backend
+    that is no longer in use.
+    """
+    store, _, _, cs = _store(tmp_path, monkeypatch, mode="embedded")
+    (tmp_path / "chroma").mkdir()
+    closed: list[FakeClient] = []
+    monkeypatch.setattr(cs, "chromadb", _tracking_chromadb(closed))
+    previous = _tracking_client_class(closed)()
+    store._client = previous
+
+    health = store.set_connection(mode="http", url="http://chroma:9000")
+
+    assert health["mode"] == "http"
+    assert closed == [previous]
+    assert store._client is not previous
+
+
 def test_http_nuke_deletes_collections_not_local_files(tmp_path: Path, monkeypatch):
     """NUKE against a server must not rmtree the embedded chroma directory."""
     root = tmp_path / "chroma"

@@ -210,9 +210,15 @@ async function load(options: { refresh?: boolean; autoRun?: boolean } = {}) {
   const request = readRequest;
   const mustCreateDatabase =
     !next.has_database && (next.scope === "database" || !next.has_loaded_records);
-  if (noDatabase.value) return;
+  // Both early returns still render the state this fetch brought back (the
+  // database-less empty state), so the fetch is the baseline for notices.
+  if (noDatabase.value) {
+    newer.acknowledge();
+    return;
+  }
   if (mustCreateDatabase && next.capabilities.can_manage_database && !redirectedForDatabase) {
     redirectedForDatabase = true;
+    newer.acknowledge();
     toast(i18n.t("search.redirect_database"), { tone: "info" });
     openDatabaseCreationFromResearch();
     return;
@@ -225,6 +231,9 @@ async function load(options: { refresh?: boolean; autoRun?: boolean } = {}) {
     !schemaFilterFields.value.some((field) => field.key === newFilterField.value)
   )
     newFilterField.value = schemaFilterFields.value[0]?.key || next.filter_fields[0]?.key || "";
+  // The page now shows data as of this fetch, so notices that arrived during
+  // the fetch (for example build-progress invalidations) are already included.
+  newer.acknowledge();
 }
 function applyQuery(value: string) {
   query.value = value;

@@ -17,7 +17,15 @@
  */
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { renderView } from "../../src/domain/sharedNavigation";
+
+const calls = vi.hoisted(() => ({
+  unmountOperationsPanel: vi.fn(),
+}));
+vi.mock("../../src/domain/operationsPanelHost", () => ({
+  unmountOperationsPanel: calls.unmountOperationsPanel,
+}));
+
+import { renderView, repaintAfterLocationChange } from "../../src/domain/sharedNavigation";
 import { setShellRefreshHook } from "../../src/domain/sharedWorkspaceStorage";
 import { state } from "../../src/domain/sharedUrlState";
 
@@ -34,5 +42,33 @@ describe("renderView", () => {
     expect(renderView()).toBeNull();
     expect(refresh).toHaveBeenCalled();
     expect(state.view).toBe(before);
+  });
+});
+
+describe("native-route operations panel teardown", () => {
+  // The operations view owns its panel lifecycle: it mounts the panel in
+  // onMounted and unmounts it in onBeforeUnmount. A compatibility resync
+  // that lands while the view is still mounted — a history pop back onto
+  // the same route, a URL-state write — used to tear the freshly mounted
+  // panel down, blanking the page with no error and no recovery.
+  const operationsDom =
+    '<main class="vue-native-page operations-page"><div id="operationsPanelHost"></div></main>';
+
+  it("repaintAfterLocationChange keeps the panel while its host is mounted", () => {
+    document.body.innerHTML = operationsDom;
+    repaintAfterLocationChange();
+    expect(calls.unmountOperationsPanel).not.toHaveBeenCalled();
+  });
+
+  it("renderView keeps the panel while its host is mounted", () => {
+    document.body.innerHTML = operationsDom;
+    renderView();
+    expect(calls.unmountOperationsPanel).not.toHaveBeenCalled();
+  });
+
+  it("repaintAfterLocationChange releases a leftover panel whose host is gone", () => {
+    document.body.innerHTML = '<main class="vue-native-page help-page"></main>';
+    repaintAfterLocationChange();
+    expect(calls.unmountOperationsPanel).toHaveBeenCalledTimes(1);
   });
 });

@@ -245,7 +245,8 @@ def test_nuke_route_blocked_when_jobs_are_active(monkeypatch):
 
 
 def test_nuke_route_clears_session_and_reports_bootstrap(monkeypatch, tmp_path: Path):
-    """The admin route wipes corpus trees, resets stores, and expires the session cookie."""
+    """The admin route wipes corpus trees, resets stores, invalidates corpus
+    write state, and expires the session cookie."""
     from app.routers import admin as admin_routes
 
     data_root = tmp_path / "data"
@@ -277,6 +278,9 @@ def test_nuke_route_clears_session_and_reports_bootstrap(monkeypatch, tmp_path: 
 
         def reset_in_memory_state(self) -> None:
             self.reset = True
+
+        def invalidate_corpus_write_state(self) -> None:
+            self.invalidated = True
 
     monkeypatch.setattr(admin_routes, "llm_jobs", IdleJobs())
     monkeypatch.setattr(admin_routes, "llm_tool_jobs", IdleJobs())
@@ -319,6 +323,10 @@ def test_nuke_route_clears_session_and_reports_bootstrap(monkeypatch, tmp_path: 
     assert (pdf_root / "assets").is_dir()
     assert not (data_root / ".derridai_tmp").exists()
     assert builds.reset is True
+    # The corpus tree was deleted under the live repository, so the write
+    # counters and fingerprint memos describing pre-NUKE content must be
+    # dropped too (the same guard the restore path applies).
+    assert builds.invalidated is True
     cookie = response.headers.get("set-cookie", "")
     assert "derridai_session=" in cookie
     assert "Max-Age=0" in cookie or "max-age=0" in cookie.lower()
