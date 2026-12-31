@@ -431,7 +431,16 @@ class PersistenceCounter:
             setattr(repo, method_name, make_wrapped(method_name, original))
 
     def wrap_stage_tracking(self, manager: cbm.PdfCorpusBuildManager) -> list[dict[str, Any]]:
-        """Record stage transitions against the running write counters."""
+        """Record stage transitions against the running write counters.
+
+        Each marker also carries the cumulative build.json write count observed
+        at the transition, so `_phase_build_json_buckets` can derive the
+        per-phase build.json buckets the plan's write-amplification bound is
+        measured against (plan §7 W1: writes per phase = synchronous-class
+        events + elapsed-time telemetry flushes). The marker is recorded before
+        the transition write runs, so a phase's bucket starts with that write
+        and covers everything up to the next marker.
+        """
         counter = self
         transitions: list[dict[str, Any]] = []
         original_update = manager._update
@@ -446,6 +455,7 @@ class PersistenceCounter:
                         "stage": str(stage),
                         "json_writes_so_far": len(counter.json_writes),
                         "json_bytes_so_far": sum(size for _, size in counter.json_writes),
+                        "build_json_writes_so_far": len(counter.json_writes_by_label.get("build.json", ())),
                     }
                 )
             return original_update(build_id, **fields)
@@ -464,6 +474,51 @@ class PersistenceCounter:
             "json_writes_by_label": by_label,
             "method_calls": dict(self.method_calls),
         }
+
+
+def _phase_build_json_buckets(
+    transitions: list[dict[str, Any]], total_build_json_writes: int
+) -> list[dict[str, Any]]:
+    """Derive per-phase build.json write buckets from the transition markers.
+
+    Why: the write-amplification bound is per phase — a phase's build.json writes
+    should equal its synchronous-class events (stage transitions, warnings,
+    acknowledgments) plus the periodic telemetry flushes that fell due while it
+    ran (plan §7 W1/§14). Aggregate write counts hide exactly the improvement
+    being measured: a telemetry-heavy phase that used to rewrite build.json on
+    every tick now reports a handful of writes, but only a per-phase breakdown
+    shows where.
+
+    How: each transition marker carries the cumulative build.json write count
+    observed at the transition. A phase's bucket runs from its marker up to the
+    next marker (so it starts with the transition write itself); the final
+    bucket covers everything after the last marker. Writes that happened before
+    the first observed transition are reported as a leading bucket with a null
+    stage, and only when non-zero. Bucket totals always sum to the given total.
+    """
+    buckets: list[dict[str, Any]] = []
+    first_marker = int(transitions[0].get("build_json_writes_so_far") or 0) if transitions else 0
+    leading_offset = 0
+    if first_marker > 0:
+        # Every write before the first observed transition belongs to no phase
+        # yet; report it as its own bucket rather than dropping it.
+        buckets.append({"stage": None, "build_json_writes": first_marker})
+        leading_offset = 1
+    for transition in transitions:
+        buckets.append({"stage": str(transition.get("stage")), "build_json_writes": 0})
+    # Each bucket covers the writes observed between its marker and the next
+    # (or the end of the run for the final bucket).
+    for index, transition in enumerate(transitions):
+        marker = int(transition.get("build_json_writes_so_far") or 0)
+        next_marker = (
+            int(transitions[index + 1].get("build_json_writes_so_far") or 0)
+            if index + 1 < len(transitions)
+            else total_build_json_writes
+        )
+        buckets[index + leading_offset]["build_json_writes"] = max(0, next_marker - marker)
+    if not transitions and total_build_json_writes > 0:
+        buckets.append({"stage": None, "build_json_writes": total_build_json_writes})
+    return buckets
 
 
 class JournalWriteCounter:
@@ -799,6 +854,9 @@ def run_build(
         "loaded_records": len(records),
         "build_json_bytes_final": build_path.stat().st_size if build_path.exists() else None,
         "stage_transitions": transitions,
+        "build_json_writes_by_phase": _phase_build_json_buckets(
+            transitions, len(counter.json_writes_by_label.get("build.json") or ())
+        ),
         "persistence": counter.summary(),
         "provider": provider.summary(),
         "trace": {**_trace_summary(repo, build_id), "journal_writes": journal_counter.summary()},
