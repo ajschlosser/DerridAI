@@ -1345,32 +1345,60 @@ class PdfCorpusRepository:
         return self.llm_trace_journal_path(build_id).exists()
 
     def append_llm_trace_event(self, build_id: str, event: dict[str, Any]) -> int:
-        """Append one diagnostic trace event as a single JSON line; return its byte count.
+        """Append one diagnostic trace event as a single JSON line; return the file's byte growth.
 
         The trace is build-local administrator diagnostics, not canonical scholarly state.
         Each event is one append to a file opened in append mode, serialized by the caller
         (the build lifecycle's manager lock), so no whole-file read-modify-write is needed
         per event. The line is flushed so subsequent readers see it; a power loss may lose
-        the trace tail, and the reader ignores a torn final line. Compaction, when the
-        caps force one, rewrites the file atomically.
+        the trace tail.
+
+        A crash mid-append can leave the file ending in a partial line with no newline.
+        Appending straight onto that tail would merge the damaged fragment with the new
+        event into one physical line, and the reader would discard both. So before writing,
+        the append checks the final byte (a one-byte read of the file end, so appends stay
+        O(1)) and, when the tail is unterminated, first writes a single newline that
+        terminates it. A tail that was a complete event missing only its newline is thereby
+        preserved; a genuinely truncated tail — including one cut mid-UTF-8 sequence — stays
+        malformed and the reader skips it. The returned byte count covers the repair byte,
+        so callers' size accounting stays exact. Compaction, when the caps force one,
+        rewrites the file atomically.
         """
         path = self.llm_trace_journal_path(build_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n"
         data = line.encode("utf-8")
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(line)
+        repaired = 0
+        with path.open("ab+") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            if size:
+                handle.seek(size - 1)
+                # A serialized JSON line contains no raw newline except its terminator
+                # (the writer escapes control characters), so an unterminated tail is
+                # always the single damaged final line — there is nothing earlier to
+                # inspect or preserve beyond leaving those bytes untouched.
+                if handle.read(1) != b"\n":
+                    repaired = 1
+                    handle.write(b"\n")
+            handle.write(data)
             handle.flush()
-        return len(data)
+        return len(data) + repaired
 
     def read_llm_trace_journal(self, build_id: str) -> list[dict[str, Any]]:
-        """Read journal events in append order; a torn final line is ignored."""
+        """Read journal events in append order; a torn final line is ignored.
+
+        The framing delimiter is the newline character and nothing else. ``str.splitlines``
+        must not be used here: it also splits on U+2028, U+2029, and U+0085, which the
+        writer emits literally inside JSON strings (``ensure_ascii=False``). DerridAI
+        processes multilingual material, so those characters are realistic content;
+        splitting on them would shred one valid event into unparseable fragments.
+        """
         path = self.llm_trace_journal_path(build_id)
         if not path.exists():
             return []
         events: list[dict[str, Any]] = []
         text = path.read_text(encoding="utf-8", errors="replace")
-        for line in text.splitlines():
+        for line in text.split("\n"):
             if not line.strip():
                 continue
             try:

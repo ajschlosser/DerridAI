@@ -567,3 +567,213 @@ def test_cancelled_attempt_paired_and_evictable(tmp_path: Path, monkeypatch):
     # still be here forever.
     assert trace["total"] == watermark + 1
     assert sorted(call_ids_in_trace) == sorted(f"{build_id}:{index}" for index in range(5, 12))
+
+
+def test_torn_tail_is_repaired_before_the_next_append(tmp_path: Path):
+    """A crash can leave a partial final line; the next append must not merge into it.
+
+    The writer appends one JSON line per event. If a process dies mid-append the
+    file ends with a partial line and no terminating newline; the next append
+    (serialized under the same manager lock) first terminates the damaged tail,
+    so the first valid event written after recovery is never consumed by the
+    malformed physical line. All previously intact events survive.
+    """
+    manager = _manager(tmp_path)
+    repo = manager.repo
+    build = _build(repo)
+    build_id = build["build_id"]
+    _start(manager, build_id, f"{build_id}:1")
+    _finish(manager, build_id, f"{build_id}:1", raw_response="{}")
+    # Simulate a process death mid-append: partial JSON, no trailing newline.
+    with repo.llm_trace_journal_path(build_id).open("a", encoding="utf-8") as handle:
+        handle.write('{"epoch":"x","call_id":"')
+
+    # The next append (as after a restart) must land as its own intact event.
+    _start(manager, build_id, f"{build_id}:2")
+    _finish(manager, build_id, f"{build_id}:2", raw_response="{}")
+
+    trace = manager.llm_trace(build_id)
+    statuses = {item["call_id"]: item["status"] for item in trace["items"]}
+    # Call 1 (intact before the crash) and call 2 (written after recovery) both
+    # survive; the torn tail is skipped without consuming call 2's events.
+    assert statuses == {f"{build_id}:1": "complete", f"{build_id}:2": "complete"}
+
+
+def test_valid_unterminated_final_event_survives_recovery(tmp_path: Path):
+    """A complete event that merely lacks its newline is preserved by the repair.
+
+    The damaged tail may be a fully serialized event whose terminating newline
+    was lost; terminating it on the next append keeps the event (it was valid
+    JSON). A genuinely truncated tail stays malformed and is skipped as before.
+    """
+    manager = _manager(tmp_path)
+    repo = manager.repo
+    build = _build(repo)
+    build_id = build["build_id"]
+    _start(manager, build_id, f"{build_id}:1")
+    _finish(manager, build_id, f"{build_id}:1", raw_response="{}")
+    # Lose only the terminating newline of the last (valid) event.
+    path = repo.llm_trace_journal_path(build_id)
+    path.write_text(path.read_text(encoding="utf-8").rstrip("\n"), encoding="utf-8")
+
+    _start(manager, build_id, f"{build_id}:2")
+
+    trace = manager.llm_trace(build_id)
+    statuses = {item["call_id"]: item["status"] for item in trace["items"]}
+    # Call 1 survived its lost newline (repaired into a complete event), and
+    # call 2 landed intact.
+    assert statuses == {f"{build_id}:1": "complete", f"{build_id}:2": "running"}
+
+
+def test_truncated_multibyte_tail_is_safe_to_repair(tmp_path: Path):
+    """A tail truncated mid-UTF-8 sequence does not break the next append."""
+    manager = _manager(tmp_path)
+    repo = manager.repo
+    build = _build(repo)
+    build_id = build["build_id"]
+    path = repo.llm_trace_journal_path(build_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # A crash mid-write of a three-byte UTF-8 character, with no trailing newline.
+    path.write_bytes(b'{"epoch":"dead","call_id":"x","kind":"start","prompt":"\xe4\xb8')
+
+    _start(manager, build_id, f"{build_id}:1")
+
+    trace = manager.llm_trace(build_id)
+    # The damaged tail is skipped (invalid UTF-8 becomes replacement characters
+    # and the JSON is malformed); the new event is intact.
+    assert [item["call_id"] for item in trace["items"]] == [f"{build_id}:1"]
+    assert trace["items"][0]["status"] == "running"
+
+
+def test_first_append_to_missing_or_empty_journal_needs_no_repair(tmp_path: Path):
+    """A nonexistent or empty journal appends cleanly; the repair is tail-only."""
+    manager = _manager(tmp_path)
+    repo = manager.repo
+    build = _build(repo)
+    build_id = build["build_id"]
+    path = repo.llm_trace_journal_path(build_id)
+    assert not path.exists()
+    repo.append_llm_trace_event(build_id, {"kind": "start", "call_id": "c1", "epoch": "e1"})
+    assert len(path.read_text(encoding="utf-8").split("\n")) == 2  # one event + trailing empty
+
+    path.write_text("", encoding="utf-8")
+    repo.append_llm_trace_event(build_id, {"kind": "start", "call_id": "c2", "epoch": "e1"})
+    assert [event["call_id"] for event in repo.read_llm_trace_journal(build_id)] == ["c2"]
+
+
+def test_repeated_recovery_and_compaction_keep_framing_and_counters(tmp_path: Path, monkeypatch):
+    """Recovery stays idempotent, counters stay truthful, and compaction cleans up.
+
+    A restart reseeds the counters from disk (the in-memory counters never saw
+    the dead process's torn bytes); after the repair append they describe the
+    file exactly, a second append needs no repair, and a compaction over the
+    recovered journal leaves clean framing with the intact events preserved.
+    """
+    manager = _manager(tmp_path)
+    repo = manager.repo
+    build = _build(repo)
+    build_id = build["build_id"]
+    _start(manager, build_id, f"{build_id}:1")
+    _finish(manager, build_id, f"{build_id}:1", raw_response="{}")
+    path = repo.llm_trace_journal_path(build_id)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write('{"epoch":"x","call_id":"')  # torn tail, no newline
+
+    # A restart: fresh process, counters reseed from disk on the next append.
+    manager._llm_trace_stats.pop(build_id, None)
+    _start(manager, build_id, f"{build_id}:2")
+    # The repair byte is counted: the counters describe the file exactly.
+    assert manager._llm_trace_stats[build_id]["bytes"] == path.stat().st_size
+    assert manager._llm_trace_stats[build_id]["events"] == 3  # call 1 pair + call 2 start
+
+    # The second post-recovery append needs no repair (the tail now ends with LF).
+    _finish(manager, build_id, f"{build_id}:2", raw_response="{}")
+    assert manager._llm_trace_stats[build_id]["bytes"] == path.stat().st_size
+
+    # Compaction over the recovered journal (cap binds) keeps the framing clean
+    # and the intact events; the torn tail is gone.
+    monkeypatch.setattr(cbl, "LLM_TRACE_CALL_CAP", 2)
+    _start(manager, build_id, f"{build_id}:3")
+    text = path.read_text(encoding="utf-8")
+    assert text.endswith("\n")
+    events = repo.read_llm_trace_journal(build_id)
+    assert events
+    assert all(event.get("call_id") != "x" for event in events)
+
+
+@pytest.mark.parametrize("character", ["\u2028", "\u2029", "\u0085"])
+def test_unicode_line_separators_survive_the_jsonl_round_trip(tmp_path: Path, character: str):
+    """ensure_ascii=False emits U+2028/U+2029/U+0085 literally inside JSON strings.
+
+    Python's str.splitlines() treats those characters as line boundaries, which
+    would split one physical JSONL line into pieces and discard the event. The
+    reader must split only on the actual framing delimiter (LF); DerridAI
+    processes multilingual material, so these characters are realistic content.
+    """
+    manager = _manager(tmp_path)
+    repo = manager.repo
+    build = _build(repo)
+    build_id = build["build_id"]
+    prompt = f"before{character}after"
+    _start(manager, build_id, f"{build_id}:1", prompt=prompt)
+    _finish(manager, build_id, f"{build_id}:1", raw_response=f'{{"text": "r{character}s"}}')
+
+    events = repo.read_llm_trace_journal(build_id)
+    assert len(events) == 2  # both events intact — not split by the embedded separator
+    assert events[0]["prompt"] == prompt
+    assert events[1]["raw_response"] == f'{{"text": "r{character}s"}}'
+    entry = manager.llm_trace(build_id)["items"][0]
+    assert entry["prompt"] == prompt  # the join preserves the content exactly
+
+
+def test_escaped_controls_and_multilingual_content_round_trip(tmp_path: Path):
+    """json.dumps escapes LF/CR/tab inside strings; multilingual text is verbatim."""
+    manager = _manager(tmp_path)
+    repo = manager.repo
+    build = _build(repo)
+    build_id = build["build_id"]
+    payload = 'line1\nline2\r\n\t"quoted" 中文 العربية Ὁμέρα 𝄞 𐍅'
+    _start(manager, build_id, f"{build_id}:1", prompt=payload)
+    _finish(manager, build_id, f"{build_id}:1", raw_response=payload)
+    events = repo.read_llm_trace_journal(build_id)
+    assert [event["prompt"] for event in events if event["kind"] == "start"] == [payload]
+    assert [event["raw_response"] for event in events if event["kind"] != "start"] == [payload]
+
+
+def test_error_and_validated_content_survive_the_round_trip(tmp_path: Path):
+    """Raw, validated, and error fields keep separator characters exactly."""
+    manager = _manager(tmp_path)
+    repo = manager.repo
+    build = _build(repo)
+    build_id = build["build_id"]
+    _start(manager, build_id, f"{build_id}:1")
+    _finish(
+        manager,
+        build_id,
+        f"{build_id}:1",
+        raw_response='{"a": "\u2028"}',
+        validated_response={"note": "v\u2029alue"},
+        error="failed\u0085badly",
+    )
+    entry = manager.llm_trace(build_id)["items"][0]
+    assert entry["status"] == "failed"
+    assert entry["raw_response"] == '{"a": "\u2028"}'
+    assert entry["validated_response"] == {"note": "v\u2029alue"}
+    assert entry["error"] == "failed\u0085badly"
+
+
+def test_compaction_preserves_unicode_content(tmp_path: Path, monkeypatch):
+    """A compaction rewrite keeps the Unicode content of retained events exactly."""
+    manager = _manager(tmp_path)
+    repo = manager.repo
+    build = _build(repo)
+    build_id = build["build_id"]
+    monkeypatch.setattr(cbl, "LLM_TRACE_CALL_CAP", 2)
+    for index in range(1, 4):
+        _start(manager, build_id, f"{build_id}:{index}", prompt=f"prompt \u2028 {index}")
+        _finish(manager, build_id, f"{build_id}:{index}", raw_response=f"res\u2029{index}")
+    events = repo.read_llm_trace_journal(build_id)
+    starts = [event for event in events if event["kind"] == "start"]
+    assert starts, "compaction kept the newest calls"
+    assert all("\u2028" in event["prompt"] for event in starts)
+    assert all("\u2029" in event["raw_response"] for event in events if event["kind"] != "start")
