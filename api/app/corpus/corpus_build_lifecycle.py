@@ -237,6 +237,7 @@ class BuildLifecycleMixin:
         _llm_inflight: dict[str, dict[int, dict[str, Any]]]
         _llm_call_sequence: int
         _llm_trace_stats: dict[str, dict[str, Any]]
+        _telemetry_buffers: dict[str, dict[str, Any]]
         _loaded_models_cache: tuple[float, str, set[str]]
         _provider_epoch: dict[str, int]
         _schemas: Any
@@ -270,6 +271,8 @@ class BuildLifecycleMixin:
             self._cancel.clear()
             self._runtime_requests.clear()
             self._llm_trace_stats.clear()
+            # Buffered telemetry describes builds whose files are gone.
+            self._telemetry_buffers.clear()
 
     def invalidate_corpus_write_state(self) -> None:
         """Forget write counters, fingerprint memos, and trace counters after an external tree replacement.
@@ -281,14 +284,18 @@ class BuildLifecycleMixin:
         for restored Records. The per-build LLM trace journal counters are
         in-memory derivations of the journal file the same way: a restore
         replaces that file, so the counters are cleared too (the nuke path
-        already clears them via reset_in_memory_state). Call this immediately
-        after replacing the tree; clearing the state only ever forces
-        recomputation or a reseed from disk.
+        already clears them via reset_in_memory_state). Buffered build.json
+        telemetry is derived state the same way once more: a flush landing
+        after the restore would apply pre-restore values to restored builds,
+        so the buffers are cleared as well. Call this immediately after
+        replacing the tree; clearing the state only ever forces recomputation,
+        a reseed from disk, or a dropped (disposable) telemetry delta.
         """
         self.repo.invalidate_record_write_tokens()
         self.invalidate_fingerprint_memos()
         with self._lock:
             self._llm_trace_stats.clear()
+            self._telemetry_buffers.clear()
 
 
     def _mark_interrupted(self) -> None:

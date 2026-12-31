@@ -91,6 +91,7 @@ class EnrichmentRerunsMixin:
         def active_enrichment_runs(self) -> int: ...
         def _cancelled(self, build_id: str) -> bool: ...
         def _update(self, build_id: str, **changes: Any) -> dict[str, Any]: ...
+        def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool: ...
         def _rewrite_and_validate(self, build_id: str, records: list[dict[str, Any]], *, persist_records: bool = True) -> dict[str, Any]: ...
         def _reconcile_and_validate(self, build_id: str) -> dict[str, Any]: ...
         def _allowed_fields(self, build_id: str) -> set[str]: ...
@@ -271,6 +272,10 @@ class EnrichmentRerunsMixin:
                 if self._cancelled(build_id):
                     raise InterruptedError("Metadata retry cancelled")
                 final_build = self.repo.get_build(build_id)
+                # This is the retry run's terminal write: land any pre-terminal
+                # buffered telemetry in it (plan §7 W1 build-end trigger). The
+                # writer's own mutations below are newer and win on overlap.
+                self._fold_telemetry_buffer(build_id, final_build)
                 records = self.repo.get_records(build_id, list(target_fields))
                 target_remaining = 0
                 for record in records:
@@ -293,6 +298,10 @@ class EnrichmentRerunsMixin:
                 self.repo.save_build(final_build)
         except Exception as exc:
             build = self.repo.get_build(build_id)
+            # Terminal write for the failed retry run: land pre-terminal buffered
+            # telemetry (plan §7 W1 build-end trigger); the writer's own
+            # mutations below are newer and win on overlap.
+            self._fold_telemetry_buffer(build_id, build)
             op = dict(build.get("metadata_operation") or {})
             op.update({"state": "failed", "finished_at": iso_now(), "error": str(exc)})
             build["metadata_operation"] = op
@@ -896,6 +905,10 @@ class EnrichmentRerunsMixin:
             self._reconcile_and_validate(build_id)
             with self._lock:
                 final = self.repo.get_build(build_id)
+                # Terminal write for the rerun chain: land pre-terminal buffered
+                # telemetry (plan §7 W1 build-end trigger); the writer's own
+                # mutations below are newer and win on overlap.
+                self._fold_telemetry_buffer(build_id, final)
                 op.update({
                     "state": "cancelled" if op.get("state") == "cancelled" or self._cancelled(build_id) else "completed",
                     "finished_at": iso_now(),
@@ -908,6 +921,10 @@ class EnrichmentRerunsMixin:
                 self.repo.save_build(final)
         except Exception as exc:
             build = self.repo.get_build(build_id)
+            # Terminal write for the failed rerun chain: land pre-terminal
+            # buffered telemetry (plan §7 W1 build-end trigger); the writer's
+            # own mutations below are newer and win on overlap.
+            self._fold_telemetry_buffer(build_id, build)
             op.update({"state": "failed", "finished_at": iso_now(), "error": str(exc)})
             build.update({"metadata_operation": op, "status": "awaiting_review", "stage": "review", "cancel_requested": False})
             self._cancel.discard(build_id)

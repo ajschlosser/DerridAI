@@ -264,6 +264,59 @@ from .corpus_text_cleanup import (
 PUBLICATION_SCHEMA_VERSION = "derridai-corpus-jsonl-v1"
 logger = logging.getLogger(__name__)
 
+# Telemetry coalescing (plan §7 W1, increment I3 stage 2). build.json is rewritten
+# wholesale on nearly every build-path event; the plan splits those writes into a
+# synchronous class (warnings, stage/workflow transitions, cancel/pause
+# acknowledgment, resume-critical fields, milestones, terminal state — visible
+# failure and durable-state semantics ride on them) and a bufferable class
+# (disposable progress and recoverable counters — understating them by at most one
+# flush interval on a crash is an accepted trade).
+#
+# The allowlist below is deliberately closed: any key not listed here (including
+# dynamic keys from `**updates`-style call sites) routes synchronously, so a
+# misclassification costs a write, never a silently buffered synchronous field.
+# Every listed field was verified display-only or telemetry-only: no control-flow
+# reader consumes them (workflow derivations recompute at each write, after the
+# buffered values are applied, so disk always holds a consistent pair).
+_BUFFERABLE_BUILD_FIELDS = frozenset({
+    "progress",
+    "preparation_merge_total",
+    "preparation_merge_completed",
+    "document_intelligence_total",
+    "document_intelligence_annotated",
+    "document_intelligence_phase",
+    "boundary_candidates_completed",
+    "boundary_candidate_count",
+    "metadata_last_progress_at",
+    "metadata_enriched_count",
+    "metadata_enrichment_total",
+    "metadata_total",
+    "metadata_concurrency",
+    "metadata_recovery_pending",
+    "metadata_recovery_wait_seconds",
+})
+# Deliberately NOT bufferable, although they look like counters: the
+# metadata_tasks_* bucket counters and metadata_active_tasks list are computed
+# as absolute values from unlocked disk reads inside the family-checkpoint
+# callbacks (_persist_build_metadata_stage), which rely on their own previous
+# write being durable before the next callback reads (read-your-writes).
+# Buffering them would let a later callback compute from a stale value and
+# lose the earlier transition (last-write-wins would overwrite it). The
+# plan's bufferable reference for "metadata task counters" is the per-record
+# completion update (metadata_enriched_count & co.), which computes from
+# loop-local values and is safe; the bucket counters stay synchronous.
+
+# Build statuses whose write ends the run. A flush landing after one of them
+# discards the buffer: terminal states win, and metric increments from attempts
+# completing after the terminal write are an explicitly accepted drop (plan §7
+# W1 post-terminal counter policy).
+_TERMINAL_BUILD_STATUSES = frozenset({"cancelled", "failed", "interrupted", "awaiting_review"})
+
+# While bufferable-only updates accumulate, a manager-owned periodic timer flushes
+# them at this cadence. The frontend re-fetches at >=700 ms intervals plus a 30 s
+# reconcile, so a ~2 s progress cadence is invisible to reviewers (plan §7 W1).
+_TELEMETRY_FLUSH_INTERVAL_SECONDS = 2.0
+
 
 
 class SemanticProjectionUnavailable(RuntimeError):
@@ -393,6 +446,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # Per-build LLM trace journal counters (event count, byte count, start count) so
         # appends stay O(1) and the retention caps bind without reading the journal.
         self._llm_trace_stats: dict[str, dict[str, Any]] = {}
+        # Per-build telemetry buffer (plan §7 W1): bufferable-class field values and
+        # llm_metrics deltas wait here between flushes instead of rewriting build.json
+        # on every tick. Entries live under the manager lock, are discarded at terminal
+        # state and on build discard, and never cross builds. "since" is the monotonic
+        # time of the first buffered store, which bounds the periodic flush cadence.
+        self._telemetry_buffers: dict[str, dict[str, Any]] = {}
+        self._telemetry_flush_interval = _TELEMETRY_FLUSH_INTERVAL_SECONDS
+        self._telemetry_timer: threading.Thread | None = None
+        self._telemetry_timer_stop = threading.Event()
         self._loaded_models_cache: tuple[float, str, set[str]] = (0.0, "", set())
         self._provider_epoch: dict[str, int] = {}  # bumped whenever a build's provider is switched, so a running pass can notice
         self._mark_interrupted()
@@ -1276,43 +1338,209 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # worker's metric, progress, or recovery flag.
         with self._lock, self.repo._lock:
             build = self.repo.get_build(build_id)
-            prior_stage = str(build.get("stage") or "")
-            prior_status = str(build.get("status") or "")
-            stage = changes.get("stage")
-            progress = changes.get("progress")
-            if stage is not None:
-                build["stage"] = stage
-            if progress is not None:
-                build["progress"] = max(0.0, min(1.0, float(progress)))
-            build.update(changes)
-            # Once cancellation is acknowledged, ordinary worker progress must
-            # not visually erase the cancelling state while in-flight work
-            # unwinds. Terminal cancellation/failure updates still replace it.
-            if (
-                build.get("cancel_requested")
-                and str(build.get("status") or "") in {"queued", "running"}
-                and str(build.get("stage") or "") not in {"cancelled", "paused"}
-            ):
-                build["stage"] = "cancelling"
-            current_stage = str(build.get("stage") or "")
-            current_status = str(build.get("status") or "")
-            if current_stage != prior_stage or current_status != prior_status:
-                events = list(build.get("build_events") or [])
-                events.append({
-                    "at": iso_now(),
-                    "stage": current_stage,
-                    "status": current_status,
-                    "progress": round(float(build.get("progress") or 0.0), 4),
-                })
-                build["build_events"] = events[-120:]
-            self._refresh_workflow_fields(build)
-            self.repo.save_build(build)
-            return build
+            if self._route_to_telemetry_buffer_locked(build_id, build, changes):
+                return build
+            # A synchronous-class write folds any buffered telemetry into the same
+            # write (plan §7 W1: the flush folds into it), so a stage transition
+            # or warning never lands behind older buffered progress.
+            self._fold_telemetry_buffer(build_id, build)
+            return self._commit_build_change_locked(build_id, build, changes)
 
+    def _commit_build_change_locked(self, build_id: str, build: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+        """Apply `changes` to an already-read build and persist it.
+
+        The caller holds the manager and repository locks across read and write.
+        Shared by the synchronous `_update` path and the telemetry flush so both
+        honor the same cancelling guard, build-event log, and workflow refresh.
+        """
+        prior_stage = str(build.get("stage") or "")
+        prior_status = str(build.get("status") or "")
+        stage = changes.get("stage")
+        progress = changes.get("progress")
+        if stage is not None:
+            build["stage"] = stage
+        if progress is not None:
+            build["progress"] = max(0.0, min(1.0, float(progress)))
+        build.update(changes)
+        # Once cancellation is acknowledged, ordinary worker progress must
+        # not visually erase the cancelling state while in-flight work
+        # unwinds. Terminal cancellation/failure updates still replace it.
+        if (
+            build.get("cancel_requested")
+            and str(build.get("status") or "") in {"queued", "running"}
+            and str(build.get("stage") or "") not in {"cancelled", "paused"}
+        ):
+            build["stage"] = "cancelling"
+        current_stage = str(build.get("stage") or "")
+        current_status = str(build.get("status") or "")
+        if current_stage != prior_stage or current_status != prior_status:
+            events = list(build.get("build_events") or [])
+            events.append({
+                "at": iso_now(),
+                "stage": current_stage,
+                "status": current_status,
+                "progress": round(float(build.get("progress") or 0.0), 4),
+            })
+            build["build_events"] = events[-120:]
+        self._refresh_workflow_fields(build)
+        self.repo.save_build(build)
+        return build
+
+    def _route_to_telemetry_buffer_locked(self, build_id: str, build: dict[str, Any], changes: dict[str, Any]) -> bool:
+        """Buffer a bufferable-only update instead of rewriting build.json.
+
+        The caller holds the manager and repository locks. Returns True when the
+        call was buffered — `build` was then mutated into the would-be view and
+        the caller must not write it. Routing is per call: any synchronous-class
+        or unknown key, or a real stage/status transition, makes the whole call
+        synchronous. A stage/status key equal to the on-disk value is a no-op:
+        it is dropped rather than buffered, so a late flush can never resurrect
+        a superseded or pre-cancel stage.
+        """
+        if not changes:
+            return False
+        buffered: dict[str, Any] = {}
+        for key, value in changes.items():
+            if key in ("stage", "status"):
+                if value == build.get(key):
+                    continue  # a no-op transition: not a stage change, and not bufferable
+                return False  # a real transition is a synchronous-class write
+            if key not in _BUFFERABLE_BUILD_FIELDS:
+                return False  # unknown or synchronous-class key: the conservative default
+            buffered[key] = value
+        if not buffered:
+            return False  # every key was a no-op: keep the existing write behavior
+        entry: dict[str, Any] = self._telemetry_buffers.get(build_id)
+        if entry is None:
+            entry = {"fields": {}, "metrics": {}, "since": time.monotonic()}
+            self._telemetry_buffers[build_id] = entry
+        for key, value in buffered.items():
+            if key == "progress":
+                entry["fields"][key] = max(0.0, min(1.0, float(value)))
+            else:
+                entry["fields"][key] = value
+        # The returned view matches what _update returns on the synchronous path:
+        # the changes applied, the cancelling guard honored, and the workflow
+        # fields recomputed — without a disk write.
+        build.update(changes)
+        if "progress" in changes:
+            build["progress"] = max(0.0, min(1.0, float(changes["progress"])))
+        if (
+            build.get("cancel_requested")
+            and str(build.get("status") or "") in {"queued", "running"}
+            and str(build.get("stage") or "") not in {"cancelled", "paused"}
+        ):
+            build["stage"] = "cancelling"
+        self._refresh_workflow_fields(build)
+        self._ensure_telemetry_timer_locked()
+        return True
+
+    def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool:
+        """Apply and clear this build's buffered telemetry into `build`, in memory.
+
+        Takes the manager lock itself (safe to call from writers that already
+        hold it: the lock is reentrant). The caller owns `build` — freshly read
+        under the double lock — and decides whether to write it. Field values
+        are last-write-wins; llm_metrics deltas merge additively into the
+        on-disk counters, so concurrent increments never lose each other.
+        Returns whether anything was folded.
+        """
+        with self._lock:
+            entry = self._telemetry_buffers.pop(build_id, None)
+        if not entry:
+            return False
+        for key, value in (entry.get("fields") or {}).items():
+            if key == "progress":
+                build["progress"] = max(0.0, min(1.0, float(value)))
+            else:
+                build[key] = value
+        metrics_delta = entry.get("metrics") or {}
+        if metrics_delta:
+            metrics = dict(build.get("llm_metrics") or {})
+            for key, delta in metrics_delta.items():
+                metrics[key] = int(metrics.get(key) or 0) + int(delta)
+            build["llm_metrics"] = metrics
+        return True
+
+    def _discard_telemetry_buffer(self, build_id: str) -> None:
+        """Drop a build's pending telemetry (build end and build discard)."""
+        with self._lock:
+            self._telemetry_buffers.pop(build_id, None)
+
+    def _flush_telemetry_buffer(self, build_id: str) -> bool:
+        """Land a build's buffered telemetry in one durable write.
+
+        Re-reads from disk under the manager+repository double lock — a design
+        requirement, not an option: a flush holding a stale snapshot would lose
+        records_projection or acknowledgment writes that landed since the buffer
+        was stored. A missing build drops the buffer; a terminal status discards
+        it, because terminal states win and post-terminal counter drops are the
+        plan's accepted policy.
+        """
+        with self._lock, self.repo._lock:
+            try:
+                build = self.repo.get_build(build_id)
+            except Exception:
+                self._telemetry_buffers.pop(build_id, None)
+                return False
+            if not self._telemetry_buffers.get(build_id):
+                return False
+            if str(build.get("status") or "") in _TERMINAL_BUILD_STATUSES:
+                self._telemetry_buffers.pop(build_id, None)
+                return False
+            self._fold_telemetry_buffer(build_id, build)
+            self._commit_build_change_locked(build_id, build, {})
+            return True
+
+    def _ensure_telemetry_timer_locked(self) -> None:
+        """Start the flush timer on the first buffered store. Caller holds the manager lock.
+
+        The thread is a daemon: the manager has no process-shutdown hook, and a
+        daemon never blocks interpreter exit. It exits on its own once the buffer
+        map is empty (build end, build discard, and folds all empty it), and a
+        later store restarts it. The idle-exit check and its None assignment run
+        under the manager lock together with the store path's liveness check, so
+        a store can never be orphaned by a thread exiting underneath it.
+        """
+        thread = self._telemetry_timer
+        if thread is not None and thread.is_alive():
+            return
+        self._telemetry_timer_stop.clear()
+        thread = threading.Thread(
+            target=self._telemetry_timer_loop,
+            name="pdf-corpus-telemetry-flush",
+            daemon=True,
+        )
+        self._telemetry_timer = thread
+        thread.start()
+
+    def _telemetry_timer_loop(self) -> None:
+        while not self._telemetry_timer_stop.wait(self._telemetry_flush_interval):
+            self._flush_due_telemetry()
+            with self._lock:
+                if not self._telemetry_buffers:
+                    self._telemetry_timer = None
+                    return
+
+    def _flush_due_telemetry(self) -> None:
+        """Flush every build whose buffer has been pending for at least one interval."""
+        now = time.monotonic()
+        with self._lock:
+            due = [
+                build_id
+                for build_id, entry in self._telemetry_buffers.items()
+                if now - float(entry.get("since") or 0.0) >= self._telemetry_flush_interval
+            ]
+        for build_id in due:
+            self._flush_telemetry_buffer(build_id)
 
     def _append_warning(self, build_id: str, message: str) -> None:
         with self._lock, self.repo._lock:
             build = self.repo.get_build(build_id)
+            # A warning is a synchronous-class write (CORE-ID-014 visibility):
+            # fold buffered telemetry into it so the warning never lands behind
+            # older progress.
+            self._fold_telemetry_buffer(build_id, build)
             warnings = list(build.get("warnings") or [])
             if message not in warnings:
                 warnings.append(message)
@@ -1322,12 +1550,21 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
     def _increment_metric(self, build_id: str, key: str, amount: int = 1) -> None:
         if not build_id:
             return
-        with self._lock, self.repo._lock:
-            build = self.repo.get_build(build_id)
-            metrics = dict(build.get("llm_metrics") or {})
+        # llm_metrics keys are recoverable telemetry counters (plan §7 W1):
+        # buffer the delta additively instead of rewriting build.json per
+        # attempt. The buffer is manager-only state, so this needs no disk read
+        # and no repository lock; the flush merges deltas into the on-disk
+        # counters. Unlike the old read-modify-write, a missing build no longer
+        # raises here — the delta waits in the buffer and the flush drops it
+        # together with the build.
+        with self._lock:
+            entry: dict[str, Any] = self._telemetry_buffers.get(build_id)
+            if entry is None:
+                entry = {"fields": {}, "metrics": {}, "since": time.monotonic()}
+                self._telemetry_buffers[build_id] = entry
+            metrics = entry["metrics"]
             metrics[key] = int(metrics.get(key) or 0) + int(amount)
-            build["llm_metrics"] = metrics
-            self.repo.save_build(build)
+            self._ensure_telemetry_timer_locked()
 
     def page_marker_chooser(self, request: dict[str, Any]) -> Any:
         """A callable that asks the configured model which candidate lines are printed page numbers."""
@@ -2179,6 +2416,10 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         finally:
             with self._lock:
                 self._cancel.discard(build_id)
+            # The run is over and its terminal unwind already folded the buffer
+            # into the terminal write; drop anything buffered after it so
+            # post-terminal telemetry cannot linger (plan §7 W1 buffer lifetime).
+            self._discard_telemetry_buffer(build_id)
 
     def _prepare_build_scope(self, build_id: str, request: dict[str, Any], resume: bool) -> BuildScope | None:
         """Restore/review the manifest and conserve the authoritative source scope."""

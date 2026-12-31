@@ -54,11 +54,27 @@ def forbid_replacement(monkeypatch, repo):
 
 @pytest.mark.parametrize("mutation", ["progress", "metric"])
 def test_summary_mutation_excludes_repository_writer(prepared, monkeypatch, mutation):
+    """A telemetry mutation and a competing repository writer cannot clobber each other.
+
+    Both variants pin the telemetry-buffering contract (plan §7 W1): the
+    mutation itself no longer rewrites build.json — exactly the competing
+    repository writer's save is the only one — and the flush lands the buffered
+    telemetry beside the competing writer's field instead of overwriting it with
+    a stale snapshot.
+
+    The "progress" variant also keeps the original lock-exclusion proof: the
+    buffered mutation still reads under the manager+repository double lock, and
+    the competing writer is locked out of that window (the inner assertion
+    fails if it slipped in). The "metric" variant's buffer path takes no disk
+    read at all, so its guarantee is the flush-time merge, not the read window.
+    """
     repo, bid, manager = prepared
     attempted = threading.Event()
     admitted = threading.Event()
     release = threading.Event()
     get_build = repo.get_build
+    save_builds: list[dict] = []
+    real_save_build = repo.save_build
 
     def writer():
         attempted.set()
@@ -75,6 +91,10 @@ def test_summary_mutation_excludes_repository_writer(prepared, monkeypatch, muta
         assert not admitted.wait(0.1), "writer entered a summary read/modify/write"
         return build
 
+    def counted_save(build):
+        save_builds.append(build)
+        return real_save_build(build)
+
     def competing_writer():
         assert release.wait(2)
         writer()
@@ -82,6 +102,7 @@ def test_summary_mutation_excludes_repository_writer(prepared, monkeypatch, muta
     with ThreadPoolExecutor(max_workers=1) as executor:
         future = executor.submit(competing_writer)
         monkeypatch.setattr(repo, "get_build", paused_read)
+        monkeypatch.setattr(repo, "save_build", counted_save)
         try:
             if mutation == "progress":
                 manager._update(bid, progress=0.25)
@@ -90,6 +111,11 @@ def test_summary_mutation_excludes_repository_writer(prepared, monkeypatch, muta
         finally:
             release.set()
         future.result(timeout=3)
+    # The buffered mutation deferred its own write: only the competing
+    # repository writer has saved so far.
+    assert len(save_builds) == 1
+    monkeypatch.setattr(repo, "get_build", get_build)
+    assert manager._flush_telemetry_buffer(bid) is True
     final = get_build(bid)
     assert final["independent_writer"] is True
     if mutation == "progress":

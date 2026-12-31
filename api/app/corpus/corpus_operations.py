@@ -45,6 +45,9 @@ class OperationsMixin:
         _lock: Any
         _cancel: set[str]
 
+        def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool: ...
+        def _discard_telemetry_buffer(self, build_id: str) -> None: ...
+
 
     def list_operations(self, limit: int = 200) -> list[dict[str, Any]]:
         listing = self.repo.list_builds(offset=0, limit=max(1, min(1000, limit)))
@@ -102,6 +105,10 @@ class OperationsMixin:
             if build.get("status") not in {"queued", "running"}:
                 raise ValueError("Only a running build can be paused.")
             self._cancel.add(build_id)
+            # The pause acknowledgment is a synchronous-class write: fold any
+            # buffered telemetry into it so the ack never lands behind older
+            # progress (plan §7 W1 flush trigger).
+            self._fold_telemetry_buffer(build_id, build)
             build["cancel_requested"] = True
             build["pause_requested"] = True
             self.repo.save_build(build)
@@ -116,6 +123,9 @@ class OperationsMixin:
         self.repo.delete_build_files(build_id)
         with self._lock:
             self._cancel.discard(build_id)
+            # The build workspace is gone; its pending telemetry goes with it
+            # (plan §7 W1: buffers are discarded at build end and on discard).
+            self._discard_telemetry_buffer(build_id)
         return {"deleted": build_id, "had_publication": bool(build.get("publication"))}
 
 
@@ -165,6 +175,10 @@ class OperationsMixin:
             self._cancel.add(build_id)
             build = self.repo.get_build(build_id)
             if build.get("status") in {"queued", "running"}:
+                # The cancel acknowledgment is a synchronous-class write: fold
+                # any buffered telemetry into it so the ack never lands behind
+                # older progress (plan §7 W1 flush trigger).
+                self._fold_telemetry_buffer(build_id, build)
                 build["cancel_requested"] = True
                 build["cancel_requested_at"] = build.get("cancel_requested_at") or iso_now()
                 if not build.get("stage_before_cancel"):
