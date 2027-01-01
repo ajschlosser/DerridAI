@@ -1534,7 +1534,24 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         if metrics_delta:
             metrics = dict(build.get("llm_metrics") or {})
             for key, delta in metrics_delta.items():
-                metrics[key] = int(metrics.get(key) or 0) + int(delta)
+                try:
+                    base = int(metrics.get(key) or 0)
+                except (TypeError, ValueError):
+                    # An unreadable on-disk counter (a damaged restore, a
+                    # hand edit, or a future writer regression) must not
+                    # block the build's telemetry: the true count is
+                    # unrecoverable, so the delta lands on a reset counter
+                    # and the replacement is a visible diagnostic — never a
+                    # silent repair.
+                    logger.warning(
+                        "build %s llm_metrics counter %r is unreadable (%r); "
+                        "resetting it so the buffered delta can land",
+                        build.get("build_id"),
+                        key,
+                        metrics.get(key),
+                    )
+                    base = 0
+                metrics[key] = base + int(delta)
             build["llm_metrics"] = metrics
 
     def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool:
@@ -1583,6 +1600,34 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 build_id,
             )
 
+    def _defer_telemetry_after_unexpected_error(self, build_id: str) -> None:
+        """Defer a buffer whose flush raised an unexpected exception (F-A).
+
+        Same deadline mechanics as the ordinary deferral — pushing `since`
+        out is what keeps the shared timer's next delay a full interval away
+        instead of zero — but the diagnostic differs: the cause is not a
+        known failure class, so the episode's first warning carries the
+        traceback. The marker set is shared with the ordinary deferral, so a
+        build gets one visible diagnostic per episode either way.
+        """
+        with self._lock:
+            entry = self._telemetry_buffers.get(build_id)
+            if entry is None:
+                # A terminal fold or a discard raced the failed flush: no
+                # buffer is left to defer, only marker bookkeeping remains.
+                self._telemetry_flush_warning_builds.discard(build_id)
+                return
+            entry["since"] = time.monotonic()
+            if build_id not in self._telemetry_flush_warning_builds:
+                self._telemetry_flush_warning_builds.add(build_id)
+                logger.warning(
+                    "telemetry flush for build %s raised an unexpected exception; "
+                    "the buffered telemetry is retained and the retry is deferred "
+                    "one interval",
+                    build_id,
+                    exc_info=True,
+                )
+
     def _telemetry_committed_locked(self, build_id: str, entry: dict[str, Any], build: dict[str, Any]) -> bool:
         """Whether the folded telemetry reached the file despite a failed write call.
 
@@ -1606,7 +1651,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         reloaded_metrics = reloaded.get("llm_metrics") or {}
         folded_metrics = build.get("llm_metrics") or {}
         for key in entry.get("metrics") or {}:
-            if int(reloaded_metrics.get(key) or 0) != int(folded_metrics.get(key) or 0):
+            try:
+                reloaded_value = int(reloaded_metrics.get(key) or 0)
+            except (TypeError, ValueError):
+                # The reloaded counter is unreadable (the pre-write file still
+                # holds a corrupt value): the comparison cannot complete.
+                # Treat it as "not committed" — retaining the buffer is the
+                # safe side of the trade-off, the same rule a read error
+                # follows.
+                return False
+            if reloaded_value != int(folded_metrics.get(key) or 0):
                 return False
         return True
 
@@ -1760,13 +1814,18 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 self._flush_due_telemetry()
             except Exception:
                 # One build's unexpected failure must never kill the shared
-                # timer while work remains (F16). The per-build flush is
-                # already exception-safe; this guard covers anything else the
-                # sweep could raise, and keeps the cadence alive.
+                # timer while work remains (F16). The per-build sweep guard
+                # defers any entry whose flush raised, so reaching this
+                # branch means the sweep itself failed (deadline
+                # bookkeeping). Wait one interval before recomputing the
+                # delay: even that cannot become a busy loop over a possibly
+                # zero delay (F-A backstop).
                 logger.warning(
                     "telemetry flush sweep raised; the flush timer keeps running",
                     exc_info=True,
                 )
+                if self._telemetry_timer_stop.wait(self._telemetry_flush_interval):
+                    return  # shutdown requested while backing off
 
     def _flush_due_telemetry(self) -> None:
         """Flush every build whose buffer has been pending for at least one interval."""
@@ -1778,7 +1837,17 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 if now - float(entry.get("since") or 0.0) >= self._telemetry_flush_interval
             ]
         for build_id in due:
-            self._flush_telemetry_buffer(build_id)
+            try:
+                self._flush_telemetry_buffer(build_id)
+            except Exception:
+                # F16 isolation, second pass (F-A): the handled paths inside
+                # _flush_telemetry_buffer cover known failure classes (write,
+                # read, commit). An UNEXPECTED exception — a corrupt state
+                # value, a future code path — must still neither starve the
+                # builds behind it in this sweep nor leave the entry due at
+                # zero delay, which is what spun the shared timer. Defer it
+                # one interval and keep sweeping.
+                self._defer_telemetry_after_unexpected_error(build_id)
 
     def _append_warning(self, build_id: str, message: str) -> None:
         with self._lock, self.repo._lock:

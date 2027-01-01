@@ -351,6 +351,178 @@ def test_timer_thread_survives_a_persistently_failing_build(manager, monkeypatch
     fail["active"] = False
 
 
+# --- F-A (adversarial second pass): unexpected-exception isolation --------------------------------
+
+
+def test_unexpected_flush_exception_defers_the_entry_and_keeps_sweeping(
+    manager, monkeypatch, caplog
+) -> None:
+    """An unexpected exception in one build must neither starve later builds nor spin the deadline (F-A).
+
+    The failure paths handled inside ``_flush_telemetry_buffer`` cover known
+    failure classes (write, read, commit). A build whose flush raises an
+    UNEXPECTED exception must still have its deadline pushed out, so (a) the
+    builds behind it in the due list still flush, and (b) the shared timer's
+    next delay is one interval away instead of zero — the zero delay is what
+    produced the pre-fix busy spin.
+    """
+    interval = 0.05
+    manager._telemetry_flush_interval = interval
+    # No timer thread: this test drives the sweeps directly and counts A's
+    # flush attempts exactly; a concurrent shared timer would race it for the
+    # same entries. Timer liveness has its own dedicated tests.
+    monkeypatch.setattr(manager, "_ensure_telemetry_timer_locked", lambda: None)
+    a_id = _running_build(manager)
+    b_id = _running_build(manager)
+    manager._increment_metric(a_id, "calls", 1)
+    manager._increment_metric(b_id, "calls", 2)
+    _make_due(manager, a_id, interval)
+    _make_due(manager, b_id, interval)
+
+    boom = {"active": True, "attempts": 0}
+    original_apply = manager._apply_telemetry_entry
+
+    def apply_raising(entry, build):
+        if build["build_id"] == a_id and boom["active"]:
+            boom["attempts"] += 1
+            raise RuntimeError("injected unexpected flush failure")
+        return original_apply(entry, build)
+
+    monkeypatch.setattr(manager, "_apply_telemetry_entry", apply_raising)
+    caplog.set_level(logging.WARNING, logger=mgr_mod.__name__)
+
+    # The sweep must not let A's exception escape.
+    manager._flush_due_telemetry()
+
+    # B landed despite A raising (isolation).
+    assert manager.repo.get_build(b_id)["llm_metrics"]["calls"] == 2
+    # A's buffer survived and its deadline was pushed out: the next delay is
+    # no longer the ~0.0 that produced the busy spin.
+    assert manager._telemetry_buffers.get(a_id) is not None
+    assert manager._next_telemetry_flush_delay() > 0.0
+    # The episode produced exactly one visible diagnostic.
+    assert len([r for r in caplog.records if a_id in r.getMessage()]) == 1
+    # The deferred entry is no longer due: an immediate re-sweep must not
+    # touch A again.
+    attempts_after_first = boom["attempts"]
+    manager._flush_due_telemetry()
+    assert boom["attempts"] == attempts_after_first
+    # Recovery: once the failure clears and the deadline passes, the deferred
+    # retry lands the delta exactly once (the deferral defers, it does not poison).
+    boom["active"] = False
+    _make_due(manager, a_id, interval)
+    manager._flush_due_telemetry()
+    assert manager.repo.get_build(a_id)["llm_metrics"]["calls"] == 1
+    assert manager._telemetry_buffers.get(a_id) is None
+
+
+def test_timer_loop_does_not_spin_while_a_build_keeps_raising(manager, monkeypatch) -> None:
+    """The shared timer retries a persistently raising build at deadline pace, never in a busy loop (F-A).
+
+    With the default two-second interval a deferred retry cannot become due
+    inside the observation window: any sweep count beyond the first proves the
+    spin (the pre-fix loop recomputed a zero delay and spun at thousands of
+    iterations per second), and a bounded count proves the fix. B must still
+    land through the timer even though A raises on every attempt — A's entry
+    was created first, so a sweep that died or spun on A would never reach B.
+    """
+    a_id = _running_build(manager)
+    b_id = _running_build(manager)
+    manager._increment_metric(a_id, "calls", 1)
+    manager._increment_metric(b_id, "calls", 1)
+    monkeypatch.setattr(manager, "_ensure_telemetry_timer_locked", lambda: None)
+    interval = manager._telemetry_flush_interval
+    _make_due(manager, a_id, interval)
+    _make_due(manager, b_id, interval)
+
+    sweeps = {"count": 0}
+    original_sweep = manager._flush_due_telemetry
+
+    def counting_sweep():
+        sweeps["count"] += 1
+        return original_sweep()
+
+    monkeypatch.setattr(manager, "_flush_due_telemetry", counting_sweep)
+    boom = {"active": True}
+    original_apply = manager._apply_telemetry_entry
+
+    def apply_raising(entry, build):
+        if build["build_id"] == a_id and boom["active"]:
+            raise RuntimeError("injected unexpected flush failure")
+        return original_apply(entry, build)
+
+    monkeypatch.setattr(manager, "_apply_telemetry_entry", apply_raising)
+
+    manager._ensure_telemetry_timer_locked()
+    assert _wait_until(
+        lambda: manager.repo.get_build(b_id).get("llm_metrics", {}).get("calls") == 1,
+        timeout=3.0,
+    )
+    time.sleep(0.3)
+    # One sweep served the first due pass; A is deferred a full interval
+    # (the default two seconds), so no further sweep can fall due here.
+    assert sweeps["count"] <= 2
+    timer = manager._telemetry_timer
+    assert timer is not None and timer.is_alive()
+    boom["active"] = False
+
+
+def test_unreadable_on_disk_counter_lands_the_delta_with_a_warning(manager, monkeypatch, caplog) -> None:
+    """An unreadable on-disk llm_metrics counter must not block a build's telemetry (F-A).
+
+    A corrupt value (a damaged backup restore, a hand edit, or a future writer
+    regression — e.g. ``{"calls": "three"}``) used to make the flush's additive
+    merge raise, and the exception escaped through the shared sweep. The merge
+    now resets the unreadable counter so the buffered delta lands; the
+    replacement is a visible diagnostic, never a silent repair.
+    """
+    interval = 0.05
+    manager._telemetry_flush_interval = interval
+    # No timer thread: this test drives the flush directly and asserts the
+    # exact landing; a concurrent shared timer would race it for the entry.
+    monkeypatch.setattr(manager, "_ensure_telemetry_timer_locked", lambda: None)
+    build_id = _running_build(manager)
+    stored = manager.repo.get_build(build_id)
+    stored["llm_metrics"] = {"calls": "three"}
+    manager.repo.save_build(stored)
+    manager._increment_metric(build_id, "calls", 2)
+    caplog.set_level(logging.WARNING, logger=mgr_mod.__name__)
+    _make_due(manager, build_id, interval)
+
+    assert manager._flush_telemetry_buffer(build_id) is True
+    stored = manager.repo.get_build(build_id)
+    # The delta landed on a reset counter: the unreadable value was replaced.
+    assert stored["llm_metrics"]["calls"] == 2
+    # The replacement is visible to operators, naming the build and the key.
+    assert any(
+        build_id in r.getMessage() and "unreadable" in r.getMessage() and "calls" in r.getMessage()
+        for r in caplog.records
+    )
+
+
+def test_unreadable_counter_does_not_break_a_synchronous_write(manager, monkeypatch) -> None:
+    """An unreadable counter must not break or lose telemetry on the fold path (F-A).
+
+    Synchronous-class writes (stage transitions, pause/cancel acknowledgments)
+    fold buffered telemetry into their own write. Pre-hardening, an unreadable
+    on-disk counter raised from inside the fold — after the buffer had already
+    been popped — losing the telemetry AND failing the synchronous write.
+    """
+    build_id = _running_build(manager)
+    monkeypatch.setattr(manager, "_ensure_telemetry_timer_locked", lambda: None)
+    stored = manager.repo.get_build(build_id)
+    stored["llm_metrics"] = {"calls": "three"}
+    manager.repo.save_build(stored)
+    manager._increment_metric(build_id, "calls", 2)
+
+    # A stage transition is a synchronous-class write: it folds the buffer.
+    manager._update(build_id, stage="awaiting_review")
+    stored = manager.repo.get_build(build_id)
+    assert stored["stage"] == "awaiting_review"
+    # The folded delta landed exactly once, on a reset counter.
+    assert stored["llm_metrics"]["calls"] == 2
+
+
 def test_increments_after_a_failed_flush_survive_the_retry(manager, monkeypatch) -> None:
     """Concurrent new increments survive a failed flush and are counted exactly once (F16)."""
     # Every sibling timing test pins the interval explicitly: with the 2 s
