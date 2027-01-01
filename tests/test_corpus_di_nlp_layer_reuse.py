@@ -651,6 +651,60 @@ def test_nlp_layer_payload_rejects_a_foreign_payload(monkeypatch, manager):
     assert cbm._nlp_layer_payload(payload(status="skipped", engine_version="stale"), record, schema, "en") is not None
 
 
+def test_cold_pack_activation_shifts_key_and_gate(monkeypatch, manager):
+    """A cold pack activation shifts the NLP key and gate together with the loader.
+
+    External review F3: the loader gives an installed managed pack precedence
+    over the bundled default, while the cold model identity answered the
+    configured default. With the pack registry simulated, a build annotated
+    under the default must not keep its layer once the pack becomes the
+    loader's first candidate: the key changes (the consultation misses before
+    any gate runs), and a default-stamped payload no longer passes the gate.
+    """
+    from app import document_nlp_packs as packs
+
+    build = _new_build(manager, [ready_record("r1", "b1")])
+    schema = manager._schema_for(build)
+    record = manager.repo.load_records(build)[0]
+
+    monkeypatch.setattr(na, "_loaded_names", {})
+    monkeypatch.delenv("SPACY_MODEL_EN", raising=False)
+    monkeypatch.setattr(packs, "installed_spacy_model", lambda language: None)
+
+    default_model = na.DEFAULT_MODELS["en"]
+    default_key = cbm._nlp_layer_key(record, "a", schema, "en")
+
+    def stamp(model):
+        return json.dumps({
+            "version": na.ANNOTATION_VERSION, "status": "ok", "engine": "spacy",
+            "engine_version": cbm._engine_version(), "language": "en",
+            "model": model, "model_version": na._model_version(model),
+            "fields": {}, "terms": [], "text_sha256": na.text_digest(record["text"]),
+            "text_length": len(record["text"]),
+            "schema_fingerprint": na._schema_fingerprint(schema),
+            "semantic_identity_version": na.SEMANTIC_IDENTITY_VERSION, "truncated": False,
+        }).encode("utf-8")
+
+    # While the default is the effective model, its stamp passes the gate.
+    assert cbm._nlp_layer_payload(stamp(default_model), record, schema, "en") is not None
+
+    # The managed pack is activated; the loader's first candidate is now the pack.
+    monkeypatch.setattr(
+        packs,
+        "installed_spacy_model",
+        lambda language: ("/models/en", "managed-en-pack (language pack)"),
+    )
+    # The key changes: a layer published under the default-identity key is no
+    # longer consulted for this Record.
+    assert cbm._nlp_layer_key(record, "a", schema, "en") != default_key
+    # And the gate now expects the pack: the default-stamped payload is rejected.
+    assert cbm._nlp_layer_payload(stamp(default_model), record, schema, "en") is None
+    assert (
+        cbm._nlp_layer_payload(stamp("managed-en-pack (language pack)"), record, schema, "en")
+        is not None
+    )
+
+
 def test_nlp_install_gate_rejection_recomputes_and_replaces(monkeypatch, manager):
     """§4.5/§4.6: a payload whose stamp diverges from its key is rejected at install.
 

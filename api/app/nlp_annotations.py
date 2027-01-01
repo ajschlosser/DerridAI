@@ -107,10 +107,24 @@ def _engine_version() -> str:
 
 
 def _model_name(language: str) -> str | None:
-    """The model actually loaded for ``language`` or, before loading, the configured one."""
-    return _loaded_names.get(language) or (
-        os.environ.get(f"SPACY_MODEL_{language.upper()}") or DEFAULT_MODELS.get(language)
-    )
+    """The model actually loaded for ``language`` or, before loading, the one loading would select.
+
+    The cold answer must mirror ``load_pipeline``'s candidate priority
+    (``_candidate_models``: explicit override, installed managed pack, bundled
+    default, multilingual fallback), not just the configured default. Layer
+    keys, install gates, and the within-build memo all compare against this
+    name: a cold answer that disagrees with the loader would bind and accept
+    the wrong model — the loader gives an installed managed pack precedence
+    over the bundled default, so a cold lookup that skipped the pack would
+    key, gate, and reuse against a model the engine never runs. Pack state
+    changes signal through ``reset_pipelines``, and the resolution reads the
+    pack registry fresh every time.
+    """
+    loaded = _loaded_names.get(language)
+    if loaded:
+        return loaded
+    candidates = _candidate_models(language)
+    return candidates[0][1] if candidates else None
 
 
 def _model_version(name: str) -> str:
@@ -440,8 +454,9 @@ def annotations_current(record: dict[str, Any], schema: Any, *, language: str = 
     Payloads from an earlier ANNOTATION_VERSION are rejected, never
     migrated: annotations are derived, rebuildable data, so the conservative
     answer is to recompute. Before the pipeline is loaded in this process the
-    configured model name is the effective one, so a build may recompute its
-    first record per language once.
+    model name resolves to the one loading would select (the same candidate
+    priority the loader runs), so the memo agrees with the engine from the
+    first record instead of assuming the configured default.
     """
     data = record.get("nlp_candidates")
     if not isinstance(data, dict) or data.get("version") != ANNOTATION_VERSION:
