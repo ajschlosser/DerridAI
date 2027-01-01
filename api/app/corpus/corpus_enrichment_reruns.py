@@ -65,6 +65,7 @@ from .corpus_enrichment_helpers import (
 from .corpus_llm_helpers import _validate_execution_budget
 from .corpus_metadata import MANIFEST_INHERITED_FIELDS
 from .corpus_record_quality import iso_now
+from .corpus_record_restructure import record_source_unit_ids
 from .corpus_review_actions import _metadata_enrichment_active
 from .corpus_review_state import _sync_record_metadata_state
 from .corpus_reviewer_helpers import _metadata_issue_type_for_field
@@ -77,21 +78,39 @@ _RERUN_MERGE_PRESERVED_KEYS = frozenset({
     "metadata_field_status", "metadata_evidence", "record_id",
 })
 
+# Operational maps keyed by metadata family. A rerun's reset and its own
+# family's execution touch only the selected family's entries, while a
+# concurrent rerun of a different family touches its own. Comparing one of
+# these maps whole would read the other family's committed change as "the live
+# row moved this map" and drop the rerun's own entries — a successful family
+# would keep its previous failed status and ledger entry (external review F1
+# follow-up). These maps are reconciled entry-by-entry instead, the same
+# discipline the field assertions already use.
+_RERUN_FAMILY_KEYED_MAPS = frozenset({
+    "metadata_stage_status", "metadata_stage_results", "metadata_execution_ledger",
+})
+
 # The provider consumed the record's text and authoritative source bindings,
 # not the revision bookkeeping: a concurrent revision bump alone does not make
 # the result stale — the three-way merge preserves whatever else moved. A
 # change to any key below means the result describes a state that no longer
-# exists. Two classes of key are excluded from the comparison:
+# exists. Two classes of key are excluded from the raw comparison:
 # - record_revision: the applied result moves it itself (see the merge).
-# - source_extracted_text and source_unit_ids: deterministic projections of
-#   the authoritative source state that the computation never consumes
-#   directly. Concurrent writers materialize them on ordinary rows (text-edit
-#   provenance, manifest patching, SourceUnit normalization) without any
-#   documentary move, and a snapshot taken before such a write would
-#   otherwise read a key-presence difference as staleness. A real move —
-#   re-extraction, restructuring, re-anchoring — moves the authoritative keys
-#   below (text, spans, block ids, asset and document ids), which are still
-#   compared in full.
+# - source_extracted_text: a deterministic projection of the authoritative
+#   source state. Concurrent writers materialize it on ordinary rows (text-edit
+#   provenance, manifest patching) without any documentary move, and a
+#   snapshot taken before such a write would otherwise read a key-presence
+#   difference as staleness.
+# source_unit_ids is excluded from the raw comparison for the same
+# key-presence reason, but it is not unconsumed: the family prompts and the
+# evidence check bind the record's effective source-unit ids — the canonical
+# source_unit_ids-or-source_block_ids fallback. It is therefore compared
+# through that fallback instead: materializing the projection onto a row that
+# only carried block ids yields equivalent ids and passes, while a true
+# re-anchor moves the effective ids and defers. A real documentary move —
+# re-extraction, restructuring — moves the remaining authoritative keys below
+# (text, spans, block ids, asset and document ids), which are still compared
+# in full.
 _RERUN_STALENESS_KEYS = tuple(
     key for key in _RECORD_SOURCE_KEYS
     if key not in {"record_revision", "source_extracted_text", "source_unit_ids"}
@@ -101,7 +120,47 @@ _RERUN_STALENESS_KEYS = tuple(
 def _rerun_result_stale(current: dict[str, Any], pristine: dict[str, Any]) -> bool:
     """Whether the record's consumed documentary state moved since the snapshot."""
     missing = object()
+    if record_source_unit_ids(current) != record_source_unit_ids(pristine):
+        return True
     return any(current.get(key, missing) != pristine.get(key, missing) for key in _RERUN_STALENESS_KEYS)
+
+
+def _merge_family_keyed_map(
+    merged: dict[str, Any],
+    enriched: dict[str, Any],
+    baseline: dict[str, Any],
+    key: str,
+    missing: Any,
+) -> None:
+    """Reconcile one family-keyed operational map in place, entry by entry.
+
+    The rerun's own entries for ``key`` apply where the live row (``merged``)
+    still agrees with the snapshot; an entry a concurrent writer moved belongs
+    to that writer. A side that is not a mapping — a row that never carried
+    the map, or a value the rerun removed — falls back to the whole-value
+    rule the other keys use.
+    """
+    candidate = enriched.get(key, missing)
+    base = baseline.get(key, missing)
+    live = merged.get(key, missing)
+    if not (isinstance(candidate, dict) and isinstance(base, dict) and isinstance(live, dict)):
+        if candidate == base:
+            return  # the rerun did not change this key
+        if live == base:
+            if key in enriched:
+                merged[key] = candidate
+            else:
+                merged.pop(key, None)
+        return
+    for entry in set(candidate) | set(base):
+        if candidate.get(entry, missing) == base.get(entry, missing):
+            continue  # the rerun did not change this entry
+        if live.get(entry, missing) != base.get(entry, missing):
+            continue  # a concurrent writer moved this entry; theirs stands
+        if entry in candidate:
+            live[entry] = candidate[entry]
+        else:
+            live.pop(entry, None)
 
 
 def _merge_rerun_result(
@@ -121,6 +180,10 @@ def _merge_rerun_result(
     - Selected family fields merge through the assertion machinery (assertions
       are authoritative, projections follow); a concurrent human ownership
       always wins, and a concurrent change to the field keeps the live value.
+    - The family-keyed operational maps (stage status, stage results, execution
+      ledger) reconcile entry by entry: the rerun's own family entries apply
+      where the live row has not moved that entry, so a concurrent rerun of a
+      different family cannot drop them.
     - Every other key the rerun changed applies whole when the live row has not
       touched it, and is kept as the live row has it when anything changed it.
     - Keys the rerun did not change are never touched.
@@ -154,6 +217,9 @@ def _merge_rerun_result(
             merged.pop(field, None)  # the rerun reset the field and nothing refilled it
     for key in set(enriched) | set(baseline):
         if key in _RERUN_MERGE_PRESERVED_KEYS or key in family_fields:
+            continue
+        if key in _RERUN_FAMILY_KEYED_MAPS:
+            _merge_family_keyed_map(merged, enriched, baseline, key, missing)
             continue
         if enriched.get(key, missing) == baseline.get(key, missing):
             continue  # the rerun did not change this key
@@ -1199,6 +1265,13 @@ class EnrichmentRerunsMixin:
 
             def apply_rerun(rows: list[dict[str, Any]]) -> None:
                 nonlocal stale_source
+                # The optimistic reconciliation may retry this callback against
+                # freshly loaded rows when a concurrent writer fails its
+                # current-state check. Attempt-local state resets on every
+                # invocation so only the attempt that actually commits decides
+                # the response and the priority queue.
+                stale_source = False
+                applied.clear()
                 row = next((candidate for candidate in rows if candidate.get("record_id") == record_id), None)
                 if row is None:
                     raise KeyError(record_id)
