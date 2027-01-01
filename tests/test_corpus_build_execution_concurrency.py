@@ -1089,8 +1089,20 @@ def test_resumed_pass_honors_reduced_concurrency_and_preserves_checkpoints(make_
     the provider exactly twelve times (three families for each of the four
     pending records — completed records are not touched), and the completed
     records must keep their revision and enriched values unchanged.
+
+    The build runs under the scratch stage-cache policy on purpose: this test
+    measures the scheduler, not the cache. With the default reuse policy the
+    resumed pass would legitimately serve the unchanged computations (the
+    quotation and indexing prompts) from the rows the first pass published,
+    and re-ask only the families whose prompt the build's accumulated state
+    changed — leaving too few provider calls to measure overlap at all. The
+    layer's consult/publish mechanics are pinned by the stage-cache layer
+    suites instead.
     """
-    harness = make_harness(request=_provider_request("resume-cap", concurrency=8), count=8)
+    harness = make_harness(
+        request={**_provider_request("resume-cap", concurrency=8), "stage_cache_policy": "scratch"},
+        count=8,
+    )
     first = harness.start_pass()
     assert first.join(provider=harness.provider) is None
     first_calls = len(harness.provider.calls())

@@ -125,17 +125,29 @@ from .corpus_reviewer_helpers import (
     _scrub_sealed_field,
 )
 from .corpus_segmentation import _apply_manifest_metadata
+from .stage_cache import (
+    LayerKeyRequest,
+    ModelIdentity,
+    PublishEntry,
+    build_layer_key,
+    reuse_disclosure,
+    tag_model_identity,
+)
 
 logger = logging.getLogger(__name__)
 
 PARALLEL_METADATA_FAMILIES = frozenset({"discourse", "quotation", "indexing"})
 
 
-def _metadata_task_fingerprint(
-    record: dict[str, Any], request: dict[str, Any], task_name: str, prompt: str,
-    response_model: type[BaseModel], max_tokens: int, schema_name: str,
-    session: EnrichmentSession,
-) -> str:
+def _metadata_provider_blocks(request: dict[str, Any]) -> dict[str, Any]:
+    """The resolved per-role provider blocks a metadata family call runs through.
+
+    Shared by the within-build dependency fingerprint and the cross-build layer key so
+    both bind the same computation identity: for every configured role (the primary
+    request and, when set, the review escalation) the provider, model, normalized base
+    URL, provider profile id, model-version label, and the full generation-options dump.
+    No credential is included (the secret is discarded here).
+    """
     providers: dict[str, Any] = {}
     roles = {"primary": request}
     reviewer = request.get("_review_provider")
@@ -150,6 +162,15 @@ def _metadata_task_fingerprint(
             "model_version": configuration.get("model_version"),
             "generation": generation.model_dump(mode="json") if generation is not None else None,
         }
+    return providers
+
+
+def _metadata_task_fingerprint(
+    record: dict[str, Any], request: dict[str, Any], task_name: str, prompt: str,
+    response_model: type[BaseModel], max_tokens: int, schema_name: str,
+    session: EnrichmentSession,
+) -> str:
+    providers = _metadata_provider_blocks(request)
     identity = session.identity()
     dependencies = {
         "contract": "metadata-family-checkpoint-v3",
@@ -172,6 +193,128 @@ def _metadata_task_fingerprint(
     return hashlib.sha256(
         json.dumps(dependencies, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     ).hexdigest()
+
+
+# --- I8: the cross-build metadata-family layer (plan §4.3, §13 I8) -----------------
+
+# The family computation contract. A bump is a miss for the bumped family only
+# (§8 row 14); each family's prompt/schema is additionally bound through the full
+# prompt text and response schema in the key inputs.
+_METADATA_FAMILY_CONTRACT = "metadata-family-checkpoint-v3"
+
+# The source block minus destination state: record_id and record_revision are never
+# key inputs (§4.3) — they describe the destination a fresh build does not share, and
+# binding them would manufacture misses when identical bytes are built under another
+# Record identity or after an edit. The install gate enforces revision freshness.
+_METADATA_FAMILY_SOURCE_KEY_FIELDS = (
+    "text", "source_document_id", "source_asset_id", "source_spans",
+    "source_unit_ids", "source_block_ids",
+)
+
+
+def _metadata_family_layer_model_identity(providers: dict[str, Any]) -> ModelIdentity | None:
+    """The primary role's tag-level model identity for a family layer row (§4.4).
+
+    The review escalation role is bound through the provider blocks in the key inputs;
+    this identity discloses the primary responder the layer was produced under. None
+    when no primary provider/model can be established (a degenerate configuration with
+    no layer).
+    """
+    primary = providers.get("primary")
+    if not isinstance(primary, dict):
+        return None
+    provider = str(primary.get("provider") or "").strip()
+    model = str(primary.get("model") or "").strip()
+    if not provider and not model:
+        return None
+    try:
+        return tag_model_identity(
+            provider,
+            str(primary.get("base_url") or ""),
+            model,
+            provider_profile_id=str(primary.get("provider_profile_id") or ""),
+            model_version=str(primary.get("model_version") or ""),
+        )
+    except ValueError:
+        return None
+
+
+def _metadata_family_layer_key(
+    record: dict[str, Any], request: dict[str, Any], task_name: str, prompt: str,
+    response_model: type[BaseModel], max_tokens: int, schema_name: str,
+    session: EnrichmentSession, model_identity: ModelIdentity | None,
+) -> str | None:
+    """One Record × family's cross-build layer key (§4.3, plan I8).
+
+    The within-build dependency fingerprint split by purpose: the contract, family,
+    the FULL prompt text (which binds consumed neighbours, guidance, and precedents,
+    so a guidance/memory scope change is a guaranteed miss), the response schema and
+    schema_name, max_tokens, the per-role provider blocks, the timeout, the pipeline
+    certification, and the source block MINUS the destination state (record_id and
+    record_revision are never bound). APP_VERSION is deliberately dropped (§8 row 20 —
+    a non-semantic app-version change must not miss; the install gate revalidates with
+    the current validator). Returns None when the pipeline cannot certify or the caller
+    established no primary model identity, in which case there is no layer and the
+    family computes fresh. The caller supplies the identity because the publication
+    entry discloses the same one (§4.4).
+    """
+    identity = session.identity()
+    certification = {
+        "pipeline_id": str(identity.get("pipeline_id") or ""),
+        "pipeline_version": str(identity.get("pipeline_version") or ""),
+        "pipeline_hash": str(identity.get("pipeline_hash") or ""),
+    }
+    if not all(certification.values()):
+        return None  # A missing pipeline cannot certify (§4.6 rule 4); no layer.
+    if model_identity is None:
+        return None
+    providers = _metadata_provider_blocks(request)
+    return build_layer_key(
+        LayerKeyRequest(
+            stage="metadata_family",
+            contract_versions={"metadata_family_checkpoint": _METADATA_FAMILY_CONTRACT},
+            inputs={
+                "family": str(task_name),
+                "prompt": str(prompt),
+                "response_schema": response_model.model_json_schema(),
+                "schema_name": str(schema_name),
+                "max_tokens": int(max_tokens),
+                "providers": providers,
+                "timeout": _stage_timeouts(request).get(task_name),
+                "source": {key: record.get(key) for key in _METADATA_FAMILY_SOURCE_KEY_FIELDS},
+            },
+            model_identity=model_identity,
+            # The pipeline version is an int; the key derivation requires named,
+            # non-empty string values. Stringifying is lossless for certification.
+            pipeline={key: value for key, value in certification.items()},
+        )
+    )
+
+
+def _metadata_family_layer_payload(
+    payload: bytes, response_model: type[BaseModel]
+) -> dict[str, Any] | None:
+    """Install-gate validation of a consulted family proposal (§4.6, CORE-ID-013).
+
+    A hit skips the model call, never the validation: the payload must parse and
+    validate against the family's CURRENT response model. Anything else is a safe
+    miss — the caller computes fresh. The validated result is a MACHINE PROPOSAL only;
+    it installs through the ordinary reconciliation, which enforces the destination's
+    authority policy (a human-owned field is never overwritten), evidence binding
+    through destination locators, and the autofill policy. The layer never stores
+    materialized assertions, human confirmations, or source-build assertion
+    identities, so none can transfer (§4.7, CORE-ID-016).
+    """
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    try:
+        return response_model.model_validate(parsed).model_dump(mode="json")
+    except ValidationError:
+        return None
 
 
 def _has_quotation_signal(record: dict[str, Any], source_text: str) -> bool:
@@ -324,6 +467,7 @@ class MetadataEnrichmentExecutionMixin:
         def _note_suspension(self, model: str, field: str, suspended: bool, reviews: int, accepted: int, build_id: str, run_id: str) -> None: ...
         def _record_family_effectiveness(self, build_id: str | None, family: str, result: dict[str, Any] | None, *, elapsed_ms: int = 0, provider_profile_id: str = "", provider: str = "", model: str = "") -> None: ...
         def _schema_for(self, build_id: str) -> MetadataSchema: ...
+        def _stage_cache_client(self, build_id: str) -> Any: ...
         def touchup_record_text(self, build_id: str, record_id: str, request: dict[str, Any], instructions: str = "", text_override: str | None = None) -> dict[str, Any]: ...
 
     def _evidence_closed_choice(
@@ -1386,6 +1530,82 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                 "automatic_recovery_attempts": prior_recovery_attempts,
                 "automatic_recovery_inflight_attempt": recovery_inflight_attempt or None,
             }
+            # Cross-build metadata-family layer (I8, plan §4.3/§13): a repeated build
+            # of the same document reuses the machine proposal an earlier build already
+            # computed for exactly this prompt, schema, provider configuration, and
+            # source block, instead of re-asking the family. A hit skips the model call,
+            # never the install gate: the proposal is re-validated against the family's
+            # CURRENT response model and installs through the ordinary reconciliation
+            # below, where the destination's authority policy (a human-owned field is
+            # never overwritten), evidence binding, and autofill policy all apply. The
+            # layer carries machine proposals only — never materialized assertions,
+            # human confirmations, or reviewer identities (§4.7).
+            #
+            # Bypasses: a blind record neither reads nor writes the layer (its values
+            # are sealed for measurement independence, §4.11); an explicit family
+            # rerun computes fresh but still publishes a successful result (§4.5); a
+            # record without a certified pipeline has no layer, and a unit-level
+            # caller without a build has no store to consult.
+            layer_key: str | None = None
+            layer_identity: ModelIdentity | None = None
+            if (
+                build_id
+                and session is not None
+                and not experiment.is_blind(
+                    str(record.get("record_id") or ""),
+                    float(request.get("blind_rate") or 0),
+                )
+            ):
+                layer_identity = _metadata_family_layer_model_identity(
+                    _metadata_provider_blocks(active_request)
+                )
+                layer_key = _metadata_family_layer_key(
+                    record, active_request, task_name, prompt, response_model,
+                    max_tokens, schema_name, session, layer_identity,
+                )
+                if not (isinstance(requested_families, list) and requested_families):
+                    consulted = self._stage_cache_client(build_id).consult(
+                        "metadata_family", layer_key, current_identity=layer_identity,
+                    )
+                    if consulted.hit:
+                        cached = _metadata_family_layer_payload(
+                            consulted.payload or b"", response_model
+                        )
+                        if (
+                            cached is not None
+                            and not _structured_output_contradiction_fields(cached)
+                        ):
+                            # The reused proposal installs like any fresh answer. The
+                            # ledger entry carries the cross-build reuse disclosure
+                            # (§4.9) and the within-build dependency fingerprint, so a
+                            # later pass in THIS build can reuse the materialized
+                            # result without consulting the layer again.
+                            stage_status[task_name] = "complete"
+                            stage_ledger[task_name] = {
+                                **ledger_context,
+                                "pipeline": session.identity(),
+                                "state": "complete",
+                                "started_at": started_at,
+                                "finished_at": iso_now(),
+                                "elapsed_ms": 0,
+                                "error": None,
+                                "model_invocations": 0,
+                                "residual_contradiction_fields": [],
+                                "reused_at": iso_now(),
+                                "dependency_fingerprint": dependency_fingerprint,
+                                **reuse_disclosure(consulted),
+                            }
+                            stage_results.append((task_name, cached, None))
+                            if stage_callback:
+                                stage_callback(record, task_name, "complete", None)
+                            continue
+                        self._append_warning(
+                            build_id,
+                            f"A metadata-family layer hit for {task_name} on Record "
+                            f"{record.get('record_id')} failed install-gate validation; "
+                            f"the family was recomputed (key digest "
+                            f"{(consulted.key_digest or '')[:12]}).",
+                        )
             stage_status[task_name] = "running"
             stage_ledger[task_name] = {**ledger_context, "state": "running", "started_at": started_at, "finished_at": None, "error": None}
             model_call_counter: dict[str, int] = {"attempts": 0}
@@ -1537,6 +1757,27 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                 if not residual_contradictions:
                     stage_ledger[task_name]["dependency_fingerprint"] = dependency_fingerprint
                 stage_results.append((task_name, result, None))
+                if (
+                    layer_key is not None
+                    and layer_identity is not None
+                    and not residual_contradictions
+                ):
+                    # A valid, contradiction-free fresh proposal publishes (§4.5):
+                    # failed, unavailable, and contradictory answers are never
+                    # layers. The client stamps this build as the origin and
+                    # degrades a publication failure to a visible skip.
+                    self._stage_cache_client(build_id).publish(
+                        "metadata_family",
+                        [PublishEntry(
+                            layer_key=layer_key,
+                            stage="metadata_family",
+                            model_identity=layer_identity,
+                            meta={"contract": _METADATA_FAMILY_CONTRACT, "family": task_name},
+                            payload=json.dumps(
+                                result, ensure_ascii=False, sort_keys=True
+                            ).encode("utf-8"),
+                        )],
+                    )
                 self._ledger.append(
                     CALL,
                     model=str(active_request.get("model") or ""),
