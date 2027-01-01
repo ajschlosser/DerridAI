@@ -1225,7 +1225,11 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             return
         metadata = result.get("metadata") if isinstance(result, dict) and isinstance(result.get("metadata"), dict) else {}
         proposed = sum(1 for value in metadata.values() if value not in (None, "", []))
-        with self._lock:
+        # Repository-only Record checkpoints hold only the repository lock. This
+        # whole-file read-modify-write must therefore hold the repository lock
+        # under the manager lock; otherwise a checkpoint committing between the
+        # read and the save would have its records_projection state reverted.
+        with self._lock, self.repo._lock:
             try:
                 build = self.repo.get_build(build_id)
             except Exception:

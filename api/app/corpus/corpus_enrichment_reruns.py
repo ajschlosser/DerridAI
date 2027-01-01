@@ -269,7 +269,10 @@ class EnrichmentRerunsMixin:
                 if self._cancelled(build_id):
                     raise InterruptedError("Metadata retry cancelled")
             self._reconcile_and_validate(build_id)
-            with self._lock:
+            # Terminal whole-file write: hold the repository lock under the
+            # manager lock so a repository-only Record checkpoint cannot commit
+            # between this re-read and the save and then be reverted.
+            with self._lock, self.repo._lock:
                 if self._cancelled(build_id):
                     raise InterruptedError("Metadata retry cancelled")
                 final_build = self.repo.get_build(build_id)
@@ -298,22 +301,27 @@ class EnrichmentRerunsMixin:
                 self._refresh_workflow_fields(final_build)
                 self.repo.save_build(final_build)
         except Exception as exc:
-            build = self.repo.get_build(build_id)
-            # Terminal write for the failed retry run: land pre-terminal buffered
-            # telemetry (plan §7 W1 build-end trigger); the writer's own
-            # mutations below are newer and win on overlap.
-            self._fold_telemetry_buffer(build_id, build)
-            op = dict(build.get("metadata_operation") or {})
-            op.update({"state": "failed", "finished_at": iso_now(), "error": str(exc)})
-            build["metadata_operation"] = op
-            build["status"] = "awaiting_review"
-            build["stage"] = "review"
-            build["error"] = None
-            warnings = list(build.get("warnings") or [])
-            warnings.append(f"Metadata retry failed: {exc}")
-            build["warnings"] = warnings[-200:]
-            self._refresh_workflow_fields(build)
-            self.repo.save_build(build)
+            # The failed terminal write is a whole-file read-modify-write. It
+            # takes the same manager-then-repository critical section as the
+            # successful terminal so a concurrent Record checkpoint cannot be
+            # reverted by this stale-snapshot path.
+            with self._lock, self.repo._lock:
+                build = self.repo.get_build(build_id)
+                # Terminal write for the failed retry run: land pre-terminal buffered
+                # telemetry (plan §7 W1 build-end trigger); the writer's own
+                # mutations below are newer and win on overlap.
+                self._fold_telemetry_buffer(build_id, build)
+                op = dict(build.get("metadata_operation") or {})
+                op.update({"state": "failed", "finished_at": iso_now(), "error": str(exc)})
+                build["metadata_operation"] = op
+                build["status"] = "awaiting_review"
+                build["stage"] = "review"
+                build["error"] = None
+                warnings = list(build.get("warnings") or [])
+                warnings.append(f"Metadata retry failed: {exc}")
+                build["warnings"] = warnings[-200:]
+                self._refresh_workflow_fields(build)
+                self.repo.save_build(build)
 
 
     def rerun_metadata_enrichment(self, build_id: str, request: dict[str, Any]) -> dict[str, Any]:
@@ -904,7 +912,10 @@ class EnrichmentRerunsMixin:
                     break
             self._share_generalizable_learning(build_id)
             self._reconcile_and_validate(build_id)
-            with self._lock:
+            # Terminal whole-file write: hold the repository lock under the
+            # manager lock so a repository-only Record checkpoint cannot commit
+            # between this re-read and the save and then be reverted.
+            with self._lock, self.repo._lock:
                 final = self.repo.get_build(build_id)
                 # Terminal write for the rerun chain: land pre-terminal buffered
                 # telemetry (plan §7 W1 build-end trigger); the writer's own
@@ -921,15 +932,20 @@ class EnrichmentRerunsMixin:
                 self._refresh_workflow_fields(final)
                 self.repo.save_build(final)
         except Exception as exc:
-            build = self.repo.get_build(build_id)
-            # Terminal write for the failed rerun chain: land pre-terminal
-            # buffered telemetry (plan §7 W1 build-end trigger); the writer's
-            # own mutations below are newer and win on overlap.
-            self._fold_telemetry_buffer(build_id, build)
-            op.update({"state": "failed", "finished_at": iso_now(), "error": str(exc)})
-            build.update({"metadata_operation": op, "status": "awaiting_review", "stage": "review", "cancel_requested": False})
-            self._cancel.discard(build_id)
-            self.repo.save_build(build)
+            # The failed terminal write is a whole-file read-modify-write. It
+            # takes the same manager-then-repository critical section as the
+            # successful terminal so a concurrent Record checkpoint cannot be
+            # reverted by this stale-snapshot path.
+            with self._lock, self.repo._lock:
+                build = self.repo.get_build(build_id)
+                # Terminal write for the failed rerun chain: land pre-terminal
+                # buffered telemetry (plan §7 W1 build-end trigger); the writer's
+                # own mutations below are newer and win on overlap.
+                self._fold_telemetry_buffer(build_id, build)
+                op.update({"state": "failed", "finished_at": iso_now(), "error": str(exc)})
+                build.update({"metadata_operation": op, "status": "awaiting_review", "stage": "review", "cancel_requested": False})
+                self._cancel.discard(build_id)
+                self.repo.save_build(build)
 
 
     @_serialize_record_mutation
