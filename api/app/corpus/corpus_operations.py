@@ -47,6 +47,7 @@ class OperationsMixin:
 
         def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool: ...
         def _discard_telemetry_buffer(self, build_id: str) -> None: ...
+        def _drop_stage_cache_client(self, build_id: str) -> None: ...
 
 
     def list_operations(self, limit: int = 200) -> list[dict[str, Any]]:
@@ -126,6 +127,10 @@ class OperationsMixin:
             # The build workspace is gone; its pending telemetry goes with it
             # (plan §7 W1: buffers are discarded at build end and on discard).
             self._discard_telemetry_buffer(build_id)
+        # The stage-cache client describes the deleted build: drop it (F07).
+        # The shared access ledger flushes, but no build.json write happens —
+        # folding the summary would recreate the deleted build.
+        self._drop_stage_cache_client(build_id)
         return {"deleted": build_id, "had_publication": bool(build.get("publication"))}
 
 

@@ -239,6 +239,9 @@ class BuildLifecycleMixin:
         _llm_call_sequence: int
         _llm_trace_stats: dict[str, dict[str, Any]]
         _telemetry_buffers: dict[str, dict[str, Any]]
+        _telemetry_flush_warning_builds: set[str]
+        _stage_cache_clients: dict[str, Any]
+        _write_state_generation: int
         _loaded_models_cache: tuple[float, str, set[str]]
         _provider_epoch: dict[str, int]
         _schemas: Any
@@ -275,6 +278,14 @@ class BuildLifecycleMixin:
             self._llm_trace_stats.clear()
             # Buffered telemetry describes builds whose files are gone.
             self._telemetry_buffers.clear()
+            # The per-build stage-cache clients and flush-failure markers
+            # describe the deleted tree just as the buffers do (F07), and the
+            # write-state generation moves forward (F19) so anything still
+            # stamped against the dying tree is refused rather than landing on
+            # rebuilt state.
+            self._telemetry_flush_warning_builds.clear()
+            self._stage_cache_clients.clear()
+            self._write_state_generation += 1
 
     def invalidate_corpus_write_state(self) -> None:
         """Forget write counters, fingerprint memos, and trace counters after an external tree replacement.
@@ -289,13 +300,22 @@ class BuildLifecycleMixin:
         already clears them via reset_in_memory_state). Buffered build.json
         telemetry is derived state the same way once more: a flush landing
         after the restore would apply pre-restore values to restored builds,
-        so the buffers are cleared as well. The Corpus Builder stage cache is
-        the same class of disposable derived state: a restore or destructive
-        reset replaces its store file under the live process, so the
-        in-memory access ledgers are cleared too — clearing only ever means a
-        colder cache and a forced reseed, never lost scholarship. Call this
-        immediately after replacing the tree; clearing the state only ever
-        forces recomputation, a reseed from disk, or a dropped (disposable)
+        so the buffers are cleared as well. The per-build stage-cache clients
+        are the same class of disposable derived state as the buffers (F07):
+        a client keeps the policy, counters, and access ledger of the tree it
+        was created against, so a same-ID restored build could otherwise
+        inherit stale state — the clients and their flush-failure markers are
+        dropped too. The write-state generation moves forward under the same
+        lock (F19): buffers stamped against the dying tree are then refused by
+        the flush's generation check instead of landing on the restored tree,
+        and post-hook creations get the fresh generation. The Corpus Builder
+        stage cache is disposable derived state once more: a restore or
+        destructive reset replaces its store file under the live process, so
+        the in-memory access ledgers are cleared too — clearing only ever
+        means a colder cache and a forced reseed, never lost scholarship.
+        Call this immediately AFTER replacing the tree (seal BEFORE it with
+        ``seal_corpus_write_state``); clearing the state only ever forces
+        recomputation, a reseed from disk, or a dropped (disposable)
         telemetry delta.
         """
         self.repo.invalidate_record_write_tokens()
@@ -303,6 +323,37 @@ class BuildLifecycleMixin:
         with self._lock:
             self._llm_trace_stats.clear()
             self._telemetry_buffers.clear()
+            self._telemetry_flush_warning_builds.clear()
+            self._stage_cache_clients.clear()
+            self._write_state_generation += 1
+        invalidate_stage_cache_state()
+
+    def seal_corpus_write_state(self) -> None:
+        """Seal the write state BEFORE replacing the corpus tree (F07, F19).
+
+        The administrative restore and the destructive reset replace the tree
+        on disk under the live process. Calling this seal immediately BEFORE
+        the replacement blocks on the manager lock, so an in-flight telemetry
+        flush finishes against the still-present old tree first. It then drops
+        the derived state that could describe the dying tree — buffered
+        telemetry, flush-failure markers, and per-build stage-cache clients —
+        and moves the write-state generation forward, so anything still
+        stamped against the old tree (e.g. a buffer a worker created just
+        before the seal) is refused by the flush's generation check instead of
+        landing on the replacement. The store-side access ledgers are dropped
+        through ``invalidate_stage_cache_state()`` rather than flushed:
+        flushing would write timestamps against a tree that is about to be
+        replaced.
+
+        Call ``invalidate_corpus_write_state()`` AFTER the replacement
+        completes (or ``reset_in_memory_state()`` where the tree is deleted).
+        Generation bumps are idempotent for callers that run both hooks.
+        """
+        with self._lock:
+            self._telemetry_buffers.clear()
+            self._telemetry_flush_warning_builds.clear()
+            self._stage_cache_clients.clear()
+            self._write_state_generation += 1
         invalidate_stage_cache_state()
 
 
