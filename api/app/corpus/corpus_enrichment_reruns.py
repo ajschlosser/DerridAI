@@ -1036,30 +1036,41 @@ class EnrichmentRerunsMixin:
 
 
     def _defer_rerun_to_active_work(
-        self, build_id: str, build: dict[str, Any], record_id: str, feedback_source: dict[str, Any],
+        self, build_id: str, record_id: str, feedback_source: dict[str, Any],
     ) -> dict[str, Any]:
         """Record a rerun request as priority plus feedback for the pass machinery.
 
         The record row is deliberately untouched: active or pending enrichment
         owns the fresh evaluation, and the durable marker survives until a pass
         consumes it. The caller holds the manager lock.
+
+        The build document is re-read under the manager-then-repository critical
+        section rather than saving the caller's snapshot: a repository-only
+        writer — the reconcile checkpoint advances ``records_projection`` under
+        the repository lock alone, which the manager lock does not exclude —
+        can land between the caller's read and this save, and a blind save of
+        the caller's copy would revert that newer projection state. Only the
+        priority and feedback changes are applied to the latest copy, the same
+        merge discipline the terminal writes use.
         """
-        _prepend_metadata_priority(build, record_id)
-        feedback = list(build.get("metadata_review_feedback") or [])
-        feedback.append({
-            "record_id": record_id,
-            "at": iso_now(),
-            "source": "human_requeue",
-            "human_decisions": list(feedback_source.get("metadata_decisions") or [])[-20:],
-            "metadata": {
-                key: feedback_source.get(key)
-                for fields in self._schema_for(build_id).family_fields().values()
-                for key in fields
-                if key in feedback_source
-            },
-        })
-        build["metadata_review_feedback"] = feedback[-100:]
-        self.repo.save_build(build)
+        with self._lock, self.repo._lock:
+            build = self.repo.get_build(build_id)
+            _prepend_metadata_priority(build, record_id)
+            feedback = list(build.get("metadata_review_feedback") or [])
+            feedback.append({
+                "record_id": record_id,
+                "at": iso_now(),
+                "source": "human_requeue",
+                "human_decisions": list(feedback_source.get("metadata_decisions") or [])[-20:],
+                "metadata": {
+                    key: feedback_source.get(key)
+                    for fields in self._schema_for(build_id).family_fields().values()
+                    for key in fields
+                    if key in feedback_source
+                },
+            })
+            build["metadata_review_feedback"] = feedback[-100:]
+            self.repo.save_build(build)
         return build
 
     @_serialize_record_mutation
@@ -1086,7 +1097,7 @@ class EnrichmentRerunsMixin:
             )
         )
         if metadata_active:
-            return self._defer_rerun_to_active_work(build_id, build, record_id, target)
+            return self._defer_rerun_to_active_work(build_id, record_id, target)
         requested_families = request.get("families")
         rerun_groups = self._schema_for(build_id).family_fields()
         families = [str(value) for value in requested_families or [] if str(value) in rerun_groups]
@@ -1167,7 +1178,6 @@ class EnrichmentRerunsMixin:
 
         self._bounded_review_delta(build_id, apply_rerun)
         if stale_source:
-            latest = self.repo.get_build(build_id)
-            return self._defer_rerun_to_active_work(build_id, latest, record_id, pristine)
+            return self._defer_rerun_to_active_work(build_id, record_id, pristine)
         note_record_metadata(build_id, record_id, "record_completed")
         return applied or target

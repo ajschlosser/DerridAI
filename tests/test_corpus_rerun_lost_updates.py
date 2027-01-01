@@ -139,6 +139,57 @@ def test_record_rerun_during_the_main_pass_defers_to_the_pass_machinery(tmp_path
     assert "speaker" not in row, "the deferred rerun must not touch the record row"
 
 
+def test_defer_rerun_keeps_a_newer_projection_checkpoint(tmp_path: Path, monkeypatch):
+    """The defer write must merge into the latest build, not a stale snapshot.
+
+    A repository-only writer — the reconcile checkpoint advances
+    ``records_projection`` under the repository lock alone, which the manager
+    lock does not exclude — can land between the rerun's build read and the
+    defer's save. The same stale-write pattern existed inline before PR #640
+    and moved into ``_defer_rerun_to_active_work`` with 8c599a901; the defer
+    now re-reads under the manager-then-repository lock and applies only its
+    priority and feedback changes. The newer projection state must survive
+    alongside them.
+    """
+    repo, build = install_review_build(tmp_path, {"text": "Derrida discusses hospitality."})
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    called: list[str] = []
+
+    def fake(_request, prompt, *, response_model, max_tokens, schema_name, build_id="", **_kwargs):
+        called.append(schema_name)
+        return _stub_metadata()
+
+    monkeypatch.setattr(manager, "_chat_json", fake)
+    active = repo.get_build(build["build_id"])
+    active.update({"status": "running", "stage": "enriching"})
+    repo.save_build(active)
+    before = repo.get_build(build["build_id"]).get("records_projection") or {}
+
+    # Inject the repository-only checkpoint between the rerun's build read and
+    # its defer write: load_records runs right after get_build, so wrapping it
+    # makes the interleaving deterministic without a race window.
+    original_load = repo.load_records
+    injected = {"done": False}
+
+    def load_with_checkpoint(build_id: str):
+        if not injected["done"]:
+            injected["done"] = True
+            repo._set_records_projection_state(build_id, dirty=True)
+        return original_load(build_id)
+
+    monkeypatch.setattr(repo, "load_records", load_with_checkpoint)
+
+    manager.rerun_metadata(build["build_id"], "r1", {"provider": "ollama", "model": "test"})
+
+    assert called == [], "the deferred rerun must not run while the main pass is active"
+    updated = repo.get_build(build["build_id"])
+    projection = updated.get("records_projection") or {}
+    assert projection.get("dirty") is True, "the defer write reverted the newer projection checkpoint"
+    assert int(projection.get("revision") or 0) == int(before.get("revision") or 0) + 1
+    assert updated["metadata_priority_record_ids"] == ["r1"]
+    assert updated["metadata_review_feedback"][-1]["source"] == "human_requeue"
+
+
 def test_manifest_patch_and_record_rerun_keep_both_edits(tmp_path: Path, monkeypatch):
     """A manifest patch landing during a rerun's provider call must survive.
 
