@@ -1542,7 +1542,8 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                     max_tokens, schema_name, session, layer_identity,
                 )
                 if not (isinstance(requested_families, list) and requested_families):
-                    consulted = self._stage_cache_client(build_id).consult(
+                    consulted_client = self._stage_cache_client(build_id)
+                    consulted = consulted_client.consult(
                         "metadata_family", layer_key, current_identity=layer_identity,
                     )
                     if consulted.hit:
@@ -1577,6 +1578,7 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                             if stage_callback:
                                 stage_callback(record, task_name, "complete", None)
                             continue
+                        consulted_client.record_install_rejection("metadata_family", layer_key, consulted)
                         self._append_warning(
                             build_id,
                             f"A metadata-family layer hit for {task_name} on Record "

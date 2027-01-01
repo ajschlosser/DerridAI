@@ -122,6 +122,10 @@ MISS_REASON_STORE_UNAVAILABLE = "store_unavailable"
 MISS_REASON_MODEL_IDENTITY = "model_identity_mismatch"
 MISS_REASON_CACHE_ERROR = "cache_error"
 MISS_REASON_STAGE_MISMATCH = "stage_mismatch"
+# The row was intact but its content failed the consumer's install gate
+# (§4.6): the consultation is reclassified from hit to miss and the observed
+# row is invalidated so a later valid publisher can replace it.
+MISS_REASON_INSTALL_REJECTED = "install_gate_rejected"
 BYPASS_REASON_SCRATCH = "scratch_policy"
 
 POLICY_REUSE = "reuse"
@@ -847,6 +851,43 @@ class StageCacheStore:
         )
         connection.commit()
 
+    def invalidate_observed(self, layer_key: str, *, payload: bytes, created_at: str) -> bool:
+        """Delete the exact row a consumer observed after its install gate rejected it.
+
+        Plan §4.5: a rejected installation is a miss — the row delivered an
+        unusable answer. Left in place it would shadow every later valid
+        publisher (``INSERT OR IGNORE`` keeps the first row), so the key would
+        recompute forever and the store would carry content no consumer can
+        install. Removal is compare-before-delete against the full declared
+        signature the consumer observed (created_at, size, digest, payload),
+        mirroring the corrupt-row discipline: a concurrent repair that already
+        replaced the row survives untouched. Returns whether the observed row
+        was deleted.
+        """
+        try:
+            with self._connect() as connection:
+                cursor = connection.execute(
+                    "DELETE FROM stage_layers WHERE layer_key = ? AND created_at = ? "
+                    "AND size_bytes = ? AND payload_sha256 = ? AND payload = ?",
+                    (
+                        layer_key,
+                        created_at,
+                        len(payload),
+                        hashlib.sha256(payload).hexdigest(),
+                        payload,
+                    ),
+                )
+                deleted = cursor.rowcount > 0
+                connection.commit()
+            return deleted
+        except _StoreAbsentError:
+            # A cold store has no rows: nothing observed to invalidate.
+            return False
+        except sqlite3.Error as exc:
+            raise StageCacheError(
+                f"stage cache invalidation failed: {type(exc).__name__}"
+            ) from exc
+
     def listing(self) -> list[LayerListing]:
         """The payload-free view of every row (retention and storage reporting)."""
         try:
@@ -1236,6 +1277,43 @@ class StageCacheClient:
             key_digest=key_digest,
             identity_strength=strength,
         )
+
+    def record_install_rejection(self, stage: str, layer_key: str, consulted: ConsultResult) -> None:
+        """Reclassify a consulted hit whose install gate rejected the payload.
+
+        Plan §4.5: a rejected installation is a miss — the layer delivered an
+        unusable answer. The consultation's optimistic hit is reclassified
+        into a miss carrying the install-gate invalidation reason, so the
+        stage's reported counts match what the build actually reused. The
+        observed row is invalidated (compare-before-delete, §4.6) so a later
+        valid publisher can replace it; an invalidation failure degrades to
+        the bounded operational warning channel and never masks the
+        rejection. Callers keep their own per-event warning; this method adds
+        none beyond that.
+        """
+        if not consulted.hit:
+            return
+        counters = self._counters(stage)
+        with self._lock:
+            counters.hits = max(0, counters.hits - 1)
+            counters.misses += 1
+            counters.invalidations[MISS_REASON_INSTALL_REJECTED] = (
+                counters.invalidations.get(MISS_REASON_INSTALL_REJECTED, 0) + 1
+            )
+            strength = consulted.identity_strength
+            if strength:
+                counters.identity_strengths[strength] = max(
+                    0, counters.identity_strengths.get(strength, 0) - 1
+                )
+        if consulted.payload is None or not consulted.published_at:
+            # Defensive: a hit always carries both; nothing observed to invalidate.
+            return
+        try:
+            self._store.invalidate_observed(
+                layer_key, payload=consulted.payload, created_at=consulted.published_at
+            )
+        except StageCacheError as exc:
+            self._warn_failure(stage, "invalidation", str(exc), consulted.key_digest)
 
     def publish(self, stage: str, entries: list[PublishEntry]) -> list[PublishResult]:
         """Publish one stage pass's validated results (first-valid-publisher-wins).

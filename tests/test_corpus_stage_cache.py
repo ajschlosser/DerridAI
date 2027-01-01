@@ -233,6 +233,82 @@ def test_a_corrupt_payload_is_a_safe_miss_and_the_row_is_removed_on_sight(tmp_pa
     )  # a later publisher can replace it
 
 
+def test_a_rejected_install_is_a_miss_and_invalidates_the_observed_row(tmp_path):
+    """§4.5: a rejected installation is a miss — accurate reporting plus later reuse.
+
+    A row whose payload verifies by digest but fails the consumer's install
+    gate must not count as reuse, and must not shadow valid publishers
+    forever (INSERT OR IGNORE keeps the first row). Recording the rejection
+    reclassifies the consultation's optimistic hit into a miss carrying the
+    invalidation reason, and invalidates the observed row so the next valid
+    publish lands and subsequent builds get a genuine hit.
+    """
+    store = _store(tmp_path)
+    client = _client(store)
+
+    store.publish_batch([_entry("k-bad", payload=b'{"unusable": true}')])
+    consulted = client.consult("boundary", "k-bad")
+    assert consulted.hit
+    assert client.summary()["stages"]["boundary"]["hits"] == 1
+
+    client.record_install_rejection("boundary", "k-bad", consulted)
+
+    summary = client.summary()["stages"]["boundary"]
+    assert summary["hits"] == 0, "a rejected install must not count as reuse"
+    assert summary["misses"] == 1
+    assert summary["invalidation_reasons"][sc.MISS_REASON_INSTALL_REJECTED] == 1
+
+    # The observed row is gone: a later valid publisher replaces the key.
+    published = store.publish_batch([_entry("k-bad", payload=b'{"valid": true}')])
+    assert published[0].published is True
+    second = client.consult("boundary", "k-bad")
+    assert second.hit and b"valid" in (second.payload or b"")
+
+
+def test_rejection_invalidation_survives_a_concurrent_replacement(tmp_path):
+    """Compare-before-delete: a repair that already replaced the row survives.
+
+    If the observed row was replaced between the consultation and the
+    rejection (retention eviction plus a valid publish, for example), the
+    invalidation is a no-op against the replacement — it must not destroy
+    the valid row the key exists to serve.
+    """
+    store = _store(tmp_path)
+    client = _client(store)
+
+    store.publish_batch([_entry("k-race", payload=b'{"bad": true}')])
+    consulted = client.consult("boundary", "k-race")
+    assert consulted.hit
+
+    # A concurrent repair replaces the row with a valid payload.
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("DELETE FROM stage_layers WHERE layer_key = ?", ("k-race",))
+        connection.commit()
+    store.publish_batch([_entry("k-race", payload=b'{"valid": true}')])
+
+    client.record_install_rejection("boundary", "k-race", consulted)
+
+    row = store.read("k-race").row
+    assert row is not None and row.payload == b'{"valid": true}', (
+        "the invalidation destroyed a concurrent valid replacement"
+    )
+
+
+def test_recording_a_rejection_for_a_miss_changes_nothing(tmp_path):
+    """The hook is a no-op unless the consultation actually hit."""
+    store = _store(tmp_path)
+    client = _client(store)
+
+    miss = client.consult("boundary", "k-absent")
+    assert not miss.hit
+    client.record_install_rejection("boundary", "k-absent", miss)
+
+    summary = client.summary()["stages"]["boundary"]
+    assert summary["hits"] == 0
+    assert summary["misses"] == 1  # the original missing-layer miss only
+    assert summary["invalidation_reasons"] == {"missing": 1}  # no rejection added
+
+
 def test_a_scratch_build_bypasses_reads_and_still_publishes(tmp_path):
     """Scratch means 'recompute my results now': no reads for the build's lifetime, publication unchanged (decision 2)."""
     store = _store(tmp_path)

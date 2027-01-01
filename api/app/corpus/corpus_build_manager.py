@@ -1128,6 +1128,9 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     annotation_results.append(cached)
                 else:
                     if consulted.hit:
+                        nlp_layer_client.record_install_rejection(
+                            "nlp_annotations", layer_key, consulted
+                        )
                         self._append_warning(
                             build_id,
                             "An NLP annotation layer hit for Record "
@@ -1187,7 +1190,8 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             )
             analysis: dict[str, Any] | None = None
             if not self.repo.load_checkpoint(build_id, "document_intelligence", {}):
-                consulted = self._stage_cache_client(build_id).consult("document_intelligence", di_layer_key)
+                di_client = self._stage_cache_client(build_id)
+                consulted = di_client.consult("document_intelligence", di_layer_key)
                 if consulted.hit:
                     analysis = _di_layer_payload(
                         consulted.payload or b"",
@@ -1197,6 +1201,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                         current_source_document_id,
                     )
                     if analysis is None:
+                        di_client.record_install_rejection("document_intelligence", di_layer_key, consulted)
                         self._append_warning(
                             build_id,
                             "A Document Intelligence layer hit failed install-gate validation; the "
@@ -2993,7 +2998,8 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         )
         result: dict[str, Any] | None = None
         if allow_cache_read and layer_key is not None:
-            consulted = self._stage_cache_client(build_id).consult(
+            manifest_client = self._stage_cache_client(build_id)
+            consulted = manifest_client.consult(
                 "document_manifest", layer_key, current_identity=_manifest_layer_identity(request),
             )
             if consulted.hit:
@@ -3001,6 +3007,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                 if cached is not None:
                     result = cached
                 else:
+                    manifest_client.record_install_rejection("document_manifest", layer_key, consulted)
                     self._append_warning(
                         build_id,
                         "A document-manifest layer hit failed install-gate validation; the "

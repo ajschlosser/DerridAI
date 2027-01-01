@@ -406,6 +406,7 @@ class BuildSegmentationExecutionMixin:
             return None
         pair = _boundary_layer_pair(result.payload or b"", candidate)
         if pair is None:
+            client.record_install_rejection("boundary", layer_key, result)
             self._append_warning(
                 build_id,
                 f"A boundary layer hit for seam {candidate.get('after_block_id')} failed install-gate "

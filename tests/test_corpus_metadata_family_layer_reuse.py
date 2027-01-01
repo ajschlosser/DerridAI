@@ -492,7 +492,13 @@ def test_failed_family_never_publishes(monkeypatch, manager, traces):
 
 
 def test_install_gate_rejects_a_payload_outside_the_contract(monkeypatch, manager, traces):
-    """§4.6: a hit skips the model call, never validation; a foreign payload re-asks."""
+    """§4.6 + §4.5: a foreign payload re-asks, counts as a miss, and stops shadowing.
+
+    A hit skips the model call, never validation. The rejected installation is
+    then treated as a miss (§4.5): the counts report it as one, the observed
+    row is invalidated so the recomputed valid result replaces it, and a
+    later build gets a genuine hit instead of recomputing forever.
+    """
     record = _record()
     store = get_stage_store(manager.repo.root)
     store.publish_batch([sc.PublishEntry(
@@ -510,6 +516,23 @@ def test_install_gate_rejects_a_payload_outside_the_contract(monkeypatch, manage
     assert len(calls) == 1  # the install gate rejected the payload; the family was re-asked
     assert results[0][1] == VALIDATED_REPLY
     assert "install-gate" in _warnings(manager, build)
+
+    # Accurate reporting: the rejection is a miss with the invalidation reason,
+    # not a hit, and the recomputed valid result published over the repaired key.
+    manager._close_stage_cache(build)
+    block = _stage_block(manager, build)
+    assert block is not None
+    assert block["hits"] == 0 and block["misses"] == 1
+    assert block["invalidation_reasons"].get("install_gate_rejected") == 1
+    assert block["published"] == 1
+
+    # Successful subsequent reuse: the third build hits the repaired row with
+    # no provider call.
+    third = _build(manager)
+    quiet = _stub(monkeypatch, {"primary-model": []})
+    results3 = _run(manager, _record(), REQUEST, _tasks("discourse"), third)
+    assert quiet == []
+    assert results3[0][1] == VALIDATED_REPLY
 
 
 def test_layer_payload_validation_is_the_install_gate():
