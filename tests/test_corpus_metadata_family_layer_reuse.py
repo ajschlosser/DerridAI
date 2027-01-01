@@ -717,3 +717,92 @@ def test_human_edit_changes_the_key_and_the_install_gate_keeps_the_human_value(t
     assert block is not None
     assert block["hits"] == 0 and block["misses"] == 1  # the changed key missed
     assert block["published"] == 1  # the fresh proposal re-published under its own key
+
+# --- F4: origin provenance and the producer-path claim ----------------------------
+
+
+def test_reuse_entry_is_layer_sourced_and_never_claims_another_calls_path(monkeypatch, manager, traces):
+    """F4: the reuse ledger entry discloses origin provenance and claims no path.
+
+    The thread-local last path belongs to whichever call ran last on the
+    thread: when a family's reuse entry is written after a sibling family
+    computed, claiming ``session.identity()`` would attribute the sibling's
+    producer path to the reused entry. The entry now marks its pipeline
+    identity layer-sourced with an empty stage path, while a fresh entry in
+    the same run still claims its own real path. The origin production
+    provenance is disclosed from the row itself — it survives the origin
+    build's deletion.
+    """
+    # Build 1 publishes only the discourse layer.
+    record = _record()
+    _stub(monkeypatch, {"primary-model": [REPLY]})
+    first = _build(manager)
+    _run(manager, record, REQUEST, _tasks("discourse"), first)
+    manager._close_stage_cache(first)
+
+    row = get_stage_store(manager.repo.root).read(_family_key(record, REQUEST)).row
+    assert row is not None
+    assert row.meta["origin_recovery_kind"] is None
+    assert row.meta["origin_recovery_calls"] == 0
+    assert row.meta["origin_escalated"] is False
+
+    # Build 2 runs quotation (fresh — sets the thread-local path) BEFORE
+    # discourse (reuse): the reuse entry must not pick up quotation's path.
+    _stub(monkeypatch, {"primary-model": [REPLY]})
+    second = _build(manager)
+    reused = _record()
+    _run(manager, reused, REQUEST, _tasks("quotation", "discourse"), second)
+    ledger = reused["metadata_execution_ledger"]
+    discourse_entry = ledger["discourse"]
+    assert discourse_entry["reused_at"]
+    assert discourse_entry["pipeline"]["layer_sourced"] is True
+    assert discourse_entry["pipeline"]["stages"] == []
+    assert discourse_entry["pipeline"]["pipeline_id"]  # session-level identity stays truthful
+    assert discourse_entry["origin_recovery_kind"] is None
+    assert discourse_entry["origin_recovery_calls"] == 0
+    assert discourse_entry["origin_escalated"] is False
+    # The fresh sibling in the same run still claims its own real path.
+    quotation_entry = ledger["quotation"]
+    assert "layer_sourced" not in quotation_entry["pipeline"]
+    assert quotation_entry["pipeline"]["stages"]
+
+
+def test_publish_records_truncation_recovery_provenance(monkeypatch, manager, traces):
+    """F4: the origin meta records a recovered answer.
+
+    A truncation failure recovered by the repair prompt is part of how the
+    published answer was produced; the layer row discloses it so a reusing
+    build's ledger can carry the provenance.
+    """
+    record = _record()
+    truncated = RuntimeError("the response was truncated before its closing brace")
+    _stub(monkeypatch, {"primary-model": [truncated, REPLY]})
+    first = _build(manager)
+    _run(manager, record, REQUEST, _tasks("discourse"), first)
+    manager._close_stage_cache(first)
+    row = get_stage_store(manager.repo.root).read(_family_key(record, REQUEST)).row
+    assert row is not None
+    assert row.meta["origin_recovery_kind"] == "truncated_output"
+    assert row.meta["origin_recovery_calls"] == 1
+
+
+def test_publish_records_escalation_provenance(monkeypatch, manager, traces):
+    """F4: the origin meta records an escalated answer.
+
+    When the primary role fails and the review role produces the answer, the
+    escalation is part of the origin provenance disclosed on the row.
+    """
+    record = _record()
+    review_request = {**REQUEST, "_review_provider": {"provider": "ollama", "model": "review-model"}}
+    _stub(monkeypatch, {
+        "primary-model": [RuntimeError("the primary provider exploded")],
+        "review-model": [REPLY],
+    })
+    first = _build(manager)
+    _run(manager, record, review_request, _tasks("discourse"), first)
+    manager._close_stage_cache(first)
+    row = get_stage_store(manager.repo.root).read(_family_key(record, review_request)).row
+    assert row is not None
+    assert row.meta["origin_escalated"] is True
+    assert row.meta["origin_recovery_kind"] is None
+    assert row.meta["origin_recovery_calls"] == 0

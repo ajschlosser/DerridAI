@@ -1562,7 +1562,14 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                             stage_status[task_name] = "complete"
                             stage_ledger[task_name] = {
                                 **ledger_context,
-                                "pipeline": session.identity(),
+                                # The reuse call ran no provider stage: the
+                                # thread-local last path belongs to another
+                                # call, so claiming it would attribute a
+                                # producer path this entry never ran (external
+                                # review F4). The session-level identity stays
+                                # truthful; the stage path is empty and the
+                                # entry is marked layer-sourced.
+                                "pipeline": {**session.identity(), "stages": [], "layer_sourced": True},
                                 "state": "complete",
                                 "started_at": started_at,
                                 "finished_at": iso_now(),
@@ -1573,6 +1580,13 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                                 "reused_at": iso_now(),
                                 "dependency_fingerprint": dependency_fingerprint,
                                 **reuse_disclosure(consulted),
+                                # Origin production provenance, disclosed from
+                                # the row itself: it survives the origin
+                                # build's deletion and describes how the
+                                # published answer was produced.
+                                "origin_recovery_kind": consulted.meta.get("origin_recovery_kind"),
+                                "origin_recovery_calls": consulted.meta.get("origin_recovery_calls"),
+                                "origin_escalated": consulted.meta.get("origin_escalated"),
                             }
                             stage_results.append((task_name, cached, None))
                             if stage_callback:
@@ -1715,6 +1729,10 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                         completed_recovery_attempts,
                         recovery_inflight_attempt,
                     )
+                # The final run's stage path decides escalation provenance: the
+                # entry stage alone answered the task; a fallback step means the
+                # review/escalation role produced the result being published.
+                escalated_answer = len(session.identity().get("stages") or []) > 1
                 stage_ledger[task_name] = {
                     **ledger_context,
                     "pipeline": session.identity(),
@@ -1752,7 +1770,19 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                             layer_key=layer_key,
                             stage="metadata_family",
                             model_identity=layer_identity,
-                            meta={"contract": _METADATA_FAMILY_CONTRACT, "family": task_name},
+                            meta={
+                                "contract": _METADATA_FAMILY_CONTRACT,
+                                "family": task_name,
+                                # Minimal origin production provenance (§4.9),
+                                # recorded on the row: a reusing build's ledger
+                                # can disclose how the published answer was
+                                # produced — recovered from truncation or
+                                # escalated to the review role — without the
+                                # origin build still existing.
+                                "origin_recovery_kind": recovery_kind,
+                                "origin_recovery_calls": recovery_calls,
+                                "origin_escalated": escalated_answer,
+                            },
                             payload=json.dumps(
                                 result, ensure_ascii=False, sort_keys=True
                             ).encode("utf-8"),
