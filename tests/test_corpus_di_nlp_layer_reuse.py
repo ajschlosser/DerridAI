@@ -1,0 +1,581 @@
+# This file is part of DerridAI, a cELF-compliant research workspace
+# Copyright © 2026  Aaron John Schlosser, PhD
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+"""The deterministic NLP stages consume the cross-build stage cache (plan increment I7).
+
+Why: a repeated build of the same document re-runs the whole-document analysis and the
+per-Record annotation engine even though an earlier build already produced valid
+results for the identical text, locators, and engine. How: `_run_document_intelligence`
+consults a per-document Document-Intelligence layer and a per-Record NLP-annotation
+layer, each keyed by the §4.3 inputs (content digests, locators, contract versions,
+engine identity, configuration), and publishes the computed result on success.
+
+These tests drive the real `_run_document_intelligence` path with stubbed engines. They
+cover the §8 matrix rows I7 verifies (1 identical rebuild hit; 9 DI-configuration
+change misses; 10 NLP engine/model change misses; 15 embedding-model change leaves both
+unaffected), the epoch/text-hash invalidation gate, the per-Record annotation reuse
+gate, the `unavailable`-never-cached and failed-rerun-never-reuses-a-success rules, the
+scratch policy's zero-read contract, ledger origin, contract bumps, and the DI install
+gate's record_spans re-derivation.
+
+DI and NLP are deterministic local computations, not pipeline-execution tasks, so their
+layers bind engine identity rather than pipeline certification (recorded judgment call).
+"""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+import pytest
+from app import document_intelligence as di
+from app import nlp_annotations as na
+from app.corpus import corpus_build_manager as cbm
+from app.corpus import corpus_builder as cb
+from app.corpus.stage_cache import get_stage_store
+from test_review_queues import install_repo, ready_record
+
+MANIFEST = {"language": "en"}
+REQUEST: dict[str, object] = {"provider": "ollama", "model": "primary-model"}
+
+
+# --- engine stubs ---------------------------------------------------------------
+
+
+def _di_analysis(records, **kwargs):
+    """A deterministic whole-document analysis with one entity inside each Record."""
+    text, spans = di.document_text_for_records(records)
+    return {
+        "version": di.DOCUMENT_INTELLIGENCE_VERSION,
+        "status": "ok",
+        "provider": "spacy",
+        "profile": "scholarly",
+        "selected_provider": "auto",
+        "model": "test-model",
+        "provider_version": "1.0",
+        "capabilities": ["entities"],
+        "configuration": {"include_events": False, "language": "en"},
+        "text_sha256": di._sha256(text),
+        "text_length": len(text),
+        "record_spans": spans,
+        "entity_clusters": [
+            {"cluster_id": "c1", "canonical": "Advisory person", "entity_type": "PERSON"}
+        ],
+        "entities": [
+            {
+                "cluster_id": "c1",
+                "start_char": span["start"],
+                "end_char": min(span["start"] + 4, span["end"]),
+                "text": text[span["start"]:min(span["start"] + 4, span["end"])],
+                "entity_type": "PERSON",
+                "mention_type": "named",
+            }
+            for span in spans
+            if span["end"] > span["start"]
+        ],
+        "quotations": [],
+        "characters": [],
+        "warnings": [],
+    }
+
+
+def _stub_di(monkeypatch, *, status: str = "ok", fail: bool = False):
+    calls: list[int] = []
+
+    def fake(records, **kwargs):
+        calls.append(1)
+        if fail:
+            raise RuntimeError("Analyzer failed")
+        analysis = _di_analysis(records, **kwargs)
+        analysis["status"] = status
+        return analysis
+
+    monkeypatch.setattr(cbm, "analyze_document", fake)
+    return calls
+
+
+def _stub_nlp(monkeypatch, *, status: str = "ok"):
+    calls: list[int] = []
+
+    def fake_annotate(record, schema, *, language: str = ""):
+        calls.append(1)
+        code = na.language_code(language) or "en"
+        text = str(record.get("text") or "")
+        result = {
+            "version": na.ANNOTATION_VERSION,
+            "status": status,
+            "engine": "spacy",
+            "engine_version": "test-engine",
+            "language": code,
+            "model": "test-model",
+            "model_version": "1.0",
+            "fields": {},
+            "terms": [],
+            "text_sha256": na.text_digest(text),
+            "text_length": len(text),
+            "schema_fingerprint": na._schema_fingerprint(schema),
+            "semantic_identity_version": na.SEMANTIC_IDENTITY_VERSION,
+            "truncated": False,
+        }
+        record["nlp_candidates"] = result
+        return result
+
+    monkeypatch.setattr(cbm, "annotate_record", fake_annotate)
+    return calls
+
+
+# --- fixtures / helpers ----------------------------------------------------------
+
+
+@pytest.fixture
+def manager(tmp_path: Path):
+    repo, _build = install_repo(tmp_path, [ready_record("r1", "b1"), ready_record("r2", "b2")])
+    mgr = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    yield mgr
+    mgr._executor.shutdown(wait=True)
+
+
+def _new_build(manager, records, *, policy: str | None = None, request: dict | None = None) -> str:
+    """Create a fresh build over the shared asset with its own Records."""
+    repo = manager.repo
+    build = repo.create_build({
+        "asset_id": "a", "source_sha256": "x", "source_filename": "x.pdf", "source_page_count": 2,
+        "source_block_count": len(records), "schema_version": cb.SCHEMA_VERSION,
+        "profile_id": cb.PROFILE_VERSION,
+        "profile_version": int(cb.CORPUS_PROFILES[cb.PROFILE_VERSION]["version"]),
+        "provider": "ollama", "model": "test",
+        "request": {"stage_cache_policy": policy} if policy else (request or {}),
+        "manifest": dict(MANIFEST), "validation": {"valid": True},
+    })
+    repo.save_records(build["build_id"], records)
+    return build["build_id"]
+
+
+def _run(manager, build_id: str, records, request: dict | None = None, manifest: dict | None = None):
+    base = copy.deepcopy(records)
+    analysis = manager._run_document_intelligence(
+        build_id, records, MANIFEST if manifest is None else manifest, request or REQUEST,
+    )
+    manager._persist_preparation_records(build_id, base, records)
+    return analysis
+
+
+def _stage_block(manager, build_id: str, stage: str) -> dict | None:
+    return manager.repo.get_build(build_id).get("stage_cache", {}).get("stages", {}).get(stage)
+
+
+def _listing(manager) -> list:
+    return get_stage_store(manager.repo.root).listing()
+
+
+def _rebind_records(records, *, suffix: str):
+    """Same text/locators, different Record ids (as a second build of the same bytes)."""
+    rebound = []
+    for record in records:
+        clone = copy.deepcopy(record)
+        clone["record_id"] = f"{record['record_id']}{suffix}"
+        rebound.append(clone)
+    return rebound
+
+
+# --- matrix row 1: identical repeated build hits ----------------------------------
+
+
+def test_identical_repeated_build_reuses_the_di_analysis(monkeypatch, manager):
+    """§8 row 1 (DI): a repeated build of the same document reuses the analysis."""
+    di_calls = _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    first = _new_build(manager, [ready_record("r1", "b1"), ready_record("r2", "b2")])
+    _run(manager, first, manager.repo.load_records(first))
+    assert len(di_calls) == 1
+
+    second = _new_build(manager, _rebind_records([ready_record("r1", "b1"), ready_record("r2", "b2")], suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    assert len(di_calls) == 1  # the whole-document analysis was never re-run
+    manager._close_stage_cache(second)
+    block = _stage_block(manager, second, "document_intelligence")
+    assert block is not None and block["hits"] == 1 and block["published"] == 0
+
+
+def test_identical_repeated_build_reuses_nlp_annotations(monkeypatch, manager):
+    """§8 row 1 (NLP): a repeated build reuses per-Record candidates."""
+    _stub_di(monkeypatch)
+    nlp_calls = _stub_nlp(monkeypatch)
+    first = _new_build(manager, [ready_record("r1", "b1"), ready_record("r2", "b2")])
+    _run(manager, first, manager.repo.load_records(first))
+    assert len(nlp_calls) == 2  # one engine run per Record
+
+    second = _new_build(manager, _rebind_records([ready_record("r1", "b1"), ready_record("r2", "b2")], suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    assert len(nlp_calls) == 2  # the engine never re-ran: both Records hit the layer
+    manager._close_stage_cache(second)
+    block = _stage_block(manager, second, "nlp_annotations")
+    assert block is not None and block["hits"] == 2 and block["published"] == 0
+
+
+# --- matrix row 9: DI configuration change misses ---------------------------------
+
+
+@pytest.mark.parametrize("change", ["include_events", "language", "profile", "provider"])
+def test_di_configuration_change_misses(monkeypatch, manager, change):
+    """§8 row 9: a DI configuration change misses the DI layer (siblings unaffected)."""
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+
+    di_calls: list[int] = []
+    _stub_di_counting(monkeypatch, di_calls)
+    request = dict(REQUEST)
+    manifest = MANIFEST
+    if change == "include_events":
+        request["document_nlp_include_events"] = True
+    elif change == "language":
+        manifest = {"language": "fr"}
+    elif change == "profile":
+        request["document_intelligence_profile"] = "brief"
+    elif change == "provider":
+        request["document_nlp_provider"] = "booknlp"
+
+    second = _new_build(manager, _rebind_records(records, suffix="b"))
+    _run(manager, second, manager.repo.load_records(second), request=request, manifest=manifest)
+    assert len(di_calls) == 1  # the DI analysis was re-run under the new configuration
+
+
+def _stub_di_counting(monkeypatch, calls: list[int]):
+    def fake(records, **kwargs):
+        calls.append(1)
+        return _di_analysis(records, **kwargs)
+
+    monkeypatch.setattr(cbm, "analyze_document", fake)
+    return calls
+
+
+# --- matrix row 10: NLP engine/model change misses --------------------------------
+
+
+def test_nlp_engine_change_misses(monkeypatch, manager):
+    """§8 row 10: an NLP engine/model change misses the annotation layer."""
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+
+    nlp_calls: list[int] = []
+    _stub_nlp_counting(monkeypatch, nlp_calls)
+    bumper = pytest.MonkeyPatch()
+    bumper.setattr(cbm, "_model_name", lambda code: "a-different-model")
+    try:
+        second = _new_build(manager, _rebind_records(records, suffix="b"))
+        _run(manager, second, manager.repo.load_records(second))
+    finally:
+        bumper.undo()
+    assert len(nlp_calls) == 2  # both Records re-annotated under the new engine identity
+
+
+def _stub_nlp_counting(monkeypatch, calls: list[int]):
+    def fake_annotate(record, schema, *, language: str = ""):
+        calls.append(1)
+        code = na.language_code(language) or "en"
+        text = str(record.get("text") or "")
+        result = {
+            "version": na.ANNOTATION_VERSION, "status": "ok", "engine": "spacy",
+            "engine_version": "test-engine", "language": code, "model": "a-different-model",
+            "model_version": "2.0", "fields": {}, "terms": [],
+            "text_sha256": na.text_digest(text), "text_length": len(text),
+            "schema_fingerprint": na._schema_fingerprint(schema),
+            "semantic_identity_version": na.SEMANTIC_IDENTITY_VERSION, "truncated": False,
+        }
+        record["nlp_candidates"] = result
+        return result
+
+    monkeypatch.setattr(cbm, "annotate_record", fake_annotate)
+    return calls
+
+
+# --- matrix row 15: embedding model change leaves DI/NLP unaffected ---------------
+
+
+def test_embedding_model_change_leaves_di_and_nlp_unaffected(monkeypatch, manager):
+    """§8 row 15: an embedding-model change is not a DI/NLP key input — both still hit."""
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+
+    di_calls: list[int] = []
+    nlp_calls: list[int] = []
+    _stub_di_counting(monkeypatch, di_calls)
+    _stub_nlp_counting(monkeypatch, nlp_calls)
+    # The embedding model is unrelated to the DI/NLP computation; bind a different one.
+    request = {**REQUEST, "embedding_model": "a-different-embedding-model"}
+    second = _new_build(manager, _rebind_records(records, suffix="b"))
+    _run(manager, second, manager.repo.load_records(second), request=request)
+    assert di_calls == [] and nlp_calls == []  # neither stage re-ran
+
+
+# --- epoch / text-hash invalidation ------------------------------------------------
+
+
+def test_text_change_misses_di_and_nlp(monkeypatch, manager):
+    """The text digest is a key input: editing a Record's text misses both layers."""
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+
+    di_calls: list[int] = []
+    nlp_calls: list[int] = []
+    _stub_di_counting(monkeypatch, di_calls)
+    _stub_nlp_counting(monkeypatch, nlp_calls)
+    edited = _rebind_records(records, suffix="b")
+    edited[0]["text"] = edited[0]["text"] + " A reviewer addition."
+    second = _new_build(manager, edited)
+    _run(manager, second, manager.repo.load_records(second))
+    assert len(di_calls) == 1  # the whole-document text digest changed: DI re-ran
+    assert len(nlp_calls) == 1  # only the edited Record's annotation key changed
+
+
+# --- what is never published, and the independence gates --------------------------
+
+
+def test_di_unavailable_is_never_published(monkeypatch, manager):
+    """§4.5: an unavailable DI analysis is not a layer; the next build re-runs."""
+    _stub_di(monkeypatch, fail=True)
+    _stub_nlp(monkeypatch)
+    first = _new_build(manager, [ready_record("r1", "b1"), ready_record("r2", "b2")])
+    result = _run(manager, first, manager.repo.load_records(first))
+    assert result["status"] == "unavailable"
+    assert [row for row in _listing(manager) if row.stage == "document_intelligence"] == []
+
+    di_calls = _stub_di_counting(monkeypatch, [])
+    second = _new_build(manager, _rebind_records([ready_record("r1", "b1"), ready_record("r2", "b2")], suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    assert len(di_calls) == 1  # re-ran: nothing was cached
+
+
+def test_nlp_unavailable_is_never_published(monkeypatch, manager):
+    """§4.5: an unavailable annotation is not a layer; the next build re-runs."""
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch, status="unavailable")
+    first = _new_build(manager, [ready_record("r1", "b1"), ready_record("r2", "b2")])
+    _run(manager, first, manager.repo.load_records(first))
+    assert [row for row in _listing(manager) if row.stage == "nlp_annotations"] == []
+
+    nlp_calls: list[int] = []
+    _stub_nlp_counting(monkeypatch, nlp_calls)
+    second = _new_build(manager, _rebind_records([ready_record("r1", "b1"), ready_record("r2", "b2")], suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    assert len(nlp_calls) == 2  # re-annotated: nothing was cached
+
+
+def test_failed_rerun_cannot_reuse_a_prior_di_success(monkeypatch, manager):
+    """§4.5 gate: a build that owns a DI checkpoint recomputes; a failure stays honest.
+
+    The cross-build DI consult is limited to a build's first pass. A rerun of a build
+    that already succeeded must not be served from the shared layer — when its own
+    analysis fails, the build reports unavailable rather than masking the failure with
+    an earlier analysis.
+    """
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    build = _new_build(manager, records)
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    _run(manager, build, manager.repo.load_records(build))  # first pass: publishes + checkpoints
+    assert [row for row in _listing(manager) if row.stage == "document_intelligence"]
+
+    # Rerun the SAME build with a failing analyzer: it must recompute, not reuse.
+    _stub_di(monkeypatch, fail=True)
+    result = _run(manager, build, manager.repo.load_records(build))
+    assert result["status"] == "unavailable"
+    assert manager.document_intelligence(build)["status"] == "unavailable"
+
+
+# --- scratch policy, ledger, contract bumps ---------------------------------------
+
+
+def test_scratch_build_never_reads_the_di_nlp_store(monkeypatch, manager):
+    """DoD: a scratch-policy build gets ZERO store reads for both stages."""
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+
+    store = get_stage_store(manager.repo.root)
+    reads: list[str] = []
+    original_read = store.read
+
+    def counting_read(layer_key):
+        reads.append(layer_key)
+        return original_read(layer_key)
+
+    monkeypatch.setattr(store, "read", counting_read)
+    scratch = _new_build(manager, _rebind_records(records, suffix="b"), policy="scratch")
+    _run(manager, scratch, manager.repo.load_records(scratch))
+    assert reads == []  # neither stage consulted the store
+    manager._close_stage_cache(scratch)
+    for stage in ("document_intelligence", "nlp_annotations"):
+        block = _stage_block(manager, scratch, stage)
+        assert block is not None and block["bypassed"] >= 1 and block["hits"] == 0 and block["misses"] == 0
+
+
+def test_di_layer_ledger_reports_origin(monkeypatch, manager):
+    """DoD: the build ledger shows where a reused DI analysis came from."""
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+    manager._close_stage_cache(first)
+    first_block = _stage_block(manager, first, "document_intelligence")
+    assert first_block is not None and first_block["published"] == 1
+
+    second = _new_build(manager, _rebind_records(records, suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    manager._close_stage_cache(second)
+    block = _stage_block(manager, second, "document_intelligence")
+    assert block is not None and block["hits"] == 1 and block["published"] == 0
+    assert first in {origin["build_id"] for origin in block["origins"]}
+
+
+def test_di_contract_bump_is_a_guaranteed_miss(monkeypatch, manager):
+    """§8 row 14 / DoD: a DI contract bump is a miss for the DI stage only."""
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+
+    di_calls: list[int] = []
+    _stub_di_counting(monkeypatch, di_calls)
+    bumper = pytest.MonkeyPatch()
+    bumper.setattr(cbm, "DOCUMENT_INTELLIGENCE_VERSION", di.DOCUMENT_INTELLIGENCE_VERSION + 1)
+    try:
+        second = _new_build(manager, _rebind_records(records, suffix="b"))
+        _run(manager, second, manager.repo.load_records(second))
+    finally:
+        bumper.undo()
+    assert len(di_calls) == 1  # the bumped contract cannot reuse the old layer
+
+
+def test_nlp_contract_bump_is_a_guaranteed_miss(monkeypatch, manager):
+    """§8 row 14 / DoD: an annotation-contract bump is a miss for the NLP stage only."""
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+
+    nlp_calls: list[int] = []
+    _stub_nlp_counting(monkeypatch, nlp_calls)
+    bumper = pytest.MonkeyPatch()
+    bumper.setattr(cbm, "ANNOTATION_VERSION", na.ANNOTATION_VERSION + 1)
+    try:
+        second = _new_build(manager, _rebind_records(records, suffix="b"))
+        _run(manager, second, manager.repo.load_records(second))
+    finally:
+        bumper.undo()
+    assert len(nlp_calls) == 2  # the bumped contract cannot reuse the old layer
+
+
+# --- DI install gate: record_spans re-derivation -----------------------------------
+
+
+def test_di_install_gate_rederives_record_spans(monkeypatch, manager):
+    """The cached findings install against the CURRENT Records, never the origin's.
+
+    The layer payload carries only the document-level findings; record_spans is
+    re-derived from the consuming build's Records at install (§4.7). The reused
+    analysis must project onto the second build's Record ids and not be marked stale.
+    """
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+
+    second_records = _rebind_records(records, suffix="b")
+    second = _new_build(manager, second_records)
+    analysis = _run(manager, second, manager.repo.load_records(second))
+    assert analysis["status"] == "ok"
+    assert not analysis.get("stale")
+    stored = manager.repo.load_records(second)
+    # The projections landed on the SECOND build's Record ids, not the first's.
+    assert all("document_intelligence" in row for row in stored)
+    assert {row["record_id"] for row in stored} == {"r1b", "r2b"}
+    assert any(
+        node.get("label") == "Advisory person"
+        for node in manager.semantic_content_graph(second)["nodes"]
+    )
+
+
+# --- install-gate validation of foreign payloads -----------------------------------
+
+
+def test_di_layer_payload_rejects_a_foreign_contract():
+    """The DI install gate re-validates: a payload outside the contract is a safe miss."""
+    records = [ready_record("r1", "b1")]
+    good = _di_analysis(records)
+    assert cbm._di_layer_payload(
+        cbm._di_layer_payload_bytes(good), records, "aid", "epoch"
+    ) is not None
+    assert cbm._di_layer_payload(b"not json", records, "aid", "epoch") is None
+    assert cbm._di_layer_payload(b"[1, 2, 3]", records, "aid", "epoch") is None
+    bumped = {**good, "version": di.DOCUMENT_INTELLIGENCE_VERSION + 1}
+    assert cbm._di_layer_payload(
+        cbm._di_layer_payload_bytes(bumped), records, "aid", "epoch"
+    ) is None
+    unavailable = {**good, "status": "unavailable"}
+    assert cbm._di_layer_payload(
+        cbm._di_layer_payload_bytes(unavailable), records, "aid", "epoch"
+    ) is None
+
+
+def test_nlp_layer_payload_rejects_a_foreign_payload(monkeypatch, manager):
+    """The NLP install gate re-validates the cached candidates against the Record."""
+    build = _new_build(manager, [ready_record("r1", "b1")])
+    schema = manager._schema_for(build)
+    record = manager.repo.load_records(build)[0]
+    fingerprint = na._schema_fingerprint(schema)
+
+    def payload(**overrides):
+        good = {
+            "version": na.ANNOTATION_VERSION, "status": "ok", "engine": "spacy",
+            "engine_version": "x", "language": "en", "model": "m", "model_version": "1",
+            "fields": {}, "terms": [], "text_sha256": na.text_digest(record["text"]),
+            "text_length": len(record["text"]), "schema_fingerprint": fingerprint,
+            "semantic_identity_version": na.SEMANTIC_IDENTITY_VERSION, "truncated": False,
+        }
+        good.update(overrides)
+        import json as _json
+
+        return _json.dumps(good).encode("utf-8")
+
+    # A well-formed current-contract payload for this Record installs.
+    assert cbm._nlp_layer_payload(payload(), record, schema, "en") is not None
+    # Foreign / stale / mismatched payloads are safe misses.
+    assert cbm._nlp_layer_payload(b"not json", record, schema, "en") is None
+    assert cbm._nlp_layer_payload(b"[1,2,3]", record, schema, "en") is None
+    assert cbm._nlp_layer_payload(payload(version=na.ANNOTATION_VERSION - 1), record, schema, "en") is None
+    assert cbm._nlp_layer_payload(payload(status="unavailable"), record, schema, "en") is None
+    assert cbm._nlp_layer_payload(payload(text_sha256="deadbeef"), record, schema, "en") is None
+    assert cbm._nlp_layer_payload(payload(language="fr"), record, schema, "en") is None
+    assert cbm._nlp_layer_payload(payload(schema_fingerprint="foreign"), record, schema, "en") is None

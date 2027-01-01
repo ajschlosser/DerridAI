@@ -61,8 +61,10 @@ from ..concurrency import (
 from ..config import settings
 from ..derridai_ledger import write_jsonl_zst
 from ..document_intelligence import (
+    DEFAULT_DOCUMENT_NLP_PROVIDER,
     DOCUMENT_INTELLIGENCE_VERSION,
     analyze_document,
+    booknlp_url_for,
     document_text_for_records,
     project_annotations_to_records,
 )
@@ -113,9 +115,16 @@ from ..models import (
     WorkMetadataSeed,
 )
 from ..nlp_annotations import (
+    ANNOTATION_VERSION,
+    _engine_version,
+    _model_name,
+    _model_version,
+    _schema_fingerprint,
     annotate_record,
     annotation_run_summary,
     annotations_current,
+    language_code,
+    text_digest,
 )
 from ..operation_events import (
     note_record_metadata,
@@ -133,7 +142,7 @@ from ..semantic_content_graph import (
     build_semantic_content_graph,
     semantic_content_graph_view,
 )
-from ..semantic_identity import ValueEquivalenceResult
+from ..semantic_identity import SEMANTIC_IDENTITY_VERSION, ValueEquivalenceResult
 from ..semantic_identity_registry import (
     SemanticIdentityRegistry,
     compare_field_values,
@@ -609,6 +618,269 @@ def _manifest_layer_payload(payload: bytes) -> dict[str, Any] | None:
         return None
 
 
+# --- I7: the deterministic NLP stages' cross-build layers (plan §4.3, §13 I7) -----
+#
+# Document Intelligence and the per-Record NLP annotation pass are deterministic
+# local computations (a spaCy pipeline or a BookNLP worker), NOT pipeline-execution
+# tasks: there is no pipeline certification to bind. Their layers therefore bind an
+# ENGINE identity in the key inputs instead, and publish a tag-only model identity
+# purely for ledger disclosure. Reuse is decided deterministically by the key; the
+# consult passes ``current_identity=None`` so the identity evaluator never fabricates
+# a generation-model comparison that does not exist for these stages.
+
+
+def _nlp_effective_language(record: dict[str, Any], language: str) -> str:
+    """The language code the annotation pass actually uses for one Record.
+
+    Mirrors ``annotate_record``: the manifest language when it resolves, else the
+    first resolvable region language on the Record. Binding anything else would
+    fragment the key from the payload the engine produces.
+    """
+    languages = record.get("region_language") if isinstance(record.get("region_language"), list) else []
+    return language_code(language) or next(
+        (code for code in (language_code(value) for value in languages) if code), ""
+    )
+
+
+def _nlp_engine_identity(code: str) -> dict[str, str]:
+    """The installed NLP engine identity an annotation runs through (§4.3).
+
+    Mirrors the fields ``annotate_record`` stamps and ``annotations_current``
+    compares: the spaCy library version, the effective model name and its
+    distribution version, and the semantic-identity version. These are cheap,
+    memoized local lookups — no model inference — so the key can bind them before
+    the annotation runs.
+    """
+    model = _model_name(code) or ""
+    return {
+        "engine": "spacy",
+        "engine_version": _engine_version(),
+        "model": model,
+        "model_version": _model_version(model),
+        "semantic_identity_version": str(SEMANTIC_IDENTITY_VERSION),
+    }
+
+
+def _nlp_layer_model_identity(code: str) -> ModelIdentity:
+    """The row-disclosure model identity for an NLP annotation layer (§4.4).
+
+    A local spaCy engine, not a generation model: there is no digest/profile chain
+    to establish. The identity discloses the engine tag the layer was produced
+    under; the key's engine inputs decide reuse, so consult passes no current
+    identity to compare against.
+    """
+    return tag_model_identity("spacy", None, _model_name(code) or "unconfigured")
+
+
+def _nlp_layer_key(record: dict[str, Any], asset_id: str, schema: Any, language: str) -> str:
+    """One Record's cross-build NLP-annotation key (§4.3, plan I7).
+
+    The ``annotations_current`` key set minus Record-id dependence: asset id,
+    block ids, text digest and length, the effective language, the engine
+    identity, and the schema fingerprint. ``record_id`` is destination state and
+    is never bound (two builds of the same bytes derive different Record ids);
+    asset id IS bound and is filename-independent, so identical bytes under
+    another filename still hit (matrix row 2).
+    """
+    code = _nlp_effective_language(record, language)
+    text = str(record.get("text") or "")
+    block_ids = [str(value) for value in (record.get("source_block_ids") or []) if value]
+    return build_layer_key(
+        LayerKeyRequest(
+            stage="nlp_annotations",
+            contract_versions={
+                "annotation_version": str(ANNOTATION_VERSION),
+                "semantic_identity_version": str(SEMANTIC_IDENTITY_VERSION),
+            },
+            inputs={
+                "asset_id": str(asset_id or ""),
+                "block_ids": block_ids,
+                "text_sha256": text_digest(text),
+                "text_length": len(text),
+                "language": code,
+                "engine": _nlp_engine_identity(code),
+                "schema_fingerprint": _schema_fingerprint(schema),
+            },
+            model_identity=None,
+            pipeline=None,
+        )
+    )
+
+
+def _nlp_layer_payload(
+    payload: bytes, record: dict[str, Any], schema: Any, language: str
+) -> dict[str, Any] | None:
+    """Install-gate validation of a consulted NLP payload (§4.6).
+
+    A hit installs the cached candidates only if they are a well-formed
+    annotation of the CURRENT contract for this Record's exact text, language,
+    and schema. The key already binds these, so a match implies they agree; the
+    re-check is the §4.6 defensive validation (it also catches text that changed
+    between key derivation and install). ``unavailable`` results are never
+    published, so a hit is always ok/skipped; anything else is a safe miss.
+    """
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    if str(parsed.get("version") or "") != str(ANNOTATION_VERSION):
+        return None
+    if str(parsed.get("status") or "") not in {"ok", "skipped"}:
+        return None
+    text = str(record.get("text") or "")
+    if parsed.get("text_sha256") != text_digest(text):
+        return None
+    if parsed.get("text_length") != len(text):
+        return None
+    if str(parsed.get("language") or "") != _nlp_effective_language(record, language):
+        return None
+    if str(parsed.get("schema_fingerprint") or "") != _schema_fingerprint(schema):
+        return None
+    return parsed
+
+
+def _di_locator_digest(records: list[dict[str, Any]]) -> str:
+    """The per-Record locator digest the DI key binds (§4.3), excluding record_id.
+
+    Binds each Record's block ids, unit ids, and offset span (start/end/text
+    digest) in document order — the documentary locators the whole-document
+    analysis consumes — but never ``record_id`` or ``record_revision``
+    (destination state). A change to any Record's locators changes the digest
+    (matrix rows 6/17); a metadata-only edit does not (rows 16/20).
+    """
+    _text, spans = document_text_for_records(records)
+    locators: list[dict[str, Any]] = []
+    for record, span in zip(records, spans, strict=True):
+        locators.append({
+            "block_ids": [str(value) for value in (record.get("source_block_ids") or []) if value],
+            "unit_ids": [str(value) for value in (span.get("source_unit_ids") or []) if value],
+            "start": span.get("start"),
+            "end": span.get("end"),
+            "text_sha256": span.get("text_sha256"),
+        })
+    return hashlib.sha256(
+        json.dumps(locators, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _di_engine_identity(language: str) -> dict[str, Any]:
+    """The installed language-pack identity the DI analysis runs through (§4.3).
+
+    Judgment call: a coarse but stable digest of the engine that would process
+    the document — the spaCy library version and the language's spaCy model
+    name/version, plus whether a BookNLP worker is configured for the language.
+    It captures engine/pack changes (a spaCy upgrade, a model swap, a BookNLP
+    worker installed or removed) without replicating ``analyze_document``'s
+    internal routing, which may diverge in edge cases; the bound identity is the
+    language-pack claim §4.3 asks for, not a routing prediction.
+    """
+    code = language_code(language) or ""
+    model = _model_name(code) or ""
+    tag = str(language or "").strip().lower().replace("_", "-").split("-")[0]
+    route_code = code or (tag if len(tag) in (2, 3) and tag.isalpha() else "")
+    return {
+        "engine_version": _engine_version(),
+        "model": model,
+        "model_version": _model_version(model),
+        "booknlp_worker_configured": bool(route_code and booknlp_url_for(route_code)),
+    }
+
+
+def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manifest: dict[str, Any]) -> str:
+    """One document's cross-build Document-Intelligence key (§4.3, plan I7).
+
+    Binds the document text digest, the collective per-Record locator digest,
+    ``DOCUMENT_INTELLIGENCE_VERSION``, the profile, the selected provider, the
+    ``{include_events, language}`` configuration, and the language-pack identity.
+    The document-context epoch is a build-local staleness signal and is never a
+    key input; asset identity rides the layer meta and the install gate, not the
+    key (so identical bytes under another asset still hit, matrix row 2).
+    """
+    text, _spans = document_text_for_records(records)
+    language = str(manifest.get("language") or "")
+    return build_layer_key(
+        LayerKeyRequest(
+            stage="document_intelligence",
+            contract_versions={"document_intelligence_version": str(DOCUMENT_INTELLIGENCE_VERSION)},
+            inputs={
+                "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "locators": _di_locator_digest(records),
+                "profile": str(request.get("document_intelligence_profile") or "scholarly"),
+                "selected_provider": str(request.get("document_nlp_provider") or DEFAULT_DOCUMENT_NLP_PROVIDER),
+                "configuration": {
+                    "include_events": bool(request.get("document_nlp_include_events")),
+                    "language": language,
+                },
+                "language_pack": _di_engine_identity(language),
+            },
+            model_identity=None,
+            pipeline=None,
+        )
+    )
+
+
+# Fields of a DI analysis that are destination state or build-local identity: they
+# are re-derived or freshly generated at install, never cached (§4.7). The cached
+# payload carries only the document-level findings.
+_DI_NON_CACHEABLE_FIELDS = frozenset({
+    "record_spans", "analysis_id", "document_context_epoch", "stale",
+})
+
+
+def _di_layer_payload(
+    payload: bytes, records: list[dict[str, Any]], analysis_id: str, context_epoch: str | None
+) -> dict[str, Any] | None:
+    """Install-gate validation and destination re-binding of a consulted DI payload.
+
+    A hit skips the whole-document analysis, never the validation. The payload
+    must be a well-formed analysis of the current contract with an ok/skipped
+    status. The cached findings carry character offsets against the concatenated
+    document text; because the key binds the text digest, a hit means the text is
+    byte-identical and those offsets remain valid. The destination-bound offset
+    map (``record_spans``) is RE-DERIVED from the current Records — installing
+    the original build's record ids would make ``project_annotations_to_records``
+    mark the analysis stale — and ``analysis_id``/``document_context_epoch`` are
+    freshly generated. ``stale`` is left for the run path's epoch check.
+    """
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    if str(parsed.get("version") or "") != str(DOCUMENT_INTELLIGENCE_VERSION):
+        return None
+    if str(parsed.get("status") or "") not in {"ok", "skipped"}:
+        return None
+    _text, record_spans = document_text_for_records(records)
+    analysis = {key: value for key, value in parsed.items() if key not in _DI_NON_CACHEABLE_FIELDS}
+    analysis["record_spans"] = record_spans
+    analysis["analysis_id"] = analysis_id
+    analysis["document_context_epoch"] = context_epoch
+    return analysis
+
+
+def _di_layer_payload_bytes(analysis: dict[str, Any]) -> bytes:
+    """Serialize the cacheable findings of a DI analysis (destination state stripped)."""
+    cacheable = {
+        key: value for key, value in analysis.items() if key not in _DI_NON_CACHEABLE_FIELDS
+    }
+    return json.dumps(cacheable, ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
+def _di_layer_model_identity(language: str) -> ModelIdentity:
+    """The row-disclosure model identity for a DI layer (§4.4).
+
+    The DI analysis is a local NLP engine computation, not a generation model;
+    the identity discloses the language-pack engine tag the layer was produced
+    under. Reuse is decided by the key's language-pack inputs.
+    """
+    code = language_code(language) or ""
+    return tag_model_identity("document-intelligence", None, _model_name(code) or "unconfigured")
+
+
 class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestWorkflowMixin, OperationsMixin, ReviewActionsMixin, EnrichmentRerunsMixin, SchemaProfileMixin, BuildSegmentationExecutionMixin, MetadataEnrichmentExecutionMixin):
     def __init__(self, repository: PdfCorpusRepository | None = None, max_workers: int = 2) -> None:
         self.repo = repository or PdfCorpusRepository()
@@ -830,6 +1102,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # analysis is one uninterruptible call and stays flat. Persistence is throttled so
             # the pass does not rewrite build.json for every record.
             report_every = max(1, total // 20)
+            # Cross-build NLP layer (I7): a repeated build of the same document reuses the
+            # candidates an earlier build already computed for this exact text, schema, and
+            # engine, instead of re-running the engine per Record. The within-build memo
+            # (``annotations_current``) is checked first; only a Record the memo cannot serve
+            # consults the shared layer. Fresh computations are collected and published as one
+            # batch after the pass (§4.2); a cancellation mid-pass publishes nothing (partial
+            # results are never layers, §4.5).
+            asset_id = str(self.repo.get_build(build_id).get("asset_id") or "")
+            nlp_layer_client = self._stage_cache_client(build_id)
+            nlp_publish_entries: list[PublishEntry] = []
             for index, record in enumerate(records, start=1):
                 if self._cancelled(build_id):
                     raise InterruptedError("Corpus build cancelled")
@@ -838,8 +1120,41 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     # last annotation: recomputing identical candidates is pure cost.
                     # This is what makes a resumed or rerun pass O(changed records).
                     annotation_results.append(record["nlp_candidates"])
+                    continue
+                code = _nlp_effective_language(record, language)
+                layer_key = _nlp_layer_key(record, asset_id, schema, language)
+                consulted = nlp_layer_client.consult("nlp_annotations", layer_key)
+                cached = (
+                    _nlp_layer_payload(consulted.payload or b"", record, schema, language)
+                    if consulted.hit
+                    else None
+                )
+                if cached is not None:
+                    record["nlp_candidates"] = cached
+                    annotation_results.append(cached)
                 else:
-                    annotation_results.append(annotate_record(record, schema, language=language))
+                    if consulted.hit:
+                        self._append_warning(
+                            build_id,
+                            "An NLP annotation layer hit for Record "
+                            f"{record.get('record_id')} failed install-gate validation; the "
+                            f"candidates were recomputed (key digest {(consulted.key_digest or '')[:12]}).",
+                        )
+                    result = annotate_record(record, schema, language=language)
+                    annotation_results.append(result)
+                    if str(result.get("status") or "") in {"ok", "skipped"}:
+                        # Only a genuine engine answer publishes; ``unavailable`` (a model
+                        # that was missing at annotation time) is never a layer (§4.5).
+                        nlp_publish_entries.append(PublishEntry(
+                            layer_key=layer_key,
+                            stage="nlp_annotations",
+                            model_identity=_nlp_layer_model_identity(code),
+                            meta={
+                                "annotation_version": str(ANNOTATION_VERSION),
+                                "asset_id": asset_id,
+                            },
+                            payload=json.dumps(result, ensure_ascii=False, sort_keys=True).encode("utf-8"),
+                        ))
                 if index == total or index % report_every == 0:
                     self._update(
                         build_id,
@@ -848,6 +1163,8 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                         document_intelligence_annotated=index,
                         document_intelligence_phase="annotating",
                     )
+            if nlp_publish_entries:
+                nlp_layer_client.publish("nlp_annotations", nlp_publish_entries)
         linguistic_annotations = annotation_run_summary(annotation_results)
         self._update(
             build_id,
@@ -856,17 +1173,45 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         )
         checkpoint_saved = False
         try:
-            analysis = analyze_document(
-                records,
-                source_document_id=str(self.repo.get_build(build_id).get("asset_id") or build_id),
-                language=language,
-                request=request,
-            )
-            # The whole-document pass is one uninterruptible NLP call. A cancel request that
-            # arrived during it is honored here, before projection and graph work is spent on
-            # an analysis the reviewer no longer wants.
-            if self._cancelled(build_id):
-                raise InterruptedError("Corpus build cancelled")
+            # Cross-build DI layer (I7): a repeated build of the same document reuses the
+            # whole-document analysis an earlier build already computed, instead of re-running
+            # the NLP pass. A hit skips the model call, never the install gate or the
+            # projection/graph tail below. Only an ok/skipped, non-stale analysis publishes;
+            # an unavailable result is never a layer (§4.5).
+            #
+            # The CONSULT is limited to a build's first DI pass (no build-local checkpoint).
+            # A build that already owns a DI checkpoint is recomputing — a rerun or a stale
+            # resume — and the "a failed rerun cannot reuse a prior success" gate (§4.5,
+            # corpus_build_manager failure-reuse rule) requires it to compute fresh and report
+            # a failure honestly; serving it from the shared layer could mask a failed
+            # recomputation with an earlier analysis. Publication is NOT gated: a recomputation
+            # that succeeds (including a build that recovered from an earlier failure) still
+            # contributes its valid analysis to the layer.
+            di_layer_key = _di_layer_key(records, request, manifest)
+            analysis: dict[str, Any] | None = None
+            if not self.repo.load_checkpoint(build_id, "document_intelligence", {}):
+                consulted = self._stage_cache_client(build_id).consult("document_intelligence", di_layer_key)
+                if consulted.hit:
+                    analysis = _di_layer_payload(consulted.payload or b"", records, analysis_id, context_epoch)
+                    if analysis is None:
+                        self._append_warning(
+                            build_id,
+                            "A Document Intelligence layer hit failed install-gate validation; the "
+                            f"analysis was recomputed (key digest {(consulted.key_digest or '')[:12]}).",
+                        )
+            di_from_layer = analysis is not None
+            if analysis is None:
+                analysis = analyze_document(
+                    records,
+                    source_document_id=str(self.repo.get_build(build_id).get("asset_id") or build_id),
+                    language=language,
+                    request=request,
+                )
+                # The whole-document pass is one uninterruptible NLP call. A cancel request that
+                # arrived during it is honored here, before projection and graph work is spent on
+                # an analysis the reviewer no longer wants.
+                if self._cancelled(build_id):
+                    raise InterruptedError("Corpus build cancelled")
             analysis["analysis_id"] = analysis_id
             analysis["document_context_epoch"] = context_epoch
             if context_epoch is None or self.repo.document_context(build_id) != context_epoch:
@@ -875,6 +1220,27 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     *(analysis.get("warnings") or []),
                     "Documentary text, source bindings, or topology changed during analysis; reanalyse the current scope.",
                 ]
+            # Publish a freshly computed analysis (never a layer hit) once it is a valid
+            # ok/skipped result that is not stale. The install gate re-derives record_spans
+            # from the consuming build's Records, so the cached payload carries only the
+            # document-level findings (§4.7 destination-state exclusion).
+            if (
+                not di_from_layer
+                and str(analysis.get("status") or "") in {"ok", "skipped"}
+                and not analysis.get("stale")
+            ):
+                configuration = analysis.get("configuration") if isinstance(analysis.get("configuration"), dict) else {}
+                self._stage_cache_client(build_id).publish("document_intelligence", [PublishEntry(
+                    layer_key=di_layer_key,
+                    stage="document_intelligence",
+                    model_identity=_di_layer_model_identity(language),
+                    meta={
+                        "document_intelligence_version": str(DOCUMENT_INTELLIGENCE_VERSION),
+                        "profile": str(analysis.get("profile") or ""),
+                        "language": str(configuration.get("language") or ""),
+                    },
+                    payload=_di_layer_payload_bytes(analysis),
+                )])
             projection_counts = project_annotations_to_records(records, analysis)
             self.repo.save_checkpoint(build_id, "document_intelligence", analysis)
             checkpoint_saved = True
