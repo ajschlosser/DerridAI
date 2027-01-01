@@ -32,7 +32,12 @@ from typing import TYPE_CHECKING, Any
 from ..concurrency import provider_limit
 from ..language_segmentation import profile_metadata
 from ..pipelines.corpus_segmentation import SEGMENTATION_FEATURE, SegmentationSession
-from .corpus_llm_helpers import _generation_options, _provider_roles, _stage_limits
+from .corpus_llm_helpers import (
+    _generation_options,
+    _llm_config,
+    _provider_roles,
+    _stage_limits,
+)
 from .corpus_models import (
     SEGMENTATION_PROMPT_VERSION,
     BoundaryAuditResponseModel,
@@ -48,6 +53,18 @@ from .corpus_segmentation import (
     _normalize_topology,
     _record_sizing_policy,
 )
+from .stage_cache import (
+    LayerKeyRequest,
+    ModelIdentity,
+    PublishEntry,
+    build_layer_key,
+    tag_model_identity,
+)
+
+# The boundary stage's response-contract identity (plan §4.3): the schema name
+# the provider call declares, and the response model that validates it. Both
+# are key inputs — a contract change is a miss, never a reinterpretation.
+_BOUNDARY_RESPONSE_SCHEMA = "derridai_boundary_batch_v6"
 
 
 def _manifest_prompt_context(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -103,6 +120,154 @@ def _stable_pipeline_identity(request: dict[str, Any]) -> dict[str, Any] | None:
         }
     except Exception:  # noqa: BLE001 - an unavailable pipeline is a runtime state, reported as failure below
         return None
+
+
+def _boundary_layer_identity(request: dict[str, Any]) -> ModelIdentity:
+    """The resolved tag-level model identity of the boundary call (§4.4).
+
+    The identity binds the RESOLVED provider/model (the model the call would
+    actually use through ``default_model``), not raw request spellings, so two
+    configurations that resolve to the same model share a layer. Digest
+    discovery is not landed: the identity is tag-level and reuse carries the
+    recorded limitation (§4.4 rule 3).
+    """
+    provider, model, base_url, _api_key, _generation = _llm_config(request)
+    return tag_model_identity(
+        provider,
+        base_url,
+        model,
+        provider_profile_id=str(request.get("provider_profile_id") or ""),
+        model_version=str(request.get("model_version") or ""),
+    )
+
+
+def _boundary_provider_role_blocks(request: dict[str, Any]) -> list[dict[str, str]]:
+    """The resolved provider blocks of every role the chain configures.
+
+    A decision may be answered by the review role after escalation, so the key
+    binds every role the chain configures: two builds with different review
+    providers compute under different responder sets and must not share a
+    layer. The primary identity in ``model_identity`` stays the publisher's
+    established identity.
+    """
+    blocks: list[dict[str, str]] = []
+    reviewer = request.get("_review_provider")
+    for role in sorted(_provider_roles(request)):
+        config = reviewer if role == "review" and isinstance(reviewer, dict) else request
+        provider, model, base_url, _api_key, _generation = _llm_config(config)
+        blocks.append({
+            "role": role,
+            "provider": provider,
+            "model": model,
+            "base_url": str(base_url or ""),
+        })
+    return blocks
+
+
+def _boundary_layer_key(
+    candidate: dict[str, Any],
+    left: dict[str, Any],
+    right: dict[str, Any],
+    request: dict[str, Any],
+    manifest: dict[str, Any] | None,
+    *,
+    boundary_dimensions: tuple[str, ...],
+    profile: dict[str, Any],
+    pipeline: dict[str, Any],
+) -> str:
+    """One transition's cross-build layer key (plan §4.3, boundary set).
+
+    The per-transition superset of the within-build fingerprint: prompt
+    version, both blocks' ids and rendered text/language, manifest context,
+    the profile's effective boundary dimensions and id/version, candidate
+    signals, the response contract (schema name + response-model identity),
+    the stage limits actually used, the FULL generation dump, the resolved
+    provider role blocks, and the pipeline certification. Batch composition,
+    sibling transitions, and the confidence threshold are deliberate
+    non-dependencies: the sibling-sensitivity gate (I6) resolved them as
+    transport and acceptance-time concerns (§4.3). Text digests bind the
+    RENDERED windows — what the computation actually sees — while the
+    within-build fingerprint keeps its own semantics unchanged.
+    """
+    limits = _stage_limits(request)
+    manifest_context = _manifest_prompt_context(manifest or {})
+    # Mirror the prompt's language resolution exactly (raw manifest language
+    # as the fallback); the prompt renders an empty language as "unknown", so
+    # the key binds the rendered value and two raw spellings that render
+    # identically share a key.
+    fallback_language = (manifest or {}).get("language")
+    left_language = str(left.get("thread_language") or fallback_language or "").strip() or "unknown"
+    right_language = str(right.get("thread_language") or fallback_language or "").strip() or "unknown"
+    inputs: dict[str, Any] = {
+        "left_block_id": str(left.get("block_id") or ""),
+        "left_text_sha256": hashlib.sha256(str(left.get("text") or "")[-3200:].encode("utf-8")).hexdigest(),
+        "left_language": left_language,
+        "right_block_id": str(right.get("block_id") or ""),
+        "right_text_sha256": hashlib.sha256(str(right.get("text") or "")[:3200].encode("utf-8")).hexdigest(),
+        "right_language": right_language,
+        "manifest_context": manifest_context,
+        "boundary_dimensions": list(boundary_dimensions),
+        "profile_id": str(profile.get("id") or ""),
+        "profile_version": str(profile.get("version") or ""),
+        "candidate_signals": [str(item) for item in (candidate.get("signals") or [])],
+        "response_model": f"{BoundaryBatchResponseModel.__module__}.{BoundaryBatchResponseModel.__qualname__}",
+        "stage_limits": {"segmentation_num_predict": int(limits["segmentation_num_predict"])},
+        "generation": _generation_options(request).model_dump(mode="json"),
+        "provider_roles": _boundary_provider_role_blocks(request),
+    }
+    # The pipeline certification binds as strings: the resolved pipeline's
+    # version is an int, and the key derivation requires named, string values
+    # so the canonical form stays unambiguous. Stringifying is lossless for
+    # the certification's comparison semantics.
+    return build_layer_key(
+        LayerKeyRequest(
+            stage="boundary",
+            contract_versions={
+                "segmentation_prompt": SEGMENTATION_PROMPT_VERSION,
+                "boundary_response_schema": _BOUNDARY_RESPONSE_SCHEMA,
+            },
+            inputs=inputs,
+            model_identity=_boundary_layer_identity(request),
+            pipeline={key: str(value) for key, value in pipeline.items()},
+        )
+    )
+
+
+def _boundary_layer_pair(payload: bytes, candidate: dict[str, Any]) -> dict[str, Any] | None:
+    """Install-gate validation of a consulted boundary layer payload (§4.6).
+
+    A hit skips the model call, never the validation: the payload must parse,
+    carry the current response contract's decision vocabulary, bind to this
+    candidate's seam, and normalize to the pair shape the checkpoint path
+    installs. Anything else is a safe miss — the caller re-asks the
+    transition.
+    """
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    after = str(parsed.get("after_block_id") or "")
+    if after != str(candidate.get("after_block_id") or ""):
+        return None
+    decision = str(parsed.get("decision") or "")
+    if decision not in {"split", "keep"}:
+        return None
+    try:
+        confidence = max(0.0, min(1.0, float(parsed.get("confidence") or 0)))
+    except (TypeError, ValueError):
+        return None
+    changes = parsed.get("changes") or []
+    if not isinstance(changes, list):
+        return None
+    return {
+        "after_block_id": after,
+        "decision": decision,
+        "confidence": confidence,
+        "changes": [str(item) for item in changes],
+        "source": "local_batch_classifier",
+    }
 
 
 def _boundary_chunk_entries(
@@ -203,6 +368,7 @@ class BuildSegmentationExecutionMixin:
         def _chat_json(self, request: dict[str, Any], prompt: str, *, response_model: type[Any], max_tokens: int = ..., schema_name: str = ..., attempts: int = ..., build_id: str = ..., roles: tuple[str, ...] = ..., escalated: bool = ...) -> dict[str, Any]: ...
         def _increment_metric(self, build_id: str, key: str, amount: int = 1) -> None: ...
         def _profile_for(self, build_id: str) -> dict[str, Any]: ...
+        def _stage_cache_client(self, build_id: str) -> Any: ...
         def _update(self, build_id: str, **changes: Any) -> dict[str, Any]: ...
 
     def _boundary_cache_fingerprint(
@@ -225,6 +391,97 @@ class BuildSegmentationExecutionMixin:
             "top_k": generation.top_k, "seed": generation.seed,
         }
         return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+    def _consult_boundary_layer(
+        self,
+        candidate: dict[str, Any],
+        left: dict[str, Any],
+        right: dict[str, Any],
+        request: dict[str, Any],
+        manifest: dict[str, Any] | None,
+        *,
+        boundary_dimensions: tuple[str, ...],
+        profile: dict[str, Any],
+        pipeline: dict[str, Any],
+        build_id: str,
+    ) -> dict[str, Any] | None:
+        """Cross-build layer consult for one pending transition (I6, plan §4.5).
+
+        Returns the validated pair to install, or None when the transition
+        must be asked. The client owns the discipline: a scratch build
+        bypasses the read entirely (zero store reads), store failures degrade
+        to warned misses, and hit/miss accounting rides the build's ledger.
+        The install gate re-validates the payload (§4.6): a corrupt or
+        foreign payload is a visible safe miss, and the candidate is re-asked.
+        """
+        client = self._stage_cache_client(build_id)
+        layer_key = _boundary_layer_key(
+            candidate, left, right, request, manifest,
+            boundary_dimensions=boundary_dimensions, profile=profile, pipeline=pipeline,
+        )
+        result = client.consult("boundary", layer_key, current_identity=_boundary_layer_identity(request))
+        if not result.hit:
+            return None
+        pair = _boundary_layer_pair(result.payload or b"", candidate)
+        if pair is None:
+            self._append_warning(
+                build_id,
+                f"A boundary layer hit for seam {candidate.get('after_block_id')} failed install-gate "
+                f"validation; the transition was re-asked (key digest {(result.key_digest or '')[:12]}).",
+            )
+            return None
+        return pair
+
+
+    def _publish_boundary_layer(
+        self,
+        chunk: list[tuple[dict[str, Any], str]],
+        results: dict[str, dict[str, Any]],
+        failure: str | None,
+        blocks: list[dict[str, Any]],
+        request: dict[str, Any],
+        manifest: dict[str, Any],
+        *,
+        boundary_dimensions: tuple[str, ...],
+        profile: dict[str, Any],
+        pipeline: dict[str, Any] | None,
+        build_id: str,
+    ) -> None:
+        """Publish one chunk's validated adjudications as cross-build layers.
+
+        Only the model's answers publish (§4.5): a failed call (empty results)
+        and an omitted transition's deterministic KEEP fallback are never
+        layers. The client owns the rest — a scratch build still publishes
+        its own validated results (decision 2), publication failures degrade
+        to a visible skip, and first-valid-publisher-wins keeps an existing
+        row against a concurrent publisher (§4.11).
+        """
+        if failure or pipeline is None or not results:
+            return
+        identity = _boundary_layer_identity(request)
+        entries: list[PublishEntry] = []
+        for candidate, _fingerprint in chunk:
+            bid = str(candidate.get("after_block_id") or "")
+            pair = results.get(bid)
+            if pair is None:
+                # Omitted: the deterministic fallback is not an adjudication.
+                continue
+            i = int(candidate["index"])
+            layer_key = _boundary_layer_key(
+                candidate, blocks[i], blocks[i + 1], request, manifest,
+                boundary_dimensions=boundary_dimensions, profile=profile, pipeline=pipeline,
+            )
+            entries.append(PublishEntry(
+                layer_key=layer_key,
+                stage="boundary",
+                model_identity=identity,
+                meta={"response_schema": _BOUNDARY_RESPONSE_SCHEMA, "prompt_version": SEGMENTATION_PROMPT_VERSION},
+                payload=json.dumps(pair, ensure_ascii=False, sort_keys=True).encode("utf-8"),
+            ))
+        if not entries:
+            return
+        self._stage_cache_client(build_id).publish("boundary", entries)
 
 
     def _boundary_call(
@@ -302,7 +559,7 @@ When document_author is present, use it only as source-document authorship conte
 Return one compact decision per transition using its exact left-hand block ID in `after`. Do not return prose or source text."""
         limits=_stage_limits(request)
         try:
-            result=self._boundary_call(session,request,prompt,response_model=BoundaryBatchResponseModel,max_tokens=min(limits["segmentation_num_predict"],1400),schema_name="derridai_boundary_batch_v6",build_id=build_id)
+            result=self._boundary_call(session,request,prompt,response_model=BoundaryBatchResponseModel,max_tokens=min(limits["segmentation_num_predict"],1400),schema_name=_BOUNDARY_RESPONSE_SCHEMA,build_id=build_id)
         except InterruptedError:
             raise
         except Exception as exc:
@@ -623,6 +880,7 @@ Return one decision for the exact boundary id. `signals` should contain compact 
         # established) are never reused: they join the pending set on this pass
         # (subject to the budget below).
         current_pipeline=_stable_pipeline_identity(request)
+        boundary_dimensions=segmentation_dimensions_for_profile(profile)
         pending=[]
         for candidate in llm_candidates:
             i=int(candidate["index"])
@@ -637,8 +895,30 @@ Return one decision for the exact boundary id. `signals` should contain compact 
                 if pair.get("decision")=="split" and float(pair.get("confidence") or 0)>=threshold:
                     accepted.append({**candidate,**pair,"source":"cached_local_classifier"}); llm_split_count+=1
                 else: llm_keep_count+=1
-            else:
-                pending.append((candidate,fingerprint))
+                continue
+            # Cross-build layer consult (I6). When this pass cannot resolve
+            # the pipeline, no equivalence can be established, so the layer
+            # is never consulted against an unverifiable certification: the
+            # transition joins pending and becomes its visible failure below.
+            if current_pipeline is not None:
+                layer_pair=self._consult_boundary_layer(
+                    candidate,left,right,request,manifest,
+                    boundary_dimensions=boundary_dimensions,profile=profile,
+                    pipeline=current_pipeline,build_id=build_id,
+                )
+                if layer_pair is not None:
+                    # A layer hit installs through the same acceptance path as
+                    # a cached local decision (split only at or above the
+                    # confidence threshold), with a distinct source marker so
+                    # the two reuse sources stay distinguishable. Layer hits
+                    # are NOT written into the build-local checkpoint: the
+                    # checkpoint binds this build's own resume semantics, and
+                    # the layer is the cross-build source.
+                    if layer_pair.get("decision")=="split" and float(layer_pair.get("confidence") or 0)>=threshold:
+                        accepted.append({**candidate,**layer_pair,"source":"cross_build_layer_classifier"}); llm_split_count+=1
+                    else: llm_keep_count+=1
+                    continue
+            pending.append((candidate,fingerprint))
 
         completed=len(llm_candidates)-len(pending)
         # One pipeline trace for the pass's batch calls. Without a resolvable pipeline no
@@ -674,7 +954,7 @@ Return one decision for the exact boundary id. `signals` should contain compact 
                     request,
                     build_id,
                     session=session,
-                    boundary_dimensions=segmentation_dimensions_for_profile(profile),
+                    boundary_dimensions=boundary_dimensions,
                 )
                 # Commit on arrival: this chunk's decisions become durable as soon
                 # as its call completes, not after every chunk has been collected.
@@ -692,6 +972,18 @@ Return one decision for the exact boundary id. `signals` should contain compact 
                     return {"decisions": decisions}
 
                 self.repo.commit_checkpoint(build_id, "local_boundary_state", commit)
+                # Publish on arrival: this chunk's model adjudications become
+                # cross-build layers once they are durable locally. Only
+                # genuine model answers publish — a failed call and an omitted
+                # transition's deterministic KEEP fallback are never layers
+                # (the discipline lives in _publish_boundary_layer). A
+                # publication failure degrades to a visible skip inside the
+                # client; it never fails the chunk or the build.
+                self._publish_boundary_layer(
+                    chunk,results,failure,blocks,request,manifest,
+                    boundary_dimensions=boundary_dimensions,profile=profile,
+                    pipeline=current_pipeline,build_id=build_id,
+                )
                 return results, failure
 
             workers = min(

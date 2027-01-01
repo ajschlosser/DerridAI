@@ -260,6 +260,45 @@ def evaluate_identity_strength(
     return IDENTITY_STRENGTH_TAG_ONLY
 
 
+def tag_model_identity(
+    provider: str,
+    base_url: str | None,
+    model: str,
+    *,
+    provider_profile_id: str = "",
+    model_version: str = "",
+) -> ModelIdentity:
+    """The tag-level model identity a build can establish for a stage call (§4.4).
+
+    Binds the §4.4 rule-1 chain the caller can always establish: provider, base
+    URL, the resolved model tag, the provider profile id, and the operator's
+    model-version label when set — canonically joined, empty parts omitted. The
+    values must be the RESOLVED ones (the model the call would actually use),
+    not raw request spellings, so two configurations that resolve to the same
+    model share a key.
+
+    Digest discovery (§4.4 rule 2) is not landed: every layer publishes
+    tag-only and consults evaluate against tag-level identity, so a reuse
+    carries the recorded limitation instead of implying stronger
+    reproducibility (§4.4 rule 3). No credentials belong here or in any part
+    of the joined value.
+    """
+    value = "::".join(
+        part
+        for part in (
+            str(provider or "").strip(),
+            str(base_url or "").strip(),
+            str(model or "").strip(),
+            str(provider_profile_id or "").strip(),
+            str(model_version or "").strip(),
+        )
+        if part
+    )
+    if not value:
+        raise ValueError("A tag-level model identity needs at least a provider or a model.")
+    return ModelIdentity(strength=IDENTITY_TAG, value=value)
+
+
 @dataclass(frozen=True)
 class LayerKeyRequest:
     """One layer's computation-input identity (plan §4.1, §4.3).
