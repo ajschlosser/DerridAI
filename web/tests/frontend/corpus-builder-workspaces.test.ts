@@ -201,6 +201,32 @@ describe("workflow presentation", () => {
     expect(counts.unmapped).toBe(4);
   });
 
+  it("maps every production cache stage id to a rail group", () => {
+    // The backend publishes these stage identifiers (corpus_segmentation_execution.py,
+    // corpus_build_manager.py, corpus_metadata_enrichment_execution.py). The prefix
+    // contract must place each one in a visible rail group; drift here silently hides
+    // a stage's reused counts (the 2027-01-01 review finding: document_manifest fell
+    // into `unmapped`).
+    const counts = corpusStageCacheCounts(
+      build({
+        stage_cache: {
+          policy: "reuse",
+          stages: {
+            boundary: { hits: 1, misses: 0 },
+            document_manifest: { hits: 1, misses: 0 },
+            document_intelligence: { hits: 1, misses: 0 },
+            nlp_annotations: { hits: 1, misses: 0 },
+            metadata_family: { hits: 1, misses: 0 },
+          },
+        },
+      }),
+    );
+    expect(counts.unmapped).toBe(0);
+    expect(counts.groups.construct.reused).toBe(1);
+    expect(counts.groups.prepare.reused).toBe(1);
+    expect(counts.groups.enrich.reused).toBe(3);
+  });
+
   it("reports empty cache counts for a build that never touched the cache", () => {
     const counts = corpusStageCacheCounts(build());
     expect(counts.policy).toBe("");

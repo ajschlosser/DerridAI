@@ -549,6 +549,29 @@ def test_di_layer_payload_rejects_a_foreign_contract():
     ) is None
 
 
+def test_di_layer_payload_restamps_the_consuming_documents_identity():
+    """A reused analysis reports the consuming document, never the publishing one.
+
+    ``source_document_id`` is build-local destination state (§4.7): it must never
+    ride in the cached payload, and the install gate re-stamps it from the
+    consuming build, so the admin DI inspection endpoint cannot attribute a
+    reused analysis to the wrong document (review finding F2, 2027-01-01).
+    """
+    records = [ready_record("r1", "b1")]
+    good = {**_di_analysis(records), "source_document_id": "pdf-publisher-asset"}
+    serialized = cbm._di_layer_payload_bytes(good)
+    assert b"pdf-publisher-asset" not in serialized
+    installed = cbm._di_layer_payload(
+        serialized, records, "aid", "epoch", "pdf-consumer-asset"
+    )
+    assert installed is not None
+    assert installed["source_document_id"] == "pdf-consumer-asset"
+    # Without a supplied identity the key stays absent rather than foreign.
+    unstamped = cbm._di_layer_payload(serialized, records, "aid", "epoch")
+    assert unstamped is not None
+    assert "source_document_id" not in unstamped
+
+
 def test_nlp_layer_payload_rejects_a_foreign_payload(monkeypatch, manager):
     """The NLP install gate re-validates the cached candidates against the Record."""
     build = _new_build(manager, [ready_record("r1", "b1")])

@@ -1072,8 +1072,16 @@ def main() -> None:
                     max_workers=args.max_workers, provider=second_provider,
                 )
                 cache_dir = repo.root / "stage_cache"
+                # SQLite -wal/-shm sidecars are transient machinery, not retained
+                # storage; counting them would overstate the cache's footprint
+                # whenever a connection is still open at measurement time.
                 cache_files = (
-                    {path.name: path.stat().st_size for path in cache_dir.iterdir() if path.is_file()}
+                    {
+                        path.name: path.stat().st_size
+                        for path in cache_dir.iterdir()
+                        if path.is_file()
+                        and not path.name.endswith(("-wal", "-shm", "-journal"))
+                    }
                     if cache_dir.exists()
                     else {}
                 )

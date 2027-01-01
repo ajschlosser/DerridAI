@@ -795,8 +795,11 @@ def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manife
     ``DOCUMENT_INTELLIGENCE_VERSION``, the profile, the selected provider, the
     ``{include_events, language}`` configuration, and the language-pack identity.
     The document-context epoch is a build-local staleness signal and is never a
-    key input; asset identity rides the layer meta and the install gate, not the
-    key (so identical bytes under another asset still hit, matrix row 2).
+    key input. Asset identity is deliberately not a key input either: keys are
+    content-addressed by the text/locator digests, so identical bytes still hit
+    (matrix row 2). The analysis's document identity is build-local destination
+    state (§4.7) — it never rides in the payload or layer meta, and the install
+    gate re-stamps it from the consuming build.
     """
     text, _spans = document_text_for_records(records)
     language = str(manifest.get("language") or "")
@@ -823,14 +826,21 @@ def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manife
 
 # Fields of a DI analysis that are destination state or build-local identity: they
 # are re-derived or freshly generated at install, never cached (§4.7). The cached
-# payload carries only the document-level findings.
+# payload carries only the document-level findings. ``source_document_id`` is
+# build-local identity: a reused analysis must report the consuming document, not
+# the publishing one (the admin DI inspection endpoint reads it).
 _DI_NON_CACHEABLE_FIELDS = frozenset({
     "record_spans", "analysis_id", "document_context_epoch", "stale",
+    "source_document_id",
 })
 
 
 def _di_layer_payload(
-    payload: bytes, records: list[dict[str, Any]], analysis_id: str, context_epoch: str | None
+    payload: bytes,
+    records: list[dict[str, Any]],
+    analysis_id: str,
+    context_epoch: str | None,
+    source_document_id: str = "",
 ) -> dict[str, Any] | None:
     """Install-gate validation and destination re-binding of a consulted DI payload.
 
@@ -842,7 +852,10 @@ def _di_layer_payload(
     map (``record_spans``) is RE-DERIVED from the current Records — installing
     the original build's record ids would make ``project_annotations_to_records``
     mark the analysis stale — and ``analysis_id``/``document_context_epoch`` are
-    freshly generated. ``stale`` is left for the run path's epoch check.
+    freshly generated. ``source_document_id`` is build-local identity (§4.7):
+    when the consuming build supplies it, the analysis reports the consuming
+    document rather than the publishing one. ``stale`` is left for the run path's
+    epoch check.
     """
     try:
         parsed = json.loads(payload)
@@ -859,6 +872,8 @@ def _di_layer_payload(
     analysis["record_spans"] = record_spans
     analysis["analysis_id"] = analysis_id
     analysis["document_context_epoch"] = context_epoch
+    if source_document_id:
+        analysis["source_document_id"] = source_document_id
     return analysis
 
 
@@ -1188,11 +1203,20 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # that succeeds (including a build that recovered from an earlier failure) still
             # contributes its valid analysis to the layer.
             di_layer_key = _di_layer_key(records, request, manifest)
+            current_source_document_id = str(
+                self.repo.get_build(build_id).get("asset_id") or build_id
+            )
             analysis: dict[str, Any] | None = None
             if not self.repo.load_checkpoint(build_id, "document_intelligence", {}):
                 consulted = self._stage_cache_client(build_id).consult("document_intelligence", di_layer_key)
                 if consulted.hit:
-                    analysis = _di_layer_payload(consulted.payload or b"", records, analysis_id, context_epoch)
+                    analysis = _di_layer_payload(
+                        consulted.payload or b"",
+                        records,
+                        analysis_id,
+                        context_epoch,
+                        current_source_document_id,
+                    )
                     if analysis is None:
                         self._append_warning(
                             build_id,
@@ -1203,7 +1227,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             if analysis is None:
                 analysis = analyze_document(
                     records,
-                    source_document_id=str(self.repo.get_build(build_id).get("asset_id") or build_id),
+                    source_document_id=current_source_document_id,
                     language=language,
                     request=request,
                 )
