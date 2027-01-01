@@ -76,6 +76,8 @@ import sys  # noqa: E402
 import types  # noqa: E402
 from pathlib import Path  # noqa: E402
 
+import pytest  # noqa: E402
+
 try:
     import chromadb  # type: ignore  # noqa: F401
 except ModuleNotFoundError:
@@ -87,6 +89,14 @@ from app.corpus import corpus_builder as cb  # noqa: E402
 
 def _setup(tmp_path: Path):
     repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    # Settlement routes through the delta reconcile path, whose callback runs the
+    # document-wide validation; validation reads the asset's block projection, so
+    # the fixture gives the build a minimal real asset. (The fixture's old
+    # _rewrite_and_validate stub predated that route and is gone with it.)
+    cb._json_write(repo.asset_meta_path("a"), {
+        "asset_id": "a", "sha256": "x", "filename": "x.pdf", "page_count": 1,
+        "block_count": 0, "ocr_pages": 0, "warnings": [], "metadata": {}, "pages": [],
+    })
     build = repo.create_build({
         "asset_id": "a", "source_sha256": "x", "source_filename": "x.pdf", "source_page_count": 1, "source_block_count": 1,
         "schema_version": cb.SCHEMA_VERSION, "profile_id": cb.PROFILE_VERSION, "profile_version": 11, "app_version": APP_VERSION,
@@ -95,7 +105,6 @@ def _setup(tmp_path: Path):
     build.update(status="awaiting_review", stage="review")
     repo.save_build(build)
     manager = cb.PdfCorpusBuildManager(repo)
-    manager._rewrite_and_validate = lambda bid, records: (repo.save_records(bid, records), repo.get_build(bid))[1]
     return manager, repo, build["build_id"]
 
 
@@ -124,3 +133,55 @@ def test_hands_free_does_not_publish_unless_asked_and_only_when_nothing_is_left(
     m.run_autonomous(bid, {"autonomous": {"enabled": True, "passes": 0, "publish": True}})
     assert published == []
     assert "Not published" in " ".join(repo.get_build(bid)["autonomous_report"]["notes"])
+
+
+def test_settlement_writes_only_changed_rows_and_keeps_the_jsonl_projection_stale(tmp_path, monkeypatch):
+    """Settlement is a bounded delta write, not a whole-store rewrite (plan W4).
+
+    The full-store writer is what the delta routing removes: settlement must not
+    call save_records at all, the on-disk JSONL projection must not change, and
+    the resulting divergence must stay visible through the dirty flag until an
+    explicit refresh (publish) completes it. The settled Record is committed.
+    """
+    m, repo, bid = _setup(tmp_path)
+    repo.save_records(bid, [
+        {"record_id": "good", "text": "t", "discourse_role": "assertion", "region_type": "main_text", "primary_text": True,
+         "metadata_field_status": {"stance": unresolved(0.9), "discourse_role": {"status": "model_inferred"}, "region_type": {"status": "deterministic"}, "primary_text": {"status": "deterministic"}}},
+        {"record_id": "hopeless", "text": "t", "discourse_role": "assertion", "metadata_field_status": {"target": {"status": "unresolved", "method": "llm", "reason_code": "ambiguous"}}},
+    ])
+    jsonl_path = repo.build_records_path(bid)
+    before_bytes = jsonl_path.read_bytes()
+    monkeypatch.setattr(repo, "save_records", lambda *a, **k: pytest.fail("settlement replaced the whole record store"))
+    report = m.run_autonomous(bid, {"model": "", "autonomous": {"enabled": True, "passes": 0}})
+    assert report["accepted"] == 1
+    assert jsonl_path.read_bytes() == before_bytes  # the projection was not rewritten
+    assert (repo.get_build(bid).get("records_projection") or {}).get("dirty") is True
+    saved = {r["record_id"]: r for r in repo.load_records(bid)}
+    assert saved["good"]["accepted"] is True
+
+
+def test_settlement_summary_agrees_with_publication_time_recomputation(tmp_path):
+    """The summary the reviewer saw after settlement equals the publication recomputation.
+
+    A delta route can drift: validation derives the build aggregates from the full
+    row list, so a routing that validated or persisted only the settled subset
+    would report aggregates over that subset — record counts and review counts
+    computed over a fragment of the corpus. The publication-time recomputation
+    derives them from the persisted rows; this test pins the two together.
+    """
+    m, repo, bid = _setup(tmp_path)
+    repo.save_records(bid, [
+        {"record_id": "good", "text": "t", "discourse_role": "assertion", "region_type": "main_text", "primary_text": True,
+         "metadata_field_status": {"stance": unresolved(0.9), "discourse_role": {"status": "model_inferred"}, "region_type": {"status": "deterministic"}, "primary_text": {"status": "deterministic"}}},
+        {"record_id": "hopeless", "text": "t", "discourse_role": "assertion", "metadata_field_status": {"target": {"status": "unresolved", "method": "llm", "reason_code": "ambiguous"}}},
+        {"record_id": "stale_touched", "text": "t", "human_touched_fields": ["stance"],
+         "metadata_field_status": {"stance": unresolved(0.9)}},
+    ])
+    report = m.run_autonomous(bid, {"model": "", "autonomous": {"enabled": True, "passes": 0}})
+    settled = repo.get_build(bid)
+    recomputed = m.reconcile_review_state(bid)
+    for key in ("record_count", "accepted_count", "rejected_count", "needs_review_count", "metadata_completed"):
+        assert settled.get(key) == recomputed.get(key), key
+    persisted = repo.load_records(bid)
+    assert report["accepted"] == sum(1 for r in persisted if r.get("accepted_by") == "autonomous")
+    assert settled.get("accepted_count") == sum(1 for r in persisted if str(r.get("review_disposition") or "") == "accepted")

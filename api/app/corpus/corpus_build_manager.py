@@ -42,6 +42,7 @@ import time
 import uuid
 import zipfile
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -260,9 +261,63 @@ from .corpus_text_cleanup import (
     TEXT_CLEANUP_RULES,
     apply_automatic_text_cleanup,
 )
+from .stage_cache import POLICY_REUSE, StageCacheClient, get_stage_store
 
 PUBLICATION_SCHEMA_VERSION = "derridai-corpus-jsonl-v1"
 logger = logging.getLogger(__name__)
+
+# Telemetry coalescing (plan §7 W1, increment I3 stage 2). build.json is rewritten
+# wholesale on nearly every build-path event; the plan splits those writes into a
+# synchronous class (warnings, stage/workflow transitions, cancel/pause
+# acknowledgment, resume-critical fields, milestones, terminal state — visible
+# failure and durable-state semantics ride on them) and a bufferable class
+# (disposable progress and recoverable counters — understating them by at most one
+# flush interval on a crash is an accepted trade).
+#
+# The allowlist below is deliberately closed: any key not listed here (including
+# dynamic keys from `**updates`-style call sites) routes synchronously, so a
+# misclassification costs a write, never a silently buffered synchronous field.
+# Every listed field was verified display-only or telemetry-only: no control-flow
+# reader consumes them (workflow derivations recompute at each write, after the
+# buffered values are applied, so disk always holds a consistent pair).
+_BUFFERABLE_BUILD_FIELDS = frozenset({
+    "progress",
+    "preparation_merge_total",
+    "preparation_merge_completed",
+    "document_intelligence_total",
+    "document_intelligence_annotated",
+    "document_intelligence_phase",
+    "boundary_candidates_completed",
+    "boundary_candidate_count",
+    "metadata_last_progress_at",
+    "metadata_enriched_count",
+    "metadata_enrichment_total",
+    "metadata_total",
+    "metadata_concurrency",
+    "metadata_recovery_pending",
+    "metadata_recovery_wait_seconds",
+})
+# Deliberately NOT bufferable, although they look like counters: the
+# metadata_tasks_* bucket counters and metadata_active_tasks list are computed
+# as absolute values from unlocked disk reads inside the family-checkpoint
+# callbacks (_persist_build_metadata_stage), which rely on their own previous
+# write being durable before the next callback reads (read-your-writes).
+# Buffering them would let a later callback compute from a stale value and
+# lose the earlier transition (last-write-wins would overwrite it). The
+# plan's bufferable reference for "metadata task counters" is the per-record
+# completion update (metadata_enriched_count & co.), which computes from
+# loop-local values and is safe; the bucket counters stay synchronous.
+
+# Build statuses whose write ends the run. A flush landing after one of them
+# discards the buffer: terminal states win, and metric increments from attempts
+# completing after the terminal write are an explicitly accepted drop (plan §7
+# W1 post-terminal counter policy).
+_TERMINAL_BUILD_STATUSES = frozenset({"cancelled", "failed", "interrupted", "awaiting_review"})
+
+# While bufferable-only updates accumulate, a manager-owned periodic timer flushes
+# them at this cadence. The frontend re-fetches at >=700 ms intervals plus a 30 s
+# reconcile, so a ~2 s progress cadence is invisible to reviewers (plan §7 W1).
+_TELEMETRY_FLUSH_INTERVAL_SECONDS = 2.0
 
 
 
@@ -393,6 +448,20 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # Per-build LLM trace journal counters (event count, byte count, start count) so
         # appends stay O(1) and the retention caps bind without reading the journal.
         self._llm_trace_stats: dict[str, dict[str, Any]] = {}
+        # Per-build telemetry buffer (plan §7 W1): bufferable-class field values and
+        # llm_metrics deltas wait here between flushes instead of rewriting build.json
+        # on every tick. Entries live under the manager lock, are discarded at terminal
+        # state and on build discard, and never cross builds. "since" is the monotonic
+        # time of the first buffered store, which bounds the periodic flush cadence.
+        self._telemetry_buffers: dict[str, dict[str, Any]] = {}
+        self._telemetry_flush_interval = _TELEMETRY_FLUSH_INTERVAL_SECONDS
+        self._telemetry_timer: threading.Thread | None = None
+        self._telemetry_timer_stop = threading.Event()
+        # Per-build Corpus Builder stage-cache clients (§4.9): created lazily the
+        # first time a build touches the cache machinery, closed at the build's
+        # terminal boundary (access flush + the bounded summary fold into
+        # build.json). The dict therefore holds only in-flight builds.
+        self._stage_cache_clients: dict[str, StageCacheClient] = {}
         self._loaded_models_cache: tuple[float, str, set[str]] = (0.0, "", set())
         self._provider_epoch: dict[str, int] = {}  # bumped whenever a build's provider is switched, so a running pass can notice
         self._mark_interrupted()
@@ -1276,58 +1345,273 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # worker's metric, progress, or recovery flag.
         with self._lock, self.repo._lock:
             build = self.repo.get_build(build_id)
-            prior_stage = str(build.get("stage") or "")
-            prior_status = str(build.get("status") or "")
-            stage = changes.get("stage")
-            progress = changes.get("progress")
-            if stage is not None:
-                build["stage"] = stage
-            if progress is not None:
-                build["progress"] = max(0.0, min(1.0, float(progress)))
-            build.update(changes)
-            # Once cancellation is acknowledged, ordinary worker progress must
-            # not visually erase the cancelling state while in-flight work
-            # unwinds. Terminal cancellation/failure updates still replace it.
-            if (
-                build.get("cancel_requested")
-                and str(build.get("status") or "") in {"queued", "running"}
-                and str(build.get("stage") or "") not in {"cancelled", "paused"}
-            ):
-                build["stage"] = "cancelling"
-            current_stage = str(build.get("stage") or "")
-            current_status = str(build.get("status") or "")
-            if current_stage != prior_stage or current_status != prior_status:
-                events = list(build.get("build_events") or [])
-                events.append({
-                    "at": iso_now(),
-                    "stage": current_stage,
-                    "status": current_status,
-                    "progress": round(float(build.get("progress") or 0.0), 4),
-                })
-                build["build_events"] = events[-120:]
-            self._refresh_workflow_fields(build)
-            self.repo.save_build(build)
-            return build
+            if self._route_to_telemetry_buffer_locked(build_id, build, changes):
+                return build
+            # A synchronous-class write folds any buffered telemetry into the same
+            # write (plan §7 W1: the flush folds into it), so a stage transition
+            # or warning never lands behind older buffered progress.
+            self._fold_telemetry_buffer(build_id, build)
+            return self._commit_build_change_locked(build_id, build, changes)
 
+    def _commit_build_change_locked(self, build_id: str, build: dict[str, Any], changes: dict[str, Any]) -> dict[str, Any]:
+        """Apply `changes` to an already-read build and persist it.
+
+        The caller holds the manager and repository locks across read and write.
+        Shared by the synchronous `_update` path and the telemetry flush so both
+        honor the same cancelling guard, build-event log, and workflow refresh.
+        """
+        prior_stage = str(build.get("stage") or "")
+        prior_status = str(build.get("status") or "")
+        stage = changes.get("stage")
+        progress = changes.get("progress")
+        if stage is not None:
+            build["stage"] = stage
+        if progress is not None:
+            build["progress"] = max(0.0, min(1.0, float(progress)))
+        build.update(changes)
+        # Once cancellation is acknowledged, ordinary worker progress must
+        # not visually erase the cancelling state while in-flight work
+        # unwinds. Terminal cancellation/failure updates still replace it.
+        if (
+            build.get("cancel_requested")
+            and str(build.get("status") or "") in {"queued", "running"}
+            and str(build.get("stage") or "") not in {"cancelled", "paused"}
+        ):
+            build["stage"] = "cancelling"
+        current_stage = str(build.get("stage") or "")
+        current_status = str(build.get("status") or "")
+        if current_stage != prior_stage or current_status != prior_status:
+            events = list(build.get("build_events") or [])
+            events.append({
+                "at": iso_now(),
+                "stage": current_stage,
+                "status": current_status,
+                "progress": round(float(build.get("progress") or 0.0), 4),
+            })
+            build["build_events"] = events[-120:]
+        self._refresh_workflow_fields(build)
+        self.repo.save_build(build)
+        return build
+
+    def _route_to_telemetry_buffer_locked(self, build_id: str, build: dict[str, Any], changes: dict[str, Any]) -> bool:
+        """Buffer a bufferable-only update instead of rewriting build.json.
+
+        The caller holds the manager and repository locks. Returns True when the
+        call was buffered — `build` was then mutated into the would-be view and
+        the caller must not write it. Routing is per call: any synchronous-class
+        or unknown key, or a real stage/status transition, makes the whole call
+        synchronous. A stage/status key equal to the on-disk value is a no-op:
+        it is dropped rather than buffered, so a late flush can never resurrect
+        a superseded or pre-cancel stage.
+        """
+        if not changes:
+            return False
+        buffered: dict[str, Any] = {}
+        for key, value in changes.items():
+            if key in ("stage", "status"):
+                if value == build.get(key):
+                    continue  # a no-op transition: not a stage change, and not bufferable
+                return False  # a real transition is a synchronous-class write
+            if key not in _BUFFERABLE_BUILD_FIELDS:
+                return False  # unknown or synchronous-class key: the conservative default
+            buffered[key] = value
+        if not buffered:
+            return False  # every key was a no-op: keep the existing write behavior
+        entry: dict[str, Any] = self._telemetry_buffers.get(build_id)
+        if entry is None:
+            entry = {"fields": {}, "metrics": {}, "since": time.monotonic()}
+            self._telemetry_buffers[build_id] = entry
+        for key, value in buffered.items():
+            if key == "progress":
+                entry["fields"][key] = max(0.0, min(1.0, float(value)))
+            else:
+                entry["fields"][key] = value
+        # The returned view matches what _update returns on the synchronous path:
+        # the changes applied, the cancelling guard honored, and the workflow
+        # fields recomputed — without a disk write.
+        build.update(changes)
+        if "progress" in changes:
+            build["progress"] = max(0.0, min(1.0, float(changes["progress"])))
+        if (
+            build.get("cancel_requested")
+            and str(build.get("status") or "") in {"queued", "running"}
+            and str(build.get("stage") or "") not in {"cancelled", "paused"}
+        ):
+            build["stage"] = "cancelling"
+        self._refresh_workflow_fields(build)
+        self._ensure_telemetry_timer_locked()
+        return True
+
+    def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool:
+        """Apply and clear this build's buffered telemetry into `build`, in memory.
+
+        Takes the manager lock itself (safe to call from writers that already
+        hold it: the lock is reentrant). The caller owns `build` — freshly read
+        under the double lock — and decides whether to write it. Field values
+        are last-write-wins; llm_metrics deltas merge additively into the
+        on-disk counters, so concurrent increments never lose each other.
+        Returns whether anything was folded.
+        """
+        with self._lock:
+            entry = self._telemetry_buffers.pop(build_id, None)
+        if not entry:
+            return False
+        for key, value in (entry.get("fields") or {}).items():
+            if key == "progress":
+                build["progress"] = max(0.0, min(1.0, float(value)))
+            else:
+                build[key] = value
+        metrics_delta = entry.get("metrics") or {}
+        if metrics_delta:
+            metrics = dict(build.get("llm_metrics") or {})
+            for key, delta in metrics_delta.items():
+                metrics[key] = int(metrics.get(key) or 0) + int(delta)
+            build["llm_metrics"] = metrics
+        return True
+
+    def _discard_telemetry_buffer(self, build_id: str) -> None:
+        """Drop a build's pending telemetry (build end and build discard)."""
+        with self._lock:
+            self._telemetry_buffers.pop(build_id, None)
+
+    def _flush_telemetry_buffer(self, build_id: str) -> bool:
+        """Land a build's buffered telemetry in one durable write.
+
+        Re-reads from disk under the manager+repository double lock — a design
+        requirement, not an option: a flush holding a stale snapshot would lose
+        records_projection or acknowledgment writes that landed since the buffer
+        was stored. A missing build drops the buffer; a terminal status discards
+        it, because terminal states win and post-terminal counter drops are the
+        plan's accepted policy.
+        """
+        with self._lock, self.repo._lock:
+            try:
+                build = self.repo.get_build(build_id)
+            except Exception:
+                self._telemetry_buffers.pop(build_id, None)
+                return False
+            if not self._telemetry_buffers.get(build_id):
+                return False
+            if str(build.get("status") or "") in _TERMINAL_BUILD_STATUSES:
+                self._telemetry_buffers.pop(build_id, None)
+                return False
+            self._fold_telemetry_buffer(build_id, build)
+            self._commit_build_change_locked(build_id, build, {})
+            return True
+
+    def _ensure_telemetry_timer_locked(self) -> None:
+        """Start the flush timer on the first buffered store. Caller holds the manager lock.
+
+        The thread is a daemon: the manager has no process-shutdown hook, and a
+        daemon never blocks interpreter exit. It exits on its own once the buffer
+        map is empty (build end, build discard, and folds all empty it), and a
+        later store restarts it. The idle-exit check and its None assignment run
+        under the manager lock together with the store path's liveness check, so
+        a store can never be orphaned by a thread exiting underneath it.
+        """
+        thread = self._telemetry_timer
+        if thread is not None and thread.is_alive():
+            return
+        self._telemetry_timer_stop.clear()
+        thread = threading.Thread(
+            target=self._telemetry_timer_loop,
+            name="pdf-corpus-telemetry-flush",
+            daemon=True,
+        )
+        self._telemetry_timer = thread
+        thread.start()
+
+    def _telemetry_timer_loop(self) -> None:
+        while not self._telemetry_timer_stop.wait(self._telemetry_flush_interval):
+            self._flush_due_telemetry()
+            with self._lock:
+                if not self._telemetry_buffers:
+                    self._telemetry_timer = None
+                    return
+
+    def _flush_due_telemetry(self) -> None:
+        """Flush every build whose buffer has been pending for at least one interval."""
+        now = time.monotonic()
+        with self._lock:
+            due = [
+                build_id
+                for build_id, entry in self._telemetry_buffers.items()
+                if now - float(entry.get("since") or 0.0) >= self._telemetry_flush_interval
+            ]
+        for build_id in due:
+            self._flush_telemetry_buffer(build_id)
 
     def _append_warning(self, build_id: str, message: str) -> None:
         with self._lock, self.repo._lock:
             build = self.repo.get_build(build_id)
+            # A warning is a synchronous-class write (CORE-ID-014 visibility):
+            # fold buffered telemetry into it so the warning never lands behind
+            # older progress.
+            self._fold_telemetry_buffer(build_id, build)
             warnings = list(build.get("warnings") or [])
             if message not in warnings:
                 warnings.append(message)
             build["warnings"] = warnings[-100:]
             self.repo.save_build(build)
 
+    def _stage_cache_client(self, build_id: str) -> StageCacheClient:
+        """The per-build stage-cache client, created on first touch (§4.9).
+
+        The policy is the build's persisted ``stage_cache_policy`` (reuse is
+        the default); cache warnings ride the established ``_append_warning``
+        channel (§4.8), so they stay visible to reviewers and travel with
+        publications via ``provenance_warnings`` like every other build
+        warning.
+        """
+        with self._lock:
+            client = self._stage_cache_clients.get(build_id)
+            if client is None:
+                build = self.repo.get_build(build_id)
+                policy = str(build.get("stage_cache_policy") or POLICY_REUSE)
+                client = StageCacheClient(
+                    get_stage_store(self.repo.root),
+                    build_id=build_id,
+                    policy=policy,
+                    warn=lambda message: self._append_warning(build_id, message),
+                )
+                self._stage_cache_clients[build_id] = client
+            return client
+
+    def _close_stage_cache(self, build_id: str) -> None:
+        """Close a build's stage-cache participation at its terminal boundary (§4.9, §6).
+
+        Flushes the batched access ledger (the build-end flush), folds the
+        bounded visibility summary into build.json, and drops the client so the
+        registry holds only in-flight builds. A build that never touched the
+        cache machinery has no client and therefore no block: existing builds
+        are unaffected. The block is operational telemetry — it never enters
+        Records or publication payloads (PUB-ID-004).
+        """
+        with self._lock:
+            client = self._stage_cache_clients.pop(build_id, None)
+        if client is None:
+            return
+        client.flush_access()
+        self._update(build_id, stage_cache=client.summary())
+
     def _increment_metric(self, build_id: str, key: str, amount: int = 1) -> None:
         if not build_id:
             return
-        with self._lock, self.repo._lock:
-            build = self.repo.get_build(build_id)
-            metrics = dict(build.get("llm_metrics") or {})
+        # llm_metrics keys are recoverable telemetry counters (plan §7 W1):
+        # buffer the delta additively instead of rewriting build.json per
+        # attempt. The buffer is manager-only state, so this needs no disk read
+        # and no repository lock; the flush merges deltas into the on-disk
+        # counters. Unlike the old read-modify-write, a missing build no longer
+        # raises here — the delta waits in the buffer and the flush drops it
+        # together with the build.
+        with self._lock:
+            entry: dict[str, Any] = self._telemetry_buffers.get(build_id)
+            if entry is None:
+                entry = {"fields": {}, "metrics": {}, "since": time.monotonic()}
+                self._telemetry_buffers[build_id] = entry
+            metrics = entry["metrics"]
             metrics[key] = int(metrics.get(key) or 0) + int(amount)
-            build["llm_metrics"] = metrics
-            self.repo.save_build(build)
+            self._ensure_telemetry_timer_locked()
 
     def page_marker_chooser(self, request: dict[str, Any]) -> Any:
         """A callable that asks the configured model which candidate lines are printed page numbers."""
@@ -2064,9 +2348,13 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             build_id, preparation_base, records, report_progress=report_progress,
         )
         trash_quality = _trash_quality_report(records, source_quality)
-        current_build = self.repo.get_build(build_id)
-        current_build["trash_quality"] = trash_quality
-        self.repo.save_build(current_build)
+        # Read-modify-write under the double lock (see _update): a cancel, pause,
+        # or telemetry flush landing mid-construction must not be clobbered by
+        # this stale snapshot, nor lost to it.
+        with self._lock, self.repo._lock:
+            current_build = self.repo.get_build(build_id)
+            current_build["trash_quality"] = trash_quality
+            self.repo.save_build(current_build)
         if trash_quality["exceeds_threshold"]:
             self._append_warning(
                 build_id,
@@ -2179,6 +2467,16 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         finally:
             with self._lock:
                 self._cancel.discard(build_id)
+            # The run is over and its terminal unwind already folded the buffer
+            # into the terminal write; drop anything buffered after it so
+            # post-terminal telemetry cannot linger (plan §7 W1 buffer lifetime).
+            self._discard_telemetry_buffer(build_id)
+            # The build's stage-cache participation ends here: flush the access
+            # ledger, fold the bounded summary into build.json, drop the client
+            # (§4.9, §6). Stage-wiring increments add their own boundaries for
+            # pipelines that outlive this one (a metadata rerun keeps the build
+            # open for review).
+            self._close_stage_cache(build_id)
 
     def _prepare_build_scope(self, build_id: str, request: dict[str, Any], resume: bool) -> BuildScope | None:
         """Restore/review the manifest and conserve the authoritative source scope."""
@@ -2383,9 +2681,13 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                 else annotate_boundary_suspects(records, segmentation_language)
             )
             if boundary_suspect_count:
-                current_build = self.repo.get_build(build_id)
-                current_build["boundary_suspect_count"] = boundary_suspect_count
-                self.repo.save_build(current_build)
+                # Read-modify-write under the double lock (see _update): a cancel,
+                # pause, or telemetry flush landing mid-construction must not be
+                # clobbered by this stale snapshot, nor lost to it.
+                with self._lock, self.repo._lock:
+                    current_build = self.repo.get_build(build_id)
+                    current_build["boundary_suspect_count"] = boundary_suspect_count
+                    self.repo.save_build(current_build)
             # A bounded second-reader pass checks only heuristically suspicious
             # or already-demonstrated risky seams. It never rewrites source
             # topology on its own; it corroborates KEEP or creates an explicit
@@ -2393,16 +2695,20 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             # Suspicious-boundary second reading is advisory and must not delay first
             # record availability. Reviewers can invoke the boundary adjudicator on demand.
             second_reader = {"audited": 0, "keep": 0, "move": 0, "uncertain": 0, "failed": 0, "deferred": boundary_suspect_count}
-            current_build = self.repo.get_build(build_id)
-            current_build.update({
-                "boundary_second_reader_count": int(second_reader.get("audited") or 0),
-                "boundary_second_reader_keep_count": int(second_reader.get("keep") or 0),
-                "boundary_second_reader_move_count": int(second_reader.get("move") or 0),
-                "boundary_second_reader_uncertain_count": int(second_reader.get("uncertain") or 0),
-                "boundary_second_reader_failure_count": int(second_reader.get("failed") or 0),
-                "boundary_second_reader_deferred_count": int(second_reader.get("deferred") or 0),
-            })
-            self.repo.save_build(current_build)
+            # Read-modify-write under the double lock (see _update): a cancel,
+            # pause, or telemetry flush landing mid-construction must not be
+            # clobbered by this stale snapshot, nor lost to it.
+            with self._lock, self.repo._lock:
+                current_build = self.repo.get_build(build_id)
+                current_build.update({
+                    "boundary_second_reader_count": int(second_reader.get("audited") or 0),
+                    "boundary_second_reader_keep_count": int(second_reader.get("keep") or 0),
+                    "boundary_second_reader_move_count": int(second_reader.get("move") or 0),
+                    "boundary_second_reader_uncertain_count": int(second_reader.get("uncertain") or 0),
+                    "boundary_second_reader_failure_count": int(second_reader.get("failed") or 0),
+                    "boundary_second_reader_deferred_count": int(second_reader.get("deferred") or 0),
+                })
+                self.repo.save_build(current_build)
             nlp_schema = self._schema_for(build_id)
             for record in records:
                 _apply_manifest_metadata(record, manifest)
@@ -2432,16 +2738,20 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                         f"Record is {found['params'].get('chars')} characters, above the "
                         f"{found['params'].get('limit')}-character ceiling; split it during review."
                     )
-            current_build = self.repo.get_build(build_id)
-            current_build["topology_validation"] = topology_validation
-            current_build["topology_quality"] = topology_quality
-            current_build["record_sizing_policy"] = sizing_policy
-            current_build["topology_policy"] = {
-                "mode": "source_units" if fixed_unit_records else "semantic",
-                "source_units_per_record": source_units_per_record,
-                "records_per_page": records_per_page,
-            }
-            self.repo.save_build(current_build)
+            # Read-modify-write under the double lock (see _update): a cancel,
+            # pause, or telemetry flush landing mid-construction must not be
+            # clobbered by this stale snapshot, nor lost to it.
+            with self._lock, self.repo._lock:
+                current_build = self.repo.get_build(build_id)
+                current_build["topology_validation"] = topology_validation
+                current_build["topology_quality"] = topology_quality
+                current_build["record_sizing_policy"] = sizing_policy
+                current_build["topology_policy"] = {
+                    "mode": "source_units" if fixed_unit_records else "semantic",
+                    "source_units_per_record": source_units_per_record,
+                    "records_per_page": records_per_page,
+                }
+                self.repo.save_build(current_build)
             if not topology_validation.get("valid"):
                 raw_issues = [str(issue) for issue in topology_validation.get("issues") or []]
                 counts = {issue: raw_issues.count(issue) for issue in dict.fromkeys(raw_issues)}
@@ -2514,9 +2824,13 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                     "Source-unit semantic indexing is unavailable; canonical source and records remain intact. "
                     + str(source_embedding_projection["error"]),
                 )
-            current_build = self.repo.get_build(build_id)
-            current_build["source_unit_embedding_projection"] = source_embedding_projection
-            self.repo.save_build(current_build)
+            # Read-modify-write under the double lock (see _update): a cancel,
+            # pause, or telemetry flush landing mid-construction must not be
+            # clobbered by this stale snapshot, nor lost to it.
+            with self._lock, self.repo._lock:
+                current_build = self.repo.get_build(build_id)
+                current_build["source_unit_embedding_projection"] = source_embedding_projection
+                self.repo.save_build(current_build)
             memory_prefill = (
                 prefill_records(records, source_blocks, nlp_schema, self._progressive_metadata_index, build_id=build_id, registry=build_registry(self.repo, build_id, schema=nlp_schema), request=request, cancelled=lambda: self._cancelled(build_id))
                 if bool(request.get("memory_prefill", True))
@@ -2528,9 +2842,13 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
                     "Metadata memory could not pre-fill fields (embedding provider or vector store unavailable). "
                     "The build continues without it: " + str(memory_prefill.get("error") or ""),
                 )
-            current_build = self.repo.get_build(build_id)
-            current_build["memory_prefill"] = memory_prefill
-            self.repo.save_build(current_build)
+            # Read-modify-write under the double lock (see _update): a cancel,
+            # pause, or telemetry flush landing mid-construction must not be
+            # clobbered by this stale snapshot, nor lost to it.
+            with self._lock, self.repo._lock:
+                current_build = self.repo.get_build(build_id)
+                current_build["memory_prefill"] = memory_prefill
+                self.repo.save_build(current_build)
         else:
             # Recheck conserved source coverage, not an old readiness timestamp.
             # Reviewed text and split/merge identities remain authoritative.
@@ -3305,6 +3623,46 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         )
         return build
 
+    def _bounded_review_delta(
+        self,
+        build_id: str,
+        mutate: Callable[[list[dict[str, Any]]], None],
+    ) -> dict[str, Any]:
+        """Commit a bounded review mutation with document-wide validation (plan W4).
+
+        Interactive review edits change a few Records, but review invariants and
+        build aggregates are still derived over the whole list. The callback
+        mutates the current database rows in place and runs that validation
+        inside the callback — the placement the settlement reconciliation uses —
+        so untouched Records keep derived fields that agree with the build
+        summary the reviewer sees. Only rows that actually changed are
+        committed; the on-disk JSONL projection stays stale-but-flagged until an
+        explicit refresh completes it. Concurrent writers are handled by the
+        same optimistic retry discipline settlement uses, and the summary is
+        saved after the records commit, so a failing summary save stays visible
+        without hiding committed Records.
+        """
+        base: dict[str, Any] = {}
+        build: dict[str, Any] = {}
+
+        def validate_current(records: list[dict[str, Any]]) -> None:
+            nonlocal base, build
+            with self._lock:
+                base = self.repo.get_build(build_id)
+            build = json.loads(json.dumps(base))
+            mutate(records)
+            self._validate_record_states(build, records)
+
+        def committed() -> None:
+            build["records_projection"] = self.repo.get_build(build_id).get("records_projection")
+            self.repo.save_build(build)
+
+        self.repo.reconcile_records(
+            build_id, validate_current, optimistic=True, coordination_lock=self._lock,
+            is_current=lambda: self.repo.get_build(build_id) == base, on_commit=committed,
+        )
+        return build
+
     def _validate_record_states(self, build: dict[str, Any], records: list[dict[str, Any]]) -> None:
         """Derive validation and review state without performing durable writes."""
         automation_running = str(build.get("status") or "") in {"queued", "running"} and str(build.get("stage") or "") in {"enriching", "metadata_retry"}
@@ -3876,30 +4234,34 @@ is not permitted to see are filtered exactly as they are in the interactive revi
     def set_text_touchup_proposal_status(self, build_id: str, record_id: str, status: str) -> dict[str, Any]:
         if status not in {"pending_review", "dismissed"}:
             raise ValueError("Proposal status must be pending_review or dismissed.")
-        records = self.repo.load_records(build_id)
-        record = next((row for row in records if row.get("record_id") == record_id), None)
-        if record is None:
-            raise KeyError(record_id)
-        proposal = record.get("text_touchup_proposal")
-        if not isinstance(proposal, dict) or not proposal.get("proposed_text"):
-            raise ValueError("This record has no text touch-up proposal.")
-        proposal["status"] = status
-        proposal["updated_at"] = iso_now()
-        record["text_touchup_proposal"] = proposal
-        if status == "dismissed":
-            reasons = [
-                reason
-                for reason in record.get("metadata_attention_reasons") or []
-                if "text touch-up proposal" not in str(reason).casefold()
-            ]
-            record["metadata_attention_reasons"] = reasons
-            if not record.get("metadata_review_fields") and not record.get("metadata_incomplete_fields"):
-                record["metadata_needs_attention"] = False
-                record["needs_review"] = bool(record.get("source_quality_issues"))
-        else:
-            record["metadata_needs_attention"] = True
-            record["needs_review"] = True
-        self._rewrite_and_validate(build_id, records)
+
+        def apply_status(records: list[dict[str, Any]]) -> None:
+            # Guards and mutation judge the current rows, so a record that
+            # changed since the request started is judged on its current state.
+            record = next((row for row in records if row.get("record_id") == record_id), None)
+            if record is None:
+                raise KeyError(record_id)
+            proposal = record.get("text_touchup_proposal")
+            if not isinstance(proposal, dict) or not proposal.get("proposed_text"):
+                raise ValueError("This record has no text touch-up proposal.")
+            proposal["status"] = status
+            proposal["updated_at"] = iso_now()
+            record["text_touchup_proposal"] = proposal
+            if status == "dismissed":
+                reasons = [
+                    reason
+                    for reason in record.get("metadata_attention_reasons") or []
+                    if "text touch-up proposal" not in str(reason).casefold()
+                ]
+                record["metadata_attention_reasons"] = reasons
+                if not record.get("metadata_review_fields") and not record.get("metadata_incomplete_fields"):
+                    record["metadata_needs_attention"] = False
+                    record["needs_review"] = bool(record.get("source_quality_issues"))
+            else:
+                record["metadata_needs_attention"] = True
+                record["needs_review"] = True
+
+        self._bounded_review_delta(build_id, apply_status)
         return next(
             row for row in self.repo.load_records(build_id)
             if row.get("record_id") == record_id
@@ -3907,11 +4269,10 @@ is not permitted to see are filtered exactly as they are in the interactive revi
 
     @_serialize_record_mutation
     def save_text_touchup_proposal(self, build_id: str, record_id: str, proposal: dict[str, Any]) -> dict[str, Any]:
-        records = self.repo.load_records(build_id)
-        record = next((row for row in records if row.get("record_id") == record_id), None)
-        if record is None:
-            raise KeyError(record_id)
-        record["text_touchup_proposal"] = {
+        # The proposal payload comes from the caller, not the rows, so it is
+        # built once; an optimistic retry re-applies the same content to the
+        # current rows (a stable proposal_id across retries).
+        proposal_state: dict[str, Any] = {
             "proposal_id": str(proposal.get("proposal_id") or f"touchup-{uuid.uuid4().hex[:12]}"),
             "run_id": str(proposal.get("run_id") or ""),
             "status": "pending_review",
@@ -3924,13 +4285,20 @@ is not permitted to see are filtered exactly as they are in the interactive revi
             "created_at": iso_now(),
         }
         if isinstance(proposal.get("pipeline"), dict):
-            record["text_touchup_proposal"]["pipeline"] = dict(proposal["pipeline"])
-        record["needs_review"] = True
-        record["metadata_needs_attention"] = True
-        reasons = list(record.get("metadata_attention_reasons") or [])
-        reasons.append("An LLM text touch-up proposal is available for review; reviewed text remains unchanged until approved.")
-        record["metadata_attention_reasons"] = list(dict.fromkeys(reasons))[-50:]
-        self._rewrite_and_validate(build_id, records)
+            proposal_state["pipeline"] = dict(proposal["pipeline"])
+
+        def apply_proposal(records: list[dict[str, Any]]) -> None:
+            record = next((row for row in records if row.get("record_id") == record_id), None)
+            if record is None:
+                raise KeyError(record_id)
+            record["text_touchup_proposal"] = proposal_state
+            record["needs_review"] = True
+            record["metadata_needs_attention"] = True
+            reasons = list(record.get("metadata_attention_reasons") or [])
+            reasons.append("An LLM text touch-up proposal is available for review; reviewed text remains unchanged until approved.")
+            record["metadata_attention_reasons"] = list(dict.fromkeys(reasons))[-50:]
+
+        self._bounded_review_delta(build_id, apply_proposal)
         return next(row for row in self.repo.load_records(build_id) if row.get("record_id") == record_id)
 
     @_serialize_record_mutation
@@ -4118,6 +4486,11 @@ is not permitted to see are filtered exactly as they are in the interactive revi
         build["progress"] = 1.0
         build["published_at"] = created_at
         build["finished_at"] = created_at
+        # The dirty-projection refresh above wrote records_projection state
+        # after this build copy was captured. Carry the on-disk state into the
+        # save so the refresh's cleared flag is not clobbered back to stale —
+        # the same guard the settlement and bounded-delta commits use.
+        build["records_projection"] = self.repo.get_build(build_id).get("records_projection")
         self.repo.save_build(build)
         note_resource_changed("corpus_records")
         return publication

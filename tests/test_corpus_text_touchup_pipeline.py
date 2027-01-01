@@ -142,7 +142,12 @@ def test_saved_proposal_names_its_pipeline_and_trace(monkeypatch, manager, trace
     build_id = _build(manager)
     proposal = manager.touchup_record_text(build_id, "r1", REQUEST)
     # Validation needs a full source asset; this test is about what the saved proposal carries.
-    monkeypatch.setattr(manager, "_rewrite_and_validate", lambda bid, records, **_: manager.repo.save_records(bid, records))
+    def skip_validation(bid, mutate):
+        rows = manager.repo.load_records(bid)
+        mutate(rows)
+        manager.repo.save_records(bid, rows)
+
+    monkeypatch.setattr(manager, "_bounded_review_delta", skip_validation)
     saved = manager.save_text_touchup_proposal(build_id, "r1", proposal)["text_touchup_proposal"]
 
     (trace,) = traces

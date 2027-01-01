@@ -1101,3 +1101,60 @@ def test_restored_current_pdf_is_served_then_cleared(
     assert body["pdf_available"] is False
     assert body["pdf"] == {}
     assert client.get("/api/admin/restore/current-pdf").status_code == 404
+
+
+@pytest.fixture()
+def seeded_stage_cache():
+    """The Corpus Builder stage-cache directory of the pdf-corpus domain."""
+    cache_dir = pdf_corpus_repository.root / "stage_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    (cache_dir / "layers-v1.sqlite3").write_bytes(b"disposable-layer-bytes")
+    yield cache_dir
+    shutil.rmtree(cache_dir, ignore_errors=True)
+
+
+@pytest.mark.integration
+def test_backup_excludes_the_stage_cache_and_declares_it(client, seeded_build, seeded_stage_cache):
+    """The archive still carries the corpus domain while omitting the disposable cache, and the manifest says so (§4.10)."""
+    response = _post_backup(client)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/zip")
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = archive.namelist()
+        # The corpus domain is still backed up...
+        assert any(name.startswith(f"pdf-corpus/builds/{BUILD_ID}/") for name in names)
+        # ...but the rebuildable cache is not, at any depth.
+        assert not any("stage_cache" in name for name in names)
+        manifest = json.loads(archive.read("manifest.json"))
+        notes = " ".join(manifest.get("notes") or [])
+        assert "stage cache" in notes.lower()
+
+
+@pytest.mark.integration
+def test_clearing_the_stage_cache_reports_the_count_and_keeps_builds(client, seeded_build):
+    """The manual clear (§6) deletes the disposable layer store in batches, reports the count, and never touches build state."""
+    from app.corpus import stage_cache as sc
+
+    cache_dir = pdf_corpus_repository.root / "stage_cache"
+    store = sc.get_stage_store(pdf_corpus_repository.root)
+    try:
+        store.publish_batch(
+            [
+                sc.PublishEntry(
+                    layer_key=f"layer-{i}",
+                    stage="boundary",
+                    model_identity=sc.ModelIdentity(strength=sc.IDENTITY_TAG, value="model-x"),
+                    meta={},
+                    payload=b"disposable",
+                )
+                for i in range(3)
+            ]
+        )
+        response = client.delete("/api/admin/corpus-stage-cache")
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "deleted": 3}
+        assert store.stats() == {"count": 0, "bytes": 0}
+        # The build workspace is untouched: the cache is disposable, the build is not.
+        assert (pdf_corpus_repository.root / "builds" / BUILD_ID).exists()
+    finally:
+        shutil.rmtree(cache_dir, ignore_errors=True)

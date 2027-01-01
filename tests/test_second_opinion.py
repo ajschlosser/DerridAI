@@ -109,6 +109,30 @@ def test_self_consistency_counts_only_the_same_reviewer():
     assert out["self_consistency"]["n"] == 1 and out["inter_annotator"]["n"] == 1
 
 
+def test_a_second_opinion_writes_one_record_and_leaves_the_projection_alone(tmp_path, monkeypatch):
+    """A single-record answer commits one record, not the whole store (plan W4).
+
+    The delta path keeps the rest of the store — and the on-disk JSONL
+    projection — untouched, with the divergence visible through the dirty flag
+    until an explicit refresh completes it.
+    """
+    m, repo, bid = setup(tmp_path, iaa_rate=1.0)
+    t = as_user("user-1")
+    m.patch_metadata(bid, "rec-0", {"discourse_role": "assertion"})
+    current_reviewer.reset(t)
+    t = as_user("user-2")
+    jsonl_path = repo.build_records_path(bid)
+    before_bytes = jsonl_path.read_bytes()
+    monkeypatch.setattr(repo, "save_records", lambda *a, **k: pytest.fail("the second opinion rewrote the whole store"))
+    m.submit_second_opinion(bid, "rec-0", "discourse_role", "assertion")
+    assert jsonl_path.read_bytes() == before_bytes
+    assert (repo.get_build(bid).get("records_projection") or {}).get("dirty") is True
+    stored = next(r for r in repo.load_records(bid) if r["record_id"] == "rec-0")
+    assert stored["second_opinion"]["discourse_role"]["done"] is True
+    assert stored["second_opinion"]["discourse_role"]["agreed"] is True
+    current_reviewer.reset(t)
+
+
 def test_the_second_reviewer_never_sees_the_first_answer_and_cannot_overwrite_it(tmp_path):
     m, repo, bid = setup(tmp_path, iaa_rate=1.0)
     t = as_user("user-1")

@@ -35,7 +35,8 @@ import difflib
 import hashlib
 import json
 import uuid
-from functools import wraps
+from collections.abc import Callable
+from functools import partial, wraps
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
@@ -178,6 +179,59 @@ def _equivalence_audit(prior_value: Any, equivalence: ValueEquivalenceResult) ->
     return {"prior_value": prior_value, **equivalence.audit()}
 
 
+def _project_voice_assignment(
+    records: list[dict[str, Any]],
+    *,
+    asset_id: str,
+    resolved: dict[str, str],
+    schema: MetadataSchema | None,
+    reviewer: str,
+    changed: list[int],
+) -> None:
+    """Reconcile callback: project reviewed diarized-voice names onto eligible records.
+
+    Mutates the rows in place; the caller commits only the records that changed
+    (plan W4's bounded delta). Eligibility is recomputed against the current
+    rows, so a record that changed since the reviewer started is judged on its
+    current state and skipped when it is no longer eligible.
+    """
+    for record in records:
+        if str(record.get("source_asset_id") or record.get("source_document_id") or "") != asset_id:
+            continue
+        spans = list(record.get("source_spans") or [])
+        voices: list[str] = []
+        for span in spans:
+            voice_id = str(span.get("speaker") or "").strip()
+            if not voice_id:
+                continue
+            voices.append(voice_id)
+            name = resolved.get(voice_id, "")
+            if name:
+                span["resolved_speaker"] = name
+            else:
+                span.pop("resolved_speaker", None)
+        if not voices or len(voices) != len(spans) or len(set(voices)) != 1:
+            continue
+        voice_id = voices[0]
+        value = resolved.get(voice_id) or voice_id
+        prior = current_assertion_by_name(record, "speaker")
+        create_human_assertion(
+            record,
+            "speaker",
+            value,
+            schema=schema,
+            supersedes=prior,
+            override=True,
+            actor=reviewer,
+            method="human_voice_assignment",
+            reason=f"Reviewer assigned the diarized voice {voice_id}.",
+        )
+        project_record_assertions(record)
+        record["record_revision"] = int(record.get("record_revision") or 0) + 1
+        record["updated_at"] = iso_now()
+        changed[0] += 1
+
+
 class ReviewActionsMixin:
     """Mixin members declared here exist on PdfCorpusBuildManager, not on this mixin itself.
 
@@ -205,6 +259,7 @@ class ReviewActionsMixin:
         _progressive_metadata_index: Any
 
         def _rewrite_and_validate(self, build_id: str, records: list[dict[str, Any]], *, persist_records: bool = True) -> dict[str, Any]: ...
+        def _bounded_review_delta(self, build_id: str, mutate: Callable[[list[dict[str, Any]]], None]) -> dict[str, Any]: ...
         def _rewrite_targeted_record(self, build_id: str, record: dict[str, Any], previous: dict[str, Any], *, validate_record: bool = True) -> dict[str, Any]: ...
         def _profile_for(self, build_id: str) -> dict[str, Any]: ...
         def _profile_of_build(self, build: dict[str, Any]) -> dict[str, Any]: ...
@@ -514,67 +569,75 @@ class ReviewActionsMixin:
         self._push_review_history(build_id, records, action=f"bulk_{disposition}", selected_record_id="")
         q = str(query or "").casefold().strip()
         selected_ids = {str(value) for value in (record_ids or []) if str(value).strip()}
-        changed = 0
-        blocked_metadata = 0
+        # The optimistic reconcile may re-run the callback against fresh rows;
+        # the counters describe the attempt that commits.
+        counters = {"changed": 0, "blocked_metadata": 0}
         blocked_record_ids: list[str] = []
         promoted_by_record: dict[str, list[str]] = {}
-        for record in records:
-            if selected_ids and str(record.get("record_id") or "") not in selected_ids:
-                continue
-            if needs_review is not None and bool(record.get("needs_review")) is not needs_review:
-                continue
-            current_disposition = _effective_disposition(record)
-            profile = self._profile_for(build_id)
-            _sync_record_metadata_state(record, profile)
-            if filter_disposition is not None and current_disposition != filter_disposition:
-                continue
-            if review_queue and not _matches_review_queue(record, review_queue):
-                continue
-            if q and q not in json.dumps(record, ensure_ascii=False).casefold():
-                continue
-            if disposition == "accepted" and (record.get("source_quality_issues") or list(record.get("metadata_review_fields") or []) or list(record.get("metadata_incomplete_fields") or [])):
-                blocked_metadata += 1
-                if len(blocked_record_ids) < 100:
-                    blocked_record_ids.append(str(record.get("record_id") or ""))
-                continue
-            current_revision = int(record.get("record_revision") or 1)
-            if disposition == "accepted":
-                schema = self._schema_for(build_id)
-                migrate_record_assertions(record, schema)
-                promoted_fields: list[str] = []
-                for field in schema.review_fields():
-                    assertion = current_assertion_by_name(record, field)
-                    if assertion is None or assertion.derivation_method != "model" or assertion.authority_status != "unreviewed":
-                        continue
-                    confirm_assertion(
-                        record,
-                        assertion,
-                        reason="Confirmed when the reviewer accepted the record.",
-                    )
-                    promoted_fields.append(field)
-                project_record_assertions(record)
-                if promoted_fields:
-                    promoted_by_record[str(record.get("record_id") or "")] = promoted_fields
-                record["metadata_reviewed_at"] = iso_now()
-            record["review_disposition"] = disposition
-            record["accepted"] = disposition == "accepted"
-            record["rejected"] = disposition == "rejected"
-            # Bulk review is still a human decision. Freeze later automatic
-            # enrichment from overwriting the reviewed record exactly as the
-            # single-record review path does.
-            _mark_human_touch(record, ["__review__"])
-            if disposition == "accepted":
-                record["needs_review"] = False; record["review_reason"] = ""
-            elif disposition == "rejected":
-                record["needs_review"] = False; record["review_reason"] = str(reason or "Rejected during human review.")
-            else:
-                record["needs_review"] = True; record["review_reason"] = str(reason or record.get("review_reason") or "Pending human review.")
-            record["record_revision"] = current_revision + 1
-            changed += 1
-        self._rewrite_and_validate(build_id, records)
+
+        def apply_disposition(rows: list[dict[str, Any]]) -> None:
+            counters["changed"] = 0
+            counters["blocked_metadata"] = 0
+            blocked_record_ids.clear()
+            promoted_by_record.clear()
+            for record in rows:
+                if selected_ids and str(record.get("record_id") or "") not in selected_ids:
+                    continue
+                if needs_review is not None and bool(record.get("needs_review")) is not needs_review:
+                    continue
+                current_disposition = _effective_disposition(record)
+                profile = self._profile_for(build_id)
+                _sync_record_metadata_state(record, profile)
+                if filter_disposition is not None and current_disposition != filter_disposition:
+                    continue
+                if review_queue and not _matches_review_queue(record, review_queue):
+                    continue
+                if q and q not in json.dumps(record, ensure_ascii=False).casefold():
+                    continue
+                if disposition == "accepted" and (record.get("source_quality_issues") or list(record.get("metadata_review_fields") or []) or list(record.get("metadata_incomplete_fields") or [])):
+                    counters["blocked_metadata"] += 1
+                    if len(blocked_record_ids) < 100:
+                        blocked_record_ids.append(str(record.get("record_id") or ""))
+                    continue
+                current_revision = int(record.get("record_revision") or 1)
+                if disposition == "accepted":
+                    schema = self._schema_for(build_id)
+                    migrate_record_assertions(record, schema)
+                    promoted_fields: list[str] = []
+                    for field in schema.review_fields():
+                        assertion = current_assertion_by_name(record, field)
+                        if assertion is None or assertion.derivation_method != "model" or assertion.authority_status != "unreviewed":
+                            continue
+                        confirm_assertion(
+                            record,
+                            assertion,
+                            reason="Confirmed when the reviewer accepted the record.",
+                        )
+                        promoted_fields.append(field)
+                    project_record_assertions(record)
+                    if promoted_fields:
+                        promoted_by_record[str(record.get("record_id") or "")] = promoted_fields
+                    record["metadata_reviewed_at"] = iso_now()
+                record["review_disposition"] = disposition
+                record["accepted"] = disposition == "accepted"
+                record["rejected"] = disposition == "rejected"
+                # Bulk review is still a human decision. Freeze later automatic
+                # enrichment from overwriting the reviewed record exactly as the
+                # single-record review path does.
+                _mark_human_touch(record, ["__review__"])
+                if disposition == "accepted":
+                    record["needs_review"] = False; record["review_reason"] = ""
+                elif disposition == "rejected":
+                    record["needs_review"] = False; record["review_reason"] = str(reason or "Rejected during human review.")
+                else:
+                    record["needs_review"] = True; record["review_reason"] = str(reason or record.get("review_reason") or "Pending human review.")
+                record["record_revision"] = current_revision + 1
+                counters["changed"] += 1
+
+        self._bounded_review_delta(build_id, apply_disposition)
         self._persist_review_audit_bindings(build_id, promoted_by_record)
         persisted = self.repo.load_records(build_id)
-        return {"changed": changed, "disposition": disposition, "blocked_metadata": blocked_metadata, "blocked_record_ids": blocked_record_ids, "queue_counts": _queue_counts(persisted)}
+        return {"changed": counters["changed"], "disposition": disposition, "blocked_metadata": counters["blocked_metadata"], "blocked_record_ids": blocked_record_ids, "queue_counts": _queue_counts(persisted)}
 
 
     @_serialize_record_mutation
@@ -1144,47 +1207,21 @@ class ReviewActionsMixin:
             offset += len(items)
         for build in builds:
             build_id = str(build.get("build_id") or "")
-            records = self.repo.load_records(build_id)
-            changed = False
             schema = self._schema_for(build_id)
-            for record in records:
-                if str(record.get("source_asset_id") or record.get("source_document_id") or "") != asset_id:
-                    continue
-                spans = list(record.get("source_spans") or [])
-                voices: list[str] = []
-                for span in spans:
-                    voice_id = str(span.get("speaker") or "").strip()
-                    if not voice_id:
-                        continue
-                    voices.append(voice_id)
-                    name = resolved.get(voice_id, "")
-                    if name:
-                        span["resolved_speaker"] = name
-                    else:
-                        span.pop("resolved_speaker", None)
-                if not voices or len(voices) != len(spans) or len(set(voices)) != 1:
-                    continue
-                voice_id = voices[0]
-                value = resolved.get(voice_id) or voice_id
-                prior = current_assertion_by_name(record, "speaker")
-                create_human_assertion(
-                    record,
-                    "speaker",
-                    value,
-                    schema=schema,
-                    supersedes=prior,
-                    override=True,
-                    actor=reviewer,
-                    method="human_voice_assignment",
-                    reason=f"Reviewer assigned the diarized voice {voice_id}.",
-                )
-                project_record_assertions(record)
-                record["record_revision"] = int(record.get("record_revision") or 0) + 1
-                record["updated_at"] = iso_now()
-                changed = True
-                changed_records += 1
-            if changed:
-                self.repo.save_records(build_id, records)
+            # The projection is a bounded delta (plan W4): the reconcile callback
+            # recomputes eligibility against the current rows and only changed
+            # records are committed; the JSONL projection stays stale-but-flagged
+            # until an explicit refresh completes it.
+            changed = [0]
+            self.repo.reconcile_records(
+                build_id,
+                partial(
+                    _project_voice_assignment,
+                    asset_id=asset_id, resolved=resolved, schema=schema,
+                    reviewer=reviewer, changed=changed,
+                ),
+            )
+            changed_records += changed[0]
         return {"asset": asset, "records_updated": changed_records}
 
     def semantic_alias_sources(self, build_id: str) -> list[dict[str, Any]]:
@@ -2095,12 +2132,30 @@ class ReviewActionsMixin:
         if not request.get("provider") and not request.get("provider_profile_id"):
             raise ValueError("No LLM provider is available for boundary adjudication.")
         decision = self._adjudicate_record_boundary_pair(left, right, build.get("manifest") or {}, request, build_id)
-        profile = self._profile_of_build(build)
-        _apply_boundary_adjudication_to_records(left, right, decision, threshold=float(profile.get("min_boundary_confidence") or 0.72))
-        self._rewrite_and_validate(build_id, records)
+        threshold = float(self._profile_of_build(build).get("min_boundary_confidence") or 0.72)
+        left_id = str(left.get("record_id") or "")
+        right_id = str(right.get("record_id") or "")
+        # The provider call stays outside the reconcile callback: the decision
+        # is computed against the pre-read pair, and the callback applies it to
+        # the current rows (an optimistic retry re-runs the application).
+        adjudicated: dict[str, dict[str, Any]] = {}
+
+        def apply_decision(rows: list[dict[str, Any]]) -> None:
+            adjudicated.clear()
+            current_left = next((row for row in rows if str(row.get("record_id") or "") == left_id), None)
+            current_right = next((row for row in rows if str(row.get("record_id") or "") == right_id), None)
+            if current_left is None:
+                raise KeyError(left_id)
+            if current_right is None:
+                raise KeyError(right_id)
+            _apply_boundary_adjudication_to_records(current_left, current_right, decision, threshold=threshold)
+            adjudicated["left"] = current_left
+            adjudicated["right"] = current_right
+
+        self._bounded_review_delta(build_id, apply_decision)
         current_build = self.repo.get_build(build_id)
         history = list(current_build.get("boundary_second_reader_history") or [])
         history.append({**decision, "requested_by": "human", "direction": direction})
         current_build["boundary_second_reader_history"] = history[-100:]
         self.repo.save_build(current_build)
-        return {"decision": decision, "left_record": left, "right_record": right, "build": current_build}
+        return {"decision": decision, "left_record": adjudicated["left"], "right_record": adjudicated["right"], "build": current_build}

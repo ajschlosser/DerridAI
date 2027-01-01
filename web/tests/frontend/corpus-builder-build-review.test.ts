@@ -87,6 +87,49 @@ it("uses authoritative queue counts independently and preserves an explicit zero
   expect(wrapper.get('[data-flow-state="ready"] dd').text()).toBe("0");
 });
 
+it("shows reused-vs-recomputed cache counts on the consulted rail stages only", () => {
+  const wrapper = mount(CorpusBuildPrimaryStatus, {
+    props: {
+      build: {
+        ...buildBase,
+        stage_cache: {
+          policy: "reuse",
+          stages: {
+            boundary: { hits: 12, misses: 2 },
+            document_intelligence: { hits: 5, misses: 1 },
+          },
+        },
+      },
+      running: false,
+      canResume: false,
+      hasRecordTopology: true,
+    },
+  });
+  const counts = wrapper.findAll(".rail-cache-counts");
+  // The construct and enrich groups were consulted; the other three were not.
+  expect(counts).toHaveLength(2);
+  expect(counts[0].text()).toContain("12");
+  expect(counts[0].text()).toContain("2");
+  expect(counts[1].text()).toContain("5");
+  // The build-wide totals ride along for screen readers; nothing is dropped.
+  const totals = wrapper.find(".primary-status-cache-totals");
+  expect(totals.exists()).toBe(true);
+  expect(totals.text()).toContain("17");
+});
+
+it("keeps the rail free of cache counts when the build never touched the cache", () => {
+  const wrapper = mount(CorpusBuildPrimaryStatus, {
+    props: {
+      build: buildBase,
+      running: false,
+      canResume: false,
+      hasRecordTopology: true,
+    },
+  });
+  expect(wrapper.findAll(".rail-cache-counts")).toHaveLength(0);
+  expect(wrapper.find(".primary-status-cache-totals").exists()).toBe(false);
+});
+
 describe("Corpus Builder build, review, and finish states", () => {
   it("reports progress, unresolved topology, LLM telemetry, and validation hazards accessibly", () => {
     const wrapper = mount(CorpusBuildTelemetry, {

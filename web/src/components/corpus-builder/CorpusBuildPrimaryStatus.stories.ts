@@ -98,3 +98,23 @@ export const Published: Story = {
     },
   },
 };
+export const StageCacheReuse: Story = {
+  args: {
+    running: false,
+    build: {
+      ...build,
+      status: "awaiting_review",
+      stage: "review",
+      progress: 1,
+      needs_review_count: 31,
+      stage_cache: {
+        policy: "reuse",
+        stages: {
+          boundary: { hits: 120, misses: 30, published: 150 },
+          document_intelligence: { hits: 45, misses: 12, published: 57 },
+          metadata_discourse: { hits: 800, misses: 210, published: 1010 },
+        },
+      },
+    },
+  },
+};

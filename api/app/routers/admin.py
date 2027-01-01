@@ -33,6 +33,7 @@ from starlette.background import BackgroundTask
 from ..auth import SESSION_COOKIE, auth_store
 from ..config import APP_VERSION, settings
 from ..corpus.corpus_builder import pdf_corpus_builds, pdf_corpus_repository
+from ..corpus.stage_cache import StageCacheError, get_stage_store
 from ..services import (
     capture_jobs,
     document_nlp_pack_jobs,
@@ -237,7 +238,19 @@ async def _create_full_backup(
         pdf_corpus_source = pdf_corpus_repository.root
         pdf_corpus_backup = snapshot_root / "pdf-corpus"
         if pdf_corpus_source.exists():
-            shutil.copytree(pdf_corpus_source, pdf_corpus_backup, dirs_exist_ok=True)
+            # The Corpus Builder stage cache is disposable, rebuildable derived
+            # state (plan §4.10): a full backup must not carry a potentially
+            # multi-gigabyte cache, and a restore must not carry it into a
+            # possibly different instance. Same class as the large
+            # reinstallable artifacts the archive already excludes; the
+            # manifest notes declare the exclusion. A restored instance starts
+            # with a cold cache and recomputes until it repopulates.
+            shutil.copytree(
+                pdf_corpus_source,
+                pdf_corpus_backup,
+                dirs_exist_ok=True,
+                ignore=shutil.ignore_patterns("stage_cache"),
+            )
         pdf_corpus_inventory = pdf_corpus_repository.list_builds(offset=0, limit=100000)
 
         operation_snapshot = {
@@ -370,6 +383,12 @@ async def _create_full_backup(
                 (
                     "Installed Ollama model files, Docker images, and "
                     "application source images are not embedded in this archive."
+                ),
+                (
+                    "The Corpus Builder stage cache (rebuildable derived "
+                    "layers, not scholarly state) is excluded from this "
+                    "archive; a restored instance starts with a cold cache "
+                    "and recomputes until it repopulates."
                 ),
             ],
         }
@@ -946,4 +965,23 @@ def nuke(response: Response) -> dict[str, Any]:
     except Exception as exc:
         logger.exception("Nuke operation failed")
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.delete("/api/admin/corpus-stage-cache")
+def clear_corpus_stage_cache() -> dict[str, Any]:
+    """Clear the Corpus Builder stage cache: the manual clear (§6).
+
+    The layer store is rebuildable derived state, so clearing it only means
+    later builds recompute until the store repopulates — scholarship is never
+    lost. Rows go in batches and the response reports the count that actually
+    went; snapshot isolation lets concurrent in-flight reads complete on their
+    consistent view, and a publisher racing the clear re-creates its row.
+    Admin-only like every other administrative operation (the route policy
+    denies new surfaces to non-admin roles by default).
+    """
+    try:
+        removed = get_stage_store(pdf_corpus_repository.root).clear()
+    except StageCacheError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    return {"ok": True, "deleted": removed}
 

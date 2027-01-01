@@ -91,8 +91,10 @@ class EnrichmentRerunsMixin:
         def active_enrichment_runs(self) -> int: ...
         def _cancelled(self, build_id: str) -> bool: ...
         def _update(self, build_id: str, **changes: Any) -> dict[str, Any]: ...
+        def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool: ...
         def _rewrite_and_validate(self, build_id: str, records: list[dict[str, Any]], *, persist_records: bool = True) -> dict[str, Any]: ...
         def _reconcile_and_validate(self, build_id: str) -> dict[str, Any]: ...
+        def _bounded_review_delta(self, build_id: str, mutate: Callable[[list[dict[str, Any]]], None]) -> dict[str, Any]: ...
         def _allowed_fields(self, build_id: str) -> set[str]: ...
         def _refresh_workflow_fields(self, build: dict[str, Any]) -> dict[str, Any]: ...
         def _schema_for(self, build_id: str) -> MetadataSchema: ...
@@ -271,6 +273,10 @@ class EnrichmentRerunsMixin:
                 if self._cancelled(build_id):
                     raise InterruptedError("Metadata retry cancelled")
                 final_build = self.repo.get_build(build_id)
+                # This is the retry run's terminal write: land any pre-terminal
+                # buffered telemetry in it (plan §7 W1 build-end trigger). The
+                # writer's own mutations below are newer and win on overlap.
+                self._fold_telemetry_buffer(build_id, final_build)
                 records = self.repo.get_records(build_id, list(target_fields))
                 target_remaining = 0
                 for record in records:
@@ -293,6 +299,10 @@ class EnrichmentRerunsMixin:
                 self.repo.save_build(final_build)
         except Exception as exc:
             build = self.repo.get_build(build_id)
+            # Terminal write for the failed retry run: land pre-terminal buffered
+            # telemetry (plan §7 W1 build-end trigger); the writer's own
+            # mutations below are newer and win on overlap.
+            self._fold_telemetry_buffer(build_id, build)
             op = dict(build.get("metadata_operation") or {})
             op.update({"state": "failed", "finished_at": iso_now(), "error": str(exc)})
             build["metadata_operation"] = op
@@ -896,6 +906,10 @@ class EnrichmentRerunsMixin:
             self._reconcile_and_validate(build_id)
             with self._lock:
                 final = self.repo.get_build(build_id)
+                # Terminal write for the rerun chain: land pre-terminal buffered
+                # telemetry (plan §7 W1 build-end trigger); the writer's own
+                # mutations below are newer and win on overlap.
+                self._fold_telemetry_buffer(build_id, final)
                 op.update({
                     "state": "cancelled" if op.get("state") == "cancelled" or self._cancelled(build_id) else "completed",
                     "finished_at": iso_now(),
@@ -908,6 +922,10 @@ class EnrichmentRerunsMixin:
                 self.repo.save_build(final)
         except Exception as exc:
             build = self.repo.get_build(build_id)
+            # Terminal write for the failed rerun chain: land pre-terminal
+            # buffered telemetry (plan §7 W1 build-end trigger); the writer's
+            # own mutations below are newer and win on overlap.
+            self._fold_telemetry_buffer(build_id, build)
             op.update({"state": "failed", "finished_at": iso_now(), "error": str(exc)})
             build.update({"metadata_operation": op, "status": "awaiting_review", "stage": "review", "cancel_requested": False})
             self._cancel.discard(build_id)
@@ -984,6 +1002,9 @@ class EnrichmentRerunsMixin:
         rerun_request["_interactive_provider_override"] = True
         rerun_request["_capacity_priority"] = "foreground"
         index = records.index(target)
+        # The enrichment (a provider call) runs before the reconcile: the
+        # callback only replaces the target row's content with the enriched
+        # snapshot, so only that record is committed.
         self._enrich_record(
             target,
             build.get("manifest") or {},
@@ -992,6 +1013,14 @@ class EnrichmentRerunsMixin:
             next_text=str(records[index + 1].get("text") or "") if index + 1 < len(records) else "",
             build_id=build_id,
         )
-        self._rewrite_and_validate(build_id, records)
+
+        def apply_rerun(rows: list[dict[str, Any]]) -> None:
+            row = next((candidate for candidate in rows if candidate.get("record_id") == record_id), None)
+            if row is None:
+                raise KeyError(record_id)
+            row.clear()
+            row.update(target)
+
+        self._bounded_review_delta(build_id, apply_rerun)
         note_record_metadata(build_id, record_id, "record_completed")
         return target

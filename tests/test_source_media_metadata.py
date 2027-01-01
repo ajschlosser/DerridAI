@@ -325,6 +325,71 @@ def test_voice_assignments_are_reviewed_asset_state_not_block_rewrites(tmp_path:
         repo.update_voice_assignments(asset_id, {"SPEAKER_2": "Other"})
 
 
+def test_voice_assignment_projection_is_a_bounded_delta(tmp_path, monkeypatch):
+    """The reviewer's voice projection commits only the affected records (plan W4).
+
+    A full-store rewrite used to follow every assignment, even when a single
+    record of a large corpus was affected. The delta route writes only the
+    changed rows: an eligible record gains the reviewed name (assertion,
+    revision, projected span), records that are not eligible for projection —
+    mixed voices, another asset's records — stay untouched, the JSONL
+    projection stays stale-but-flagged, and the full-store writer is never
+    called.
+    """
+    from app.config import APP_VERSION
+
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    asset_id = "pdf-audio"
+    repo.asset_meta_path(asset_id).write_text(
+        json.dumps({"asset_id": asset_id, "filename": "seminar.mp3", "media_kind": "audio"}),
+        encoding="utf-8",
+    )
+    repo.asset_blocks_path(asset_id).write_text(
+        json.dumps({"block_id": "p00001-b0001", "text": "Hello", "speaker": "SPEAKER_1"}) + "\n",
+        encoding="utf-8",
+    )
+    build = repo.create_build({
+        "asset_id": asset_id, "source_sha256": "x", "source_filename": "seminar.mp3",
+        "source_page_count": 1, "source_block_count": 1,
+        "schema_version": cb.SCHEMA_VERSION, "profile_id": cb.PROFILE_VERSION,
+        "profile_version": int(cb.CORPUS_PROFILES[cb.PROFILE_VERSION]["version"]),
+        "app_version": APP_VERSION, "provider": "ollama", "model": "m", "request": {},
+    })
+    bid = build["build_id"]
+    build.update(status="awaiting_review", stage="review")
+    repo.save_build(build)
+    repo.save_records(bid, [
+        {"record_id": "rec-eligible", "text": "t", "record_revision": 1, "source_asset_id": asset_id,
+         "source_spans": [{"block_id": "p00001-b0001", "page": 1, "speaker": "SPEAKER_1"}]},
+        {"record_id": "rec-mixed", "text": "t", "record_revision": 1, "source_asset_id": asset_id,
+         "source_spans": [{"block_id": "p00001-b0001", "page": 1, "speaker": "SPEAKER_1"},
+                          {"block_id": "p00001-b0002", "page": 1, "speaker": "SPEAKER_2"}]},
+        {"record_id": "rec-other-asset", "text": "t", "record_revision": 1, "source_asset_id": "other",
+         "source_spans": [{"block_id": "p00001-b0001", "page": 1, "speaker": "SPEAKER_1"}]},
+    ])
+    manager = cb.PdfCorpusBuildManager(repo)
+    try:
+        jsonl_path = repo.build_records_path(bid)
+        before_bytes = jsonl_path.read_bytes()
+        monkeypatch.setattr(repo, "save_records", lambda *a, **k: pytest.fail("the voice projection rewrote the whole store"))
+        result = manager.update_voice_assignments(asset_id, {"SPEAKER_1": "Jacques Derrida"})
+        assert result["records_updated"] == 1
+        assert jsonl_path.read_bytes() == before_bytes
+        assert (repo.get_build(bid).get("records_projection") or {}).get("dirty") is True
+        stored = {r["record_id"]: r for r in repo.load_records(bid)}
+        eligible = stored["rec-eligible"]
+        assert eligible["record_revision"] == 2
+        assertion = current_assertion_by_name(eligible, "speaker")
+        assert assertion is not None and assertion.value == "Jacques Derrida"
+        assert assertion.derivation_method == "human"
+        assert eligible["source_spans"][0]["resolved_speaker"] == "Jacques Derrida"
+        assert stored["rec-mixed"]["record_revision"] == 1
+        assert current_assertion_by_name(stored["rec-mixed"], "speaker") is None
+        assert stored["rec-other-asset"]["record_revision"] == 1
+    finally:
+        manager._executor.shutdown(wait=True)
+
+
 def test_initial_metadata_uses_deterministic_language_detection_when_missing():
     text = "the cat and the dog went to the market with a friend of the family " * 5
     meta = sm.infer_initial_metadata(text, blocks=[])

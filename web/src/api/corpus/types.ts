@@ -718,6 +718,26 @@ export interface CorpusLlmTraceEntry {
   error?: string | null;
 }
 
+/** One stage's bounded Corpus Builder cache counters for a build (§4.9). */
+export interface CorpusStageCacheStageCounts {
+  hits?: number;
+  misses?: number;
+  bypassed?: number;
+  published?: number;
+  publication_skipped?: number;
+  invalidation_reasons?: Record<string, number>;
+  /** Layer-key digests, bounded; never raw keys or content. */
+  layer_key_digests?: string[];
+  origins?: Array<{ build_id?: string; published_at?: string }>;
+  identity_strengths?: Record<string, number>;
+}
+
+/** The build summary's operational cache block; build.json only, never a Record (PUB-ID-004). */
+export interface CorpusStageCacheSummary {
+  policy?: string;
+  stages?: Record<string, CorpusStageCacheStageCounts>;
+}
+
 export interface CorpusBuild {
   /** Current preparation's safe text-edit boundary; not metadata or structural readiness. */
   text_review_available_at?: string | null;
@@ -725,6 +745,8 @@ export interface CorpusBuild {
   schema?: MetadataSchema | null;
   schema_id?: string;
   schema_name?: string;
+  /** The build's bounded stage-cache visibility block; absent when the build never touched the cache. */
+  stage_cache?: CorpusStageCacheSummary | null;
   linguistic_annotations?: {
     status?: string;
     engine?: string;

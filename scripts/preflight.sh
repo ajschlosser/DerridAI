@@ -17,7 +17,9 @@
 
 #
 # Change-aware merge-readiness gate. Run it by hand (`scripts/preflight.sh`) or let
-# `.githooks/pre-push` run it. Browser checks are not run locally; CI runs them.
+# `.githooks/pre-push` run it. The frontend browser suites run locally when the
+# change plan flags them, so a push discovers failures here instead of in CI;
+# publication Docker acceptance needs Docker and stays in CI.
 # Set DERRIDAI_SKIP_PREFLIGHT=1 to bypass (CI will still enforce everything).
 set -u
 
@@ -143,12 +145,23 @@ if [ "$FRONTEND" = true ]; then
   else
     web_gate "frontend lint" npm run lint
     web_gate "application typecheck" npm run typecheck:app
+    web_gate "published-site typecheck" npm run typecheck:site
     web_gate "test typecheck" npm run typecheck:tests
     if [ "$LEGACY" = true ]; then
       web_gate "legacy snapshot ownership" npm run check:legacy-snapshots
     fi
     if [ "$FRONTEND_UNIT" = true ]; then
-      gate "related frontend unit tests" bash scripts/run_frontend_related_tests.sh "$MERGE_BASE" HEAD
+      # The push gate runs the full suite. CI's pull-request shard runs only the
+      # changed-related subset, but a branch is pushed many times and the full
+      # suite costs about half a minute: it catches cross-file regressions the
+      # subset cannot see, and it is what the master-push shards run anyway.
+      web_gate "frontend unit tests" npm run test:unit
+      # Vitest rewrites every snapshot file a run touches and drops the copyright
+      # header it does not know about. Restore header-only drift so a green run
+      # leaves the tree clean; fail on real snapshot changes instead of hiding them.
+      if ! "$PY" scripts/restore_snapshot_headers.py web/tests/frontend/__snapshots__; then
+        fail=1
+      fi
     fi
     if [ "$FRONTEND_BUILD" = true ]; then
       web_gate "production app build" npm run build:app:ci
@@ -159,9 +172,34 @@ if [ "$FRONTEND" = true ]; then
   fi
 fi
 
-# 8. Playwright (browser, accessibility and publication acceptance) suites never run locally; CI runs them.
-if [ "$STORYBOOK" = true ] || [ "$LEGACY" = true ] || [ "$E2E" = true ] || [ "$A11Y" = true ] || [ "$PUBLICATION" = true ]; then
-  say "browser gates are not run locally; CI runs the affected surfaces"
+# 8. Storybook build and the Playwright browser suites run locally when the plan flags them,
+#    mirroring the CI surfaces for the changed paths. The composed and accessibility suites
+#    serve the static Storybook build and the legacy/composed suites serve the production
+#    build, exactly as CI does; the configs refuse to reuse an already-listening server.
+if [ "$STORYBOOK" = true ]; then
+  web_gate "Storybook build" npm run build-storybook
+fi
+
+if [ "$PUBLICATION" = true ]; then
+  say "publication Docker acceptance is not run locally; CI runs it (Docker required)"
+fi
+
+if [ "$E2E" = true ] || [ "$LEGACY" = true ] || [ "$A11Y" = true ]; then
+  browsers="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+  if ! ls -d "$browsers"/chromium-* >/dev/null 2>&1; then
+    say "Playwright Chromium is missing from $browsers; run: cd web && npx playwright install chromium"
+    fail=1
+  else
+    if { [ "$E2E" = true ] || [ "$A11Y" = true ]; } && [ ! -f web/storybook-static/index.json ]; then
+      web_gate "Storybook build (browser-suite prerequisite)" npm run build-storybook
+    fi
+    if { [ "$E2E" = true ] || [ "$LEGACY" = true ]; } && [ ! -f web/dist/index.html ]; then
+      web_gate "production app build (browser-suite prerequisite)" npm run build:app:ci
+    fi
+    [ "$LEGACY" = true ] && web_gate "legacy DOM characterization" npm run test:e2e:legacy
+    [ "$E2E" = true ] && web_gate "composed browser workflows" npm run test:e2e
+    [ "$A11Y" = true ] && web_gate "accessibility browser sweep" npm run test:e2e:a11y
+  fi
 fi
 
 [ "$fail" -eq 0 ] && say "ok"

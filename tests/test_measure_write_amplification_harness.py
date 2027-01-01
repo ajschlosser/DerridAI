@@ -469,3 +469,74 @@ def test_journal_benchmark_demonstrates_watermark_not_per_call_rewrites(tmp_path
     assert result["total_journal_write_bytes"] == result["append_bytes"] + result["compaction_bytes"]
     assert result["rewrite_overhead_ratio"] is not None and result["rewrite_overhead_ratio"] > 1.0
     assert result["retained_journal_bytes"] < result["total_journal_write_bytes"]
+
+
+def test_phase_build_json_buckets_attribute_writes_to_stages(repo_manager):
+    """Per-phase build.json buckets: markers carry cumulative counts; buckets derive cleanly.
+
+    The write-amplification bound (plan §7 W1) is per phase: a phase's build.json
+    writes should equal its synchronous-class events plus the telemetry flushes
+    that fell due while it ran. This fixture drives the real manager write paths
+    under the real counter and pins the marker/bucket arithmetic: buffered
+    telemetry produces no marker and no write, a stage transition produces
+    exactly one write and one marker carrying the count observed before it, and
+    a mid-phase flush lands in the phase where it happened.
+    """
+    repo, manager, build_id = repo_manager
+    # The manager's startup sweep marks the fixture's queued build "interrupted"
+    # (crash recovery); put it back to a fresh non-terminal state so the
+    # flush-path assertions below describe a live build.
+    stored = repo.get_build(build_id)
+    stored["status"] = "queued"
+    stored["stage"] = "queued"
+    repo.save_build(stored)
+    # The periodic timer must not flush mid-test: the bound here is about which
+    # caller actions produce writes, not about elapsed time.
+    manager._telemetry_flush_interval = 10_000.0
+    counter = harness.PersistenceCounter()
+    transitions = counter.wrap_stage_tracking(manager)
+    counter.install()
+    try:
+        # Bufferable telemetry only: buffered, no build.json write, no marker.
+        manager._update(build_id, progress=0.1)
+        manager._increment_metric(build_id, "calls")
+        assert not counter.json_writes_by_label.get("build.json")
+        # A real stage transition (queued -> structure): one write; its marker
+        # carries the count observed before the write (zero so far).
+        manager._update(build_id, stage="structure", progress=0.2)
+        # Same phase continues: a buffered tick lands via an explicit flush.
+        manager._update(build_id, progress=0.3)
+        assert manager._flush_telemetry_buffer(build_id) is True
+        # The next transition's marker carries the two writes above.
+        manager._update(build_id, stage="segmenting")
+    finally:
+        counter.uninstall()
+        manager._telemetry_timer_stop.set()
+
+    total = len(counter.json_writes_by_label.get("build.json") or ())
+    assert total == 3
+    assert [t["build_json_writes_so_far"] for t in transitions] == [0, 2]
+    buckets = harness._phase_build_json_buckets(transitions, total)
+    assert buckets == [
+        {"stage": "structure", "build_json_writes": 2},
+        {"stage": "segmenting", "build_json_writes": 1},
+    ]
+    assert sum(b["build_json_writes"] for b in buckets) == total
+
+
+def test_phase_bucket_derivation_covers_pre_transition_and_tail():
+    """The derivation itself: a leading bucket, a tail bucket, and honest zero cases."""
+    transitions = [
+        {"stage": "a", "build_json_writes_so_far": 2},
+        {"stage": "b", "build_json_writes_so_far": 5},
+    ]
+    buckets = harness._phase_build_json_buckets(transitions, 7)
+    assert buckets == [
+        {"stage": None, "build_json_writes": 2},  # writes before the first marker
+        {"stage": "a", "build_json_writes": 3},  # between markers a and b
+        {"stage": "b", "build_json_writes": 2},  # after the last marker, to the end
+    ]
+    assert sum(b["build_json_writes"] for b in buckets) == 7
+    # No transitions: every write is one unattributed bucket; zero writes, no buckets.
+    assert harness._phase_build_json_buckets([], 4) == [{"stage": None, "build_json_writes": 4}]
+    assert harness._phase_build_json_buckets([], 0) == []

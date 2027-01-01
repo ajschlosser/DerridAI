@@ -27,15 +27,17 @@ without these numbers (plan §14).
 How: runs real manager/repository code against synthetic blocks in a temporary corpus root, with
 `chat_complete` replaced by an instrumented stub that answers every structured schema the build
 uses, counts calls, and measures prompt/response volume. Persistence is measured by wrapping the
-repository's JSON writer (every build.json / checkpoint / records.jsonl write is captured with its
-serialized size), the record-store methods, and the manager's stage transitions. The append-only
-LLM trace journal bypasses the JSON writer funnel, so its two writers are wrapped directly:
-lifetime append, tail-repair, and compaction volumes are each counted exactly once, because
-retained size alone cannot show write volume once compaction evicts. `--journal-benchmark N` adds
-a bounded synthetic trace workload (no provider, no segmentation) that demonstrates the retention
-watermark keeps journal rewrites rare. No real inference, no network, no production stores. DI
-analysis is stubbed with a structurally representative payload; the DI size figures are a
-synthetic structural estimate, not a real-model measurement.
+repository's JSON writer (every build.json / checkpoint write is captured with its serialized
+size), the record-store methods, and the manager's stage transitions. Two writers bypass the
+JSON writer funnel and are wrapped directly: the record store's two full JSONL rewriters
+(`save_records`, `refresh_records_projection`) and the append-only LLM trace journal. For the
+JSONL rewriters a full replacement writes the whole file, so the post-call file size is the
+rewrite volume; for the journal, lifetime append, tail-repair, and compaction volumes are each
+counted exactly once, because retained size alone cannot show write volume once compaction evicts.
+`--journal-benchmark N` adds a bounded synthetic trace workload (no provider, no segmentation)
+that demonstrates the retention watermark keeps journal rewrites rare. No real inference, no
+network, no production stores. DI analysis is stubbed with a structurally representative payload;
+the DI size figures are a synthetic structural estimate, not a real-model measurement.
 
 Usage (from the repository root, with the project virtualenv active):
 
@@ -364,12 +366,16 @@ class InstrumentedProvider:
 class PersistenceCounter:
     """Wraps the repository's writers to count every durable rewrite and its serialized size.
 
-    `_json_write` is the single funnel for build.json, every checkpoint, records.jsonl, and
-    asset metadata, so wrapping it captures every whole-file JSON rewrite. Append-only
-    writers bypass it by design — the LLM trace journal appends single lines without
-    rewriting — so those volumes are measured separately (see `_trace_summary` and the
-    report's persisted sizes) rather than counted as rewrites. Record-store methods are
-    counted separately because their SQLite side does not flow through JSON writes.
+    `_json_write` funnels build.json, every checkpoint, and asset metadata, so wrapping it
+    captures those whole-file JSON rewrites. The record store's two full JSONL rewriters
+    (`save_records`, `refresh_records_projection`) bypass the funnel with their own
+    tempfile-and-replace path, so they are wrapped separately and counted under the
+    `records.jsonl` label: a full replacement writes the entire file, and the post-call
+    file size is exactly the logical rewrite volume. Append-only writers bypass the
+    funnel by design — the LLM trace journal appends single lines without rewriting — so
+    those volumes are measured separately (see `_trace_summary` and the report's persisted
+    sizes) rather than counted as rewrites. Record-store methods are counted separately
+    because their SQLite side does not flow through JSON writes.
     """
 
     def __init__(self) -> None:
@@ -429,9 +435,47 @@ class PersistenceCounter:
                 return wrapper
 
             setattr(repo, method_name, make_wrapped(method_name, original))
+        self._wrap_records_jsonl_rewriters(repo)
+
+    def _wrap_records_jsonl_rewriters(self, repo: cb.PdfCorpusRepository) -> None:
+        """Count the record store's two direct JSONL rewriters under `records.jsonl`.
+
+        `save_records` and `refresh_records_projection` replace records.jsonl through their
+        own tempfile-and-replace path, so the `_json_write` funnel wrapper never sees them
+        and every full projection rewrite was invisible to the label map. Both replace the
+        whole file, so the file size after a successful call is the rewrite's logical volume.
+        These wrappers stack on the generic method-call counters, which keep counting the
+        calls themselves.
+        """
+        counter = self
+
+        def make(name: str, fn: Any):
+            def wrapper(*args: Any, **kwargs: Any):
+                build_id = args[0] if args else kwargs.get("build_id")
+                result = fn(*args, **kwargs)
+                path = repo.build_records_path(build_id)
+                size = path.stat().st_size if path.exists() else 0
+                counter.json_writes.append(("records.jsonl", size))
+                counter.json_writes_by_label["records.jsonl"].append(size)
+                return result
+
+            wrapper.__name__ = f"counted_{name}_jsonl"
+            return wrapper
+
+        for name in ("save_records", "refresh_records_projection"):
+            setattr(repo, name, make(name, getattr(repo, name)))
 
     def wrap_stage_tracking(self, manager: cbm.PdfCorpusBuildManager) -> list[dict[str, Any]]:
-        """Record stage transitions against the running write counters."""
+        """Record stage transitions against the running write counters.
+
+        Each marker also carries the cumulative build.json write count observed
+        at the transition, so `_phase_build_json_buckets` can derive the
+        per-phase build.json buckets the plan's write-amplification bound is
+        measured against (plan §7 W1: writes per phase = synchronous-class
+        events + elapsed-time telemetry flushes). The marker is recorded before
+        the transition write runs, so a phase's bucket starts with that write
+        and covers everything up to the next marker.
+        """
         counter = self
         transitions: list[dict[str, Any]] = []
         original_update = manager._update
@@ -446,6 +490,7 @@ class PersistenceCounter:
                         "stage": str(stage),
                         "json_writes_so_far": len(counter.json_writes),
                         "json_bytes_so_far": sum(size for _, size in counter.json_writes),
+                        "build_json_writes_so_far": len(counter.json_writes_by_label.get("build.json", ())),
                     }
                 )
             return original_update(build_id, **fields)
@@ -464,6 +509,51 @@ class PersistenceCounter:
             "json_writes_by_label": by_label,
             "method_calls": dict(self.method_calls),
         }
+
+
+def _phase_build_json_buckets(
+    transitions: list[dict[str, Any]], total_build_json_writes: int
+) -> list[dict[str, Any]]:
+    """Derive per-phase build.json write buckets from the transition markers.
+
+    Why: the write-amplification bound is per phase — a phase's build.json writes
+    should equal its synchronous-class events (stage transitions, warnings,
+    acknowledgments) plus the periodic telemetry flushes that fell due while it
+    ran (plan §7 W1/§14). Aggregate write counts hide exactly the improvement
+    being measured: a telemetry-heavy phase that used to rewrite build.json on
+    every tick now reports a handful of writes, but only a per-phase breakdown
+    shows where.
+
+    How: each transition marker carries the cumulative build.json write count
+    observed at the transition. A phase's bucket runs from its marker up to the
+    next marker (so it starts with the transition write itself); the final
+    bucket covers everything after the last marker. Writes that happened before
+    the first observed transition are reported as a leading bucket with a null
+    stage, and only when non-zero. Bucket totals always sum to the given total.
+    """
+    buckets: list[dict[str, Any]] = []
+    first_marker = int(transitions[0].get("build_json_writes_so_far") or 0) if transitions else 0
+    leading_offset = 0
+    if first_marker > 0:
+        # Every write before the first observed transition belongs to no phase
+        # yet; report it as its own bucket rather than dropping it.
+        buckets.append({"stage": None, "build_json_writes": first_marker})
+        leading_offset = 1
+    for transition in transitions:
+        buckets.append({"stage": str(transition.get("stage")), "build_json_writes": 0})
+    # Each bucket covers the writes observed between its marker and the next
+    # (or the end of the run for the final bucket).
+    for index, transition in enumerate(transitions):
+        marker = int(transition.get("build_json_writes_so_far") or 0)
+        next_marker = (
+            int(transitions[index + 1].get("build_json_writes_so_far") or 0)
+            if index + 1 < len(transitions)
+            else total_build_json_writes
+        )
+        buckets[index + leading_offset]["build_json_writes"] = max(0, next_marker - marker)
+    if not transitions and total_build_json_writes > 0:
+        buckets.append({"stage": None, "build_json_writes": total_build_json_writes})
+    return buckets
 
 
 class JournalWriteCounter:
@@ -799,6 +889,9 @@ def run_build(
         "loaded_records": len(records),
         "build_json_bytes_final": build_path.stat().st_size if build_path.exists() else None,
         "stage_transitions": transitions,
+        "build_json_writes_by_phase": _phase_build_json_buckets(
+            transitions, len(counter.json_writes_by_label.get("build.json") or ())
+        ),
         "persistence": counter.summary(),
         "provider": provider.summary(),
         "trace": {**_trace_summary(repo, build_id), "journal_writes": journal_counter.summary()},

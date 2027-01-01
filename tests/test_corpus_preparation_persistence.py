@@ -417,7 +417,10 @@ def test_merge_publishes_a_live_record_counter(prepared, monkeypatch):
 
     A merge of hundreds of records moves the bar by a fraction of a percent; the
     published counter is what shows a reviewer the pass is working instead of
-    stalled. The denominator appears before the first throttled report.
+    stalled. The denominator appears before the first throttled report. Under
+    the telemetry-buffering contract (plan §7 W1) the counters are bufferable
+    telemetry: they land at the next flush (or any synchronous-class write)
+    rather than on every tick, so the test flushes before reading the disk.
     """
     repo, bid, manager = prepared
     base = repo.load_records(bid)
@@ -438,6 +441,7 @@ def test_merge_publishes_a_live_record_counter(prepared, monkeypatch):
     # The denominator is published once before the loop; each throttled report
     # then advances the numerator against that fixed denominator.
     assert seen == [(2, 0), (2, 1), (2, 2)]
+    assert manager._flush_telemetry_buffer(bid) is True
     build = repo.get_build(bid)
     assert (build["preparation_merge_total"], build["preparation_merge_completed"]) == (2, 2)
 
