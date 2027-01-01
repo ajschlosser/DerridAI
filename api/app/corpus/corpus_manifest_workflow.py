@@ -73,6 +73,7 @@ from .corpus_record_restructure import (
     record_source_unit_ids,
     source_unit_root_block_ids,
 )
+from .corpus_review_actions import _serialize_record_mutation
 from .corpus_segmentation import (
     _apply_manifest_metadata,
     _normalize_text,
@@ -1205,9 +1206,11 @@ CURRENT REVIEWED RECORD TEXT:
         return {"build": self.patch_manifest(build_id, filled), "filled": sorted(filled)}
 
 
+    @_serialize_record_mutation
     def patch_manifest(self, build_id: str, changes: dict[str, Any], expected_revision: int | None = None) -> dict[str, Any]:
         # Serialized with enrichment's own record writes: this rewrites every record's inherited fields, and a
         # pass merging results at the same moment must not have its results overwritten by a stale copy.
+        # The manager lock also serializes this method's build.json rewrite against every other writer.
         build = self.repo.get_build(build_id)
         if build.get("status") in {"queued", "running"}:
             stage = str(build.get("stage") or "")

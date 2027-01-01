@@ -1,0 +1,295 @@
+# This file is part of DerridAI, a cELF-compliant research workspace
+# Copyright © 2026  Aaron John Schlosser, PhD
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU Affero General Public License as
+# published by the Free Software Foundation, either version 3 of the
+# License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+"""Single-record metadata reruns must not lose a concurrent writer's edits.
+
+Why: ``rerun_metadata`` holds the manager lock through its provider call and then
+commits the enriched snapshot. A writer that does not take the manager lock (the
+document-manifest patch reached the repository directly) could land edits inside
+that window and have them silently replaced; a rerun started while enrichment
+work was still active could likewise be overwritten by a stale worker
+completion. Reviewers must never lose either edit.
+How: these tests drive the production methods with a stubbed provider. The
+concurrency tests use Events and bounded joins; the durability tests simulate a
+repository-level writer inside the provider call — the same level the pre-fix
+lock-free writers used — to pin the merge guarantees directly.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+import time
+import types
+from pathlib import Path
+
+try:
+    import chromadb  # type: ignore  # noqa: F401
+except ModuleNotFoundError:
+    sys.modules["chromadb"] = types.SimpleNamespace()
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "api"))
+
+from app.config import APP_VERSION
+from app.corpus import corpus_builder as cb
+
+BOUND = 10  # seconds; every wait in this file is bounded so a regression hangs nothing
+
+
+def install_review_build(tmp_path: Path, record: dict):
+    """Create a temp repository and an awaiting-review build with one record (r1).
+
+    Mirrors the helper in ``test_human_overrides_and_reruns.py``; test modules
+    here are self-contained by convention.
+    """
+    repo = cb.PdfCorpusRepository(tmp_path / "repo")
+    asset = {
+        "asset_id": "asset-fox", "sha256": "sha-fox", "filename": "fox.pdf",
+        "page_count": 1, "block_count": 1, "ocr_pages": 0, "warnings": [],
+        "metadata": {}, "pages": [{"page": 1, "width": 612, "height": 792}],
+    }
+    cb._json_write(repo.asset_meta_path(asset["asset_id"]), asset)
+    source_text = str(record.get("source_extracted_text") or record.get("text") or "Original extraction")
+    repo.asset_blocks_path(asset["asset_id"]).write_text(
+        json.dumps({
+            "block_id": "b1", "page": 1, "bbox": [0, 0, 100, 100], "type": "paragraph",
+            "text": source_text, "extraction_method": "native", "confidence": 1.0,
+        }) + "\n", encoding="utf-8",
+    )
+    build = repo.create_build({
+        "asset_id": asset["asset_id"], "source_sha256": asset["sha256"],
+        "source_filename": asset["filename"], "source_page_count": 1, "source_block_count": 1,
+        "schema_version": cb.SCHEMA_VERSION, "profile_id": cb.PROFILE_VERSION,
+        "app_version": APP_VERSION, "provider": "ollama", "model": "test-model",
+        "request": {"enrichment_mode": "fast", "semantic_indexing": False},
+        "manifest": {}, "status": "awaiting_review", "stage": "review",
+    })
+    record.setdefault("record_id", "r1")
+    record.setdefault("record_revision", 1)
+    record.setdefault("text", source_text)
+    record.setdefault("text_length", len(record["text"]))
+    record.setdefault("source_asset_id", asset["asset_id"])
+    record.setdefault("source_block_ids", ["b1"])
+    record.setdefault("source_spans", [{"block_id": "b1", "page": 1, "confidence": 1.0}])
+    record.setdefault("pdf_pages", [1])
+    record.setdefault("review_disposition", "pending")
+    record.setdefault("accepted", False)
+    record.setdefault("rejected", False)
+    record.setdefault("metadata_field_status", {})
+    repo.save_records(build["build_id"], [record])
+    build = repo.get_build(build["build_id"])
+    build.update({"status": "awaiting_review", "stage": "review", "record_count": 1, "metadata_total": 1, "metadata_completed": 1})
+    repo.save_build(build)
+    return repo, build
+
+
+def _stub_metadata(speaker: str = "Model speaker") -> dict:
+    return {
+        "metadata": {
+            "speaker": speaker, "region_type": "main_text", "primary_text": True,
+            "discourse_role": "analysis",
+        },
+        "field_evidence": {}, "review_reason": "",
+    }
+
+
+def test_record_rerun_during_the_main_pass_defers_to_the_pass_machinery(tmp_path: Path, monkeypatch):
+    """A rerun requested while the main enrichment pass runs must not race it.
+
+    The record row is replaced from a pre-provider snapshot, so a rerun that ran
+    inline during the main pass would fight the pass's tail writers and any
+    stale worker completion. The designed answer is the requeue path: priority
+    plus feedback for the pass machinery, and no row write from the rerun.
+    """
+    repo, build = install_review_build(tmp_path, {"text": "Derrida discusses hospitality."})
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    called: list[str] = []
+
+    def fake(_request, prompt, *, response_model, max_tokens, schema_name, build_id="", **_kwargs):
+        called.append(schema_name)
+        return _stub_metadata()
+
+    monkeypatch.setattr(manager, "_chat_json", fake)
+    active = repo.get_build(build["build_id"])
+    active.update({"status": "running", "stage": "enriching"})
+    repo.save_build(active)
+
+    manager.rerun_metadata(build["build_id"], "r1", {"provider": "ollama", "model": "test"})
+
+    assert called == [], "the immediate rerun path must not run while the main pass is active"
+    updated = repo.get_build(build["build_id"])
+    assert updated["metadata_priority_record_ids"] == ["r1"]
+    assert updated["metadata_review_feedback"][-1]["source"] == "human_requeue"
+    row = repo.load_records(build["build_id"])[0]
+    assert "speaker" not in row, "the deferred rerun must not touch the record row"
+
+
+def test_manifest_patch_and_record_rerun_keep_both_edits(tmp_path: Path, monkeypatch):
+    """A manifest patch landing during a rerun's provider call must survive.
+
+    The manifest patch rewrites every record's inherited fields and bumps each
+    record revision; the rerun commits from a pre-provider snapshot. Whichever
+    order they reach the store, the other edit must remain visible: the rerun
+    commits under the manager lock, and the patch is serialized with it.
+    """
+    repo, build = install_review_build(tmp_path, {"text": "Derrida discusses hospitality."})
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    provider_started = threading.Event()
+    release_provider = threading.Event()
+
+    def fake(_request, prompt, *, response_model, max_tokens, schema_name, build_id="", **_kwargs):
+        provider_started.set()
+        assert release_provider.wait(BOUND), "the test must release the provider call"
+        return _stub_metadata()
+
+    monkeypatch.setattr(manager, "_chat_json", fake)
+    outcomes: dict[str, object] = {}
+
+    def run_rerun():
+        outcomes["rerun"] = manager.rerun_metadata(
+            build["build_id"], "r1", {"provider": "ollama", "model": "test"},
+        )
+
+    def run_patch():
+        outcomes["patch"] = manager.patch_manifest(build["build_id"], {"title": "Patched title"})
+
+    rerun_thread = threading.Thread(target=run_rerun, name="rerun-worker")
+    rerun_thread.start()
+    assert provider_started.wait(BOUND), "the rerun must reach its provider call"
+    patch_thread = threading.Thread(target=run_patch, name="patch-worker")
+    patch_thread.start()
+    # Give a pre-fix unsynchronized patch every chance to land inside the window.
+    time.sleep(0.2)
+    release_provider.set()
+    rerun_thread.join(BOUND)
+    patch_thread.join(BOUND)
+    assert not rerun_thread.is_alive() and not patch_thread.is_alive()
+
+    row = repo.load_records(build["build_id"])[0]
+    saved = repo.get_build(build["build_id"])
+    assert saved["manifest"]["title"] == "Patched title"
+    assert row.get("document_title") == "Patched title", "the manifest patch's inherited value was lost"
+    assert row.get("speaker") == "Model speaker", "the rerun's enrichment was lost"
+    assert row.get("record_revision") == 3, (
+        "each real content change must move the revision: the applied rerun (1→2) "
+        "then the manifest patch (2→3)"
+    )
+    assert row.get("needs_review") is True, "the manifest patch reopens the record for review"
+
+
+def test_rerun_commit_preserves_concurrent_repository_edits(tmp_path: Path, monkeypatch):
+    """Edits that reach the record row inside the provider window must survive.
+
+    This simulates a repository-level writer inside the provider call — the same
+    level the pre-fix lock-free writers used — to pin the merge guarantee
+    directly: the rerun result applies only where the live row still agrees with
+    the pre-call snapshot; anything else belongs to whoever changed it.
+    """
+    repo, build = install_review_build(tmp_path, {"text": "Derrida discusses hospitality."})
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    wrote = threading.Event()
+
+    def fake(_request, prompt, *, response_model, max_tokens, schema_name, build_id="", **_kwargs):
+        if not wrote.is_set():
+            wrote.set()
+            records = repo.load_records(build["build_id"])
+            records[0]["speaker"] = "Concurrent reviewer"
+            records[0]["needs_review"] = True
+            records[0]["record_revision"] = 2
+            repo.save_records(build["build_id"], records)
+        return _stub_metadata()
+
+    monkeypatch.setattr(manager, "_chat_json", fake)
+    manager.rerun_metadata(build["build_id"], "r1", {"provider": "ollama", "model": "test"})
+
+    row = repo.load_records(build["build_id"])[0]
+    assert row.get("speaker") == "Concurrent reviewer", "the concurrent edit to a family field was clobbered"
+    assert row.get("needs_review") is True, "the concurrent review flag was clobbered"
+    assert row.get("discourse_role") == "analysis", "the rerun result still applies to untouched fields"
+    assert row.get("record_revision") == 3, "the applied rerun bumps the concurrently bumped revision"
+    assert row.get("text") == "Derrida discusses hospitality."
+
+
+def test_rerun_result_is_deferred_when_the_record_text_changes_mid_call(tmp_path: Path, monkeypatch):
+    """A rerun whose result is stale against changed text must defer, not apply.
+
+    If the record's documentary text changed while the provider call was in
+    flight, the fresh metadata describes the OLD text. Applying it would attach
+    metadata to a document state it was never computed for; the record must keep
+    its new text and the request must defer to the pass machinery.
+    """
+    repo, build = install_review_build(tmp_path, {"text": "Derrida discusses hospitality."})
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    wrote = threading.Event()
+    changed_text = "A corrected passage about the gift of death."
+
+    def fake(_request, prompt, *, response_model, max_tokens, schema_name, build_id="", **_kwargs):
+        if not wrote.is_set():
+            wrote.set()
+            records = repo.load_records(build["build_id"])
+            records[0]["text"] = changed_text
+            records[0]["text_length"] = len(changed_text)
+            repo.save_records(build["build_id"], records)
+        return _stub_metadata()
+
+    monkeypatch.setattr(manager, "_chat_json", fake)
+    result = manager.rerun_metadata(build["build_id"], "r1", {"provider": "ollama", "model": "test"})
+
+    row = repo.load_records(build["build_id"])[0]
+    assert row.get("text") == changed_text, "the concurrent text change was replaced by the stale snapshot"
+    assert row.get("speaker") != "Model speaker", "stale enrichment must not be applied to new text"
+    assert result.get("metadata_priority_record_ids") == ["r1"], "the request defers through the priority marker"
+    assert result["metadata_review_feedback"][-1]["source"] == "human_requeue"
+
+
+def test_rerun_without_concurrency_still_applies_the_full_result(tmp_path: Path, monkeypatch):
+    """Behavior pin: with no concurrent writer, the rerun applies as before.
+
+    The merge and the deferral rules must not weaken the ordinary single-record
+    rerun: the model's values land, the selected family's bookkeeping is
+    refreshed, other families keep their state, and human-owned values survive.
+    """
+    record = {
+        "text": "Derrida discusses hospitality.",
+        "speaker": "Human reviewer",
+        "metadata_field_status": {"speaker": {"status": "human_confirmed", "method": "human"}},
+        "metadata_stage_status": {"discourse": "complete", "quotation": "complete", "indexing": "complete"},
+        "metadata_execution_ledger": {
+            "discourse": {"state": "complete"}, "quotation": {"state": "complete"}, "indexing": {"state": "complete"},
+        },
+    }
+    repo, build = install_review_build(tmp_path, record)
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    called: list[str] = []
+
+    def fake(_request, prompt, *, response_model, max_tokens, schema_name, build_id="", **_kwargs):
+        called.append(schema_name)
+        return _stub_metadata()
+
+    monkeypatch.setattr(manager, "_chat_json", fake)
+    updated = manager.rerun_metadata(
+        build["build_id"], "r1",
+        {"provider": "ollama", "model": "test", "enrichment_mode": "fast", "families": ["discourse"]},
+    )
+
+    assert called == ["derridai_record_discourse"]
+    assert updated["speaker"] == "Human reviewer", "human ownership survives the rerun"
+    assert updated["metadata_stage_status"]["quotation"] == "complete"
+    assert updated["metadata_stage_status"]["indexing"] == "complete"
+    assert updated["text"] == "Derrida discusses hospitality."
+    assert updated["record_revision"] == 2, "the applied rerun moves the record revision"

@@ -234,6 +234,12 @@ def test_human_requeue_places_record_at_front_of_active_enrichment_queue(tmp_pat
         {"record_id": "r3", "text": "Third record", "record_revision": 1},
     ]
     repo.save_records(build["build_id"], records)
+    # The manager must exist BEFORE the build goes active: manager construction
+    # runs restart recovery, which flips every stored queued/running build to
+    # interrupted. A build that is enriching in production became running
+    # while the manager was already alive, so the active state here is set
+    # after construction — the sequence rerun_metadata actually meets.
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
     active = repo.get_build(build["build_id"])
     active.update({
         "status": "running",
@@ -242,7 +248,6 @@ def test_human_requeue_places_record_at_front_of_active_enrichment_queue(tmp_pat
         "metadata_operation": {"state": "running"},
     })
     repo.save_build(active)
-    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
 
     manager.rerun_metadata(build["build_id"], "r2", {})
     assert repo.get_build(build["build_id"])["metadata_priority_record_ids"] == ["r2"]
