@@ -166,7 +166,7 @@ def _family_key(record: dict, request: dict, *, family: str = "discourse", promp
     """The exact metadata-family layer key the integration computes for one task."""
     session = EnrichmentSession.open(request)
     identity = enrichment._metadata_family_layer_model_identity(
-        enrichment._metadata_provider_blocks(request)
+        enrichment.provider_role_blocks(request)
     )
     assert identity is not None
     prompt = (prompts or PROMPTS)[family]
@@ -499,7 +499,7 @@ def test_install_gate_rejects_a_payload_outside_the_contract(monkeypatch, manage
         layer_key=_family_key(record, REQUEST),
         stage="metadata_family",
         model_identity=enrichment._metadata_family_layer_model_identity(
-            enrichment._metadata_provider_blocks(REQUEST)
+            enrichment.provider_role_blocks(REQUEST)
         ),
         meta={"tampered": True},
         payload=json.dumps({"not": "a family answer"}).encode("utf-8"),

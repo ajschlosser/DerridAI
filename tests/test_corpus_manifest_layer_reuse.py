@@ -168,6 +168,31 @@ def test_model_change_misses(monkeypatch, manager, traces):
     assert len(calls) == 1  # re-asked under the new model
 
 
+def test_reviewer_generation_change_misses(monkeypatch, manager, traces):
+    """The review role's generation options are a key input — a decoding change re-asks.
+
+    The manifest chain may escalate to the review role, and an escalated
+    proposal is answered with the review role's own generation settings; two
+    builds whose review roles differ only in decoding parameters must not share
+    a layer (external review F3). Identical review settings still hit.
+    """
+    reviewer = {"provider": "ollama", "model": "review-model", "generation": {"temperature": 0.1}}
+    first = _build(manager)
+    _provider(monkeypatch, {"primary-model": [MANIFEST]})
+    _analyse(manager, {**REQUEST, "_review_provider": reviewer}, first)
+
+    second = _build(manager)
+    changed = {**REQUEST, "_review_provider": {**reviewer, "generation": {"temperature": 0.7}}}
+    calls = _provider(monkeypatch, {"primary-model": [MANIFEST]})
+    _analyse(manager, changed, second)
+    assert len(calls) == 1  # re-asked: the review role's decoding changed
+
+    third = _build(manager)
+    quiet = _provider(monkeypatch, {"primary-model": []})
+    _analyse(manager, changed, third)
+    assert quiet == []  # identical review settings reuse the published proposal
+
+
 def test_prompt_contract_bump_is_a_guaranteed_miss(monkeypatch, manager, traces):
     """Matrix row 14 / DoD: a contract bump is a miss for the bumped contract, never a reinterpretation."""
     first = _build(manager)

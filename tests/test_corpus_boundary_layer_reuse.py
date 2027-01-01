@@ -270,6 +270,35 @@ def test_model_change_misses_the_layer(monkeypatch, manager, traces):
     assert _sources(third_boundaries).get("b5") == "cross_build_layer_classifier"
 
 
+def test_reviewer_generation_change_misses_the_layer(monkeypatch, manager, traces):
+    """The review role's generation options are part of the computation identity.
+
+    An escalated decision is answered with the review role's own generation
+    settings (the execution path passes the whole role configuration through),
+    so two builds whose review roles differ only in decoding parameters compute
+    under different responder settings and must not share a layer (external
+    review F3). Identical review settings still hit.
+    """
+    reviewer = {"provider": "ollama", "model": "review-model", "generation": {"temperature": 0.1}}
+    first = _build(manager)
+    _stub(monkeypatch, {"primary-model": [SPLIT_B5]})
+    _run_pass(manager, monkeypatch, first, request={**REQUEST, "_review_provider": reviewer})
+
+    second = _build(manager)
+    changed = {**REQUEST, "_review_provider": {**reviewer, "generation": {"temperature": 0.7}}}
+    calls = _stub(monkeypatch, {"primary-model": [SPLIT_B5]})
+    second_boundaries = _run_pass(manager, monkeypatch, second, request=changed)
+    assert len(calls) == 1  # re-asked: the review role's decoding changed
+    assert _sources(second_boundaries).get("b5") == "local_batch_classifier"
+
+    # Identical review settings reuse what the changed-settings build published.
+    third = _build(manager)
+    quiet = _stub(monkeypatch, {"primary-model": []})
+    third_boundaries = _run_pass(manager, monkeypatch, third, request=changed)
+    assert quiet == []
+    assert _sources(third_boundaries).get("b5") == "cross_build_layer_classifier"
+
+
 def test_prompt_contract_bump_is_a_guaranteed_miss(monkeypatch, manager, traces):
     """Matrix row 14 / DoD: a contract bump is a miss for the bumped contract, never a reinterpretation."""
     first = _build(manager)

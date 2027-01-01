@@ -199,6 +199,7 @@ from .corpus_llm_helpers import (
     _sanitize_touchup_output,
     _stage_limits,
     _stage_timeouts,
+    provider_role_blocks,
 )
 from .corpus_manifest_workflow import ManifestWorkflowMixin
 from .corpus_metadata_enrichment_execution import MetadataEnrichmentExecutionMixin
@@ -493,28 +494,6 @@ def _manifest_layer_identity(request: dict[str, Any]) -> ModelIdentity:
     )
 
 
-def _manifest_provider_role_blocks(request: dict[str, Any]) -> list[dict[str, str]]:
-    """The resolved provider blocks of every role the manifest chain configures.
-
-    The manifest pipeline may escalate to a review provider role, so the key binds
-    every configured role's resolved provider/model/base_url: two builds with
-    different review providers compute under different responder sets and must not
-    share a layer.
-    """
-    blocks: list[dict[str, str]] = []
-    reviewer = request.get("_review_provider")
-    for role in sorted(_provider_roles(request)):
-        config = reviewer if role == "review" and isinstance(reviewer, dict) else request
-        provider, model, base_url, _api_key, _generation = _llm_config(config)
-        blocks.append({
-            "role": role,
-            "provider": provider,
-            "model": model,
-            "base_url": str(base_url or ""),
-        })
-    return blocks
-
-
 def _manifest_pipeline_identity(request: dict[str, Any]) -> dict[str, Any] | None:
     """The reuse-comparable identity of the document-manifest pipeline, or None.
 
@@ -581,7 +560,7 @@ def _manifest_layer_key(
         "manifest_num_predict": int(limits["manifest_num_predict"]),
         "response_model": f"{DocumentManifestModel.__module__}.{DocumentManifestModel.__qualname__}",
         "generation": _generation_options(request).model_dump(mode="json"),
-        "provider_roles": _manifest_provider_role_blocks(request),
+        "provider_roles": provider_role_blocks(request),
     }
     return build_layer_key(
         LayerKeyRequest(

@@ -37,6 +37,7 @@ from .corpus_llm_helpers import (
     _llm_config,
     _provider_roles,
     _stage_limits,
+    provider_role_blocks,
 )
 from .corpus_models import (
     SEGMENTATION_PROMPT_VERSION,
@@ -141,27 +142,7 @@ def _boundary_layer_identity(request: dict[str, Any]) -> ModelIdentity:
     )
 
 
-def _boundary_provider_role_blocks(request: dict[str, Any]) -> list[dict[str, str]]:
-    """The resolved provider blocks of every role the chain configures.
 
-    A decision may be answered by the review role after escalation, so the key
-    binds every role the chain configures: two builds with different review
-    providers compute under different responder sets and must not share a
-    layer. The primary identity in ``model_identity`` stays the publisher's
-    established identity.
-    """
-    blocks: list[dict[str, str]] = []
-    reviewer = request.get("_review_provider")
-    for role in sorted(_provider_roles(request)):
-        config = reviewer if role == "review" and isinstance(reviewer, dict) else request
-        provider, model, base_url, _api_key, _generation = _llm_config(config)
-        blocks.append({
-            "role": role,
-            "provider": provider,
-            "model": model,
-            "base_url": str(base_url or ""),
-        })
-    return blocks
 
 
 def _boundary_layer_key(
@@ -213,7 +194,7 @@ def _boundary_layer_key(
         "response_model": f"{BoundaryBatchResponseModel.__module__}.{BoundaryBatchResponseModel.__qualname__}",
         "stage_limits": {"segmentation_num_predict": int(limits["segmentation_num_predict"])},
         "generation": _generation_options(request).model_dump(mode="json"),
-        "provider_roles": _boundary_provider_role_blocks(request),
+        "provider_roles": provider_role_blocks(request),
     }
     # The pipeline certification binds as strings: the resolved pipeline's
     # version is an int, and the key derivation requires named, string values
