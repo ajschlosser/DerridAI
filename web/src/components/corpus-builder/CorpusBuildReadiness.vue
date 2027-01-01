@@ -48,6 +48,8 @@ const props = withDefaults(
     canStart?: boolean;
     busy?: boolean;
     issues?: CorpusSetupIssue[];
+    /** Whether the next build may reuse earlier builds' results ("reuse") or must run fresh ("scratch"). */
+    stageCachePolicy?: "reuse" | "scratch";
   }>(),
   {
     sourceFilename: "",
@@ -66,10 +68,20 @@ const props = withDefaults(
     canStart: false,
     busy: false,
     issues: () => [],
+    stageCachePolicy: "reuse",
   },
 );
-const emit = defineEmits<{ build: []; editSection: [section: CorpusSetupSectionId] }>();
+const emit = defineEmits<{
+  build: [];
+  editSection: [section: CorpusSetupSectionId];
+  "update:stageCachePolicy": [value: "reuse" | "scratch"];
+}>();
 const i18n = useI18nStore();
+/** The reuse-policy choice, writable through the parent so the setup draft owns it. */
+const stageCachePolicyModel = computed<"reuse" | "scratch">({
+  get: () => props.stageCachePolicy,
+  set: (value) => emit("update:stageCachePolicy", value),
+});
 // Warnings describe the settings as they are now; closing one hides it until the warning itself changes.
 const dismissed = ref(new Set<string>());
 const warnings = computed(() =>
@@ -277,6 +289,40 @@ const sourceFacts = computed(() => {
       {{ i18n.tf("pdf_corpus.active_build_capacity", { count: activeBuildCount }) }}
     </p>
 
+    <div
+      class="reuse-policy"
+      role="radiogroup"
+      :aria-label="i18n.t('pdf_corpus.reuse_policy_title')"
+    >
+      <div class="reuse-policy-heading">
+        <b>{{ i18n.t("pdf_corpus.reuse_policy_title") }}</b>
+        <small>{{ i18n.t("pdf_corpus.reuse_policy_help") }}</small>
+      </div>
+      <label
+        ><input
+          v-model="stageCachePolicyModel"
+          type="radio"
+          name="pdf-corpus-build-reuse-policy"
+          value="reuse"
+          :disabled="busy"
+        /><span
+          ><b>{{ i18n.t("pdf_corpus.reuse_policy_reuse") }}</b
+          ><small>{{ i18n.t("pdf_corpus.reuse_policy_reuse_help") }}</small></span
+        ></label
+      ><label
+        ><input
+          v-model="stageCachePolicyModel"
+          type="radio"
+          name="pdf-corpus-build-reuse-policy"
+          value="scratch"
+          :disabled="busy"
+        /><span
+          ><b>{{ i18n.t("pdf_corpus.reuse_policy_scratch") }}</b
+          ><small>{{ i18n.t("pdf_corpus.reuse_policy_scratch_help") }}</small></span
+        ></label
+      >
+    </div>
+
     <div class="build-command-actions">
       <UiButton
         v-if="blocking"
@@ -443,6 +489,63 @@ const sourceFacts = computed(() => {
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--fs-sm);
+}
+.reuse-policy {
+  display: grid;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+.reuse-policy-heading {
+  display: grid;
+  gap: 2px;
+}
+.reuse-policy-heading b {
+  font-size: var(--fs-sm);
+}
+.reuse-policy-heading small {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.reuse-policy > label {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  cursor: pointer;
+}
+.reuse-policy input[type="radio"] {
+  inline-size: 16px;
+  block-size: 16px;
+  flex: 0 0 auto;
+  margin-top: 2px;
+  accent-color: var(--accent-fg);
+}
+.reuse-policy label > span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.reuse-policy label b {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+}
+.reuse-policy label small {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.reuse-policy > label:has(input:checked) b {
+  color: var(--accent-fg);
+}
+.reuse-policy > label:focus-within {
+  outline: 2px solid var(--accent-fg);
+  outline-offset: 2px;
+  border-radius: var(--radius-control);
+}
+.reuse-policy > label:has(input:disabled) {
+  cursor: default;
+  opacity: 0.6;
 }
 .build-command-bar :deep(.build-action) {
   min-height: 2.75rem;

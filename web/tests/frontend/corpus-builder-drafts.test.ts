@@ -54,6 +54,7 @@ function setup(user: BrowserStorageUser = RESEARCHER) {
   const llmTouchupDuringEnrichment = ref(false);
   const noiseUnusableThreshold = ref(50);
   const llmAssessTextNoise = ref(true);
+  const stageCachePolicy = ref<"reuse" | "scratch">("reuse");
   const drafts = useCorpusBuilderDrafts({
     currentBuild,
     schemaId,
@@ -78,6 +79,7 @@ function setup(user: BrowserStorageUser = RESEARCHER) {
     llmTouchupDuringEnrichment,
     noiseUnusableThreshold,
     llmAssessTextNoise,
+    stageCachePolicy,
     getUser: () => currentUser.value,
   });
   return {
@@ -91,6 +93,7 @@ function setup(user: BrowserStorageUser = RESEARCHER) {
     generationOverrides,
     stageLimits,
     noiseUnusableThreshold,
+    stageCachePolicy,
     setConcurrencyOverride,
   };
 }
@@ -100,6 +103,7 @@ describe("Corpus Builder browser drafts", () => {
     const state = setup();
     state.selectedProviderId.value = "remote";
     state.enrichmentMode.value = "deep";
+    state.stageCachePolicy.value = "scratch";
     state.drafts.persistBuilderDraft();
 
     const key = `${DRAFT_KEY}.researcher:u1`;
@@ -109,6 +113,7 @@ describe("Corpus Builder browser drafts", () => {
       selectedProviderId: "remote",
       enrichmentMode: "deep",
       schemaId: "schema-1",
+      stageCachePolicy: "scratch",
     });
 
     // A later edit persists over the same key.
@@ -119,9 +124,11 @@ describe("Corpus Builder browser drafts", () => {
     // A fresh visit resumes what the last session left behind.
     state.selectedProviderId.value = "local";
     state.enrichmentMode.value = "fast";
+    state.stageCachePolicy.value = "reuse";
     state.drafts.restoreBuilderDraft();
     expect(state.selectedProviderId.value).toBe("openai");
     expect(state.enrichmentMode.value).toBe("deep");
+    expect(state.stageCachePolicy.value).toBe("scratch");
   });
 
   it("keeps one account's drafts out of another account's reach", () => {
@@ -173,6 +180,7 @@ describe("Corpus Builder browser drafts", () => {
         enrichmentMode: "turbo",
         documentNlpProvider: "stanford",
         noiseUnusableThreshold: "abc",
+        stageCachePolicy: "sometimes",
       }),
     );
     state.drafts.restoreBuilderDraft();
@@ -181,6 +189,7 @@ describe("Corpus Builder browser drafts", () => {
     expect(state.enrichmentMode.value).toBe("fast");
     expect(state.documentNlpProvider.value).toBe("auto");
     expect(state.noiseUnusableThreshold.value).toBe(50);
+    expect(state.stageCachePolicy.value).toBe("reuse");
   });
 
   it("clamps the restored noise threshold into its percentage range", () => {
