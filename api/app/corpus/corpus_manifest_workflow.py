@@ -203,6 +203,7 @@ class ManifestWorkflowMixin:
         def _catalog_enrich_manifest(self, manifest: dict[str, Any], request: dict[str, Any], build_id: str) -> dict[str, Any]: ...
         def _write_start_page_to_layout(self, asset_id: str, start_page: Any) -> None: ...
         def _rewrite_and_validate(self, build_id: str, records: list[dict[str, Any]], *, persist_records: bool = True) -> dict[str, Any]: ...
+        def _close_stage_cache(self, build_id: str) -> None: ...
 
     def _automatic_units(self, asset: dict[str, Any], request: dict[str, Any], profile_id: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
         """Use sentence units for paragraphs too long for the requested records, when no unit policy was chosen.
@@ -1192,21 +1193,29 @@ CURRENT REVIEWED RECORD TEXT:
         asset = self.repo.get_asset(str(build.get("asset_id") or ""))
         blocks = self.repo.load_blocks(str(build.get("asset_id") or ""))
         active_request = self._interactive_llm_request(build_id, request or None)
-        # An explicit re-evaluation: bypass the cross-build layer read so the
-        # reviewer gets a freshly executed judgement (§4.5). A successful fresh
-        # proposal still publishes for ordinary repeated builds.
-        fresh = self._document_manifest(asset, blocks, active_request, build_id, allow_cache_read=False)
-        if bool(active_request.get("auto_enrich_work_metadata", True)):
-            fresh = self._catalog_enrich_manifest(fresh, active_request, build_id)
-        current = dict(build.get("manifest") or {})
-        empty: tuple[object, ...] = (None, "", [])
-        filled = {
-            key: fresh[key] for key in DocumentManifestModel.model_fields
-            if current.get(key) in empty and fresh.get(key) not in empty
-        }
-        if not filled:
-            return {"build": build, "filled": []}
-        return {"build": self.patch_manifest(build_id, filled), "filled": sorted(filled)}
+        # A successful fresh proposal still publishes for ordinary repeated
+        # builds, so this pass can acquire the build's stage-cache client even
+        # though it bypasses the layer read. It is the build's last use: the
+        # terminal boundary closes the client on every exit — the nothing-to-
+        # fill early return included — so the published counts reach build.json
+        # and the registry holds only in-flight builds (external review F4).
+        try:
+            # An explicit re-evaluation: bypass the cross-build layer read so
+            # the reviewer gets a freshly executed judgement (§4.5).
+            fresh = self._document_manifest(asset, blocks, active_request, build_id, allow_cache_read=False)
+            if bool(active_request.get("auto_enrich_work_metadata", True)):
+                fresh = self._catalog_enrich_manifest(fresh, active_request, build_id)
+            current = dict(build.get("manifest") or {})
+            empty: tuple[object, ...] = (None, "", [])
+            filled = {
+                key: fresh[key] for key in DocumentManifestModel.model_fields
+                if current.get(key) in empty and fresh.get(key) not in empty
+            }
+            if not filled:
+                return {"build": build, "filled": []}
+            return {"build": self.patch_manifest(build_id, filled), "filled": sorted(filled)}
+        finally:
+            self._close_stage_cache(build_id)
 
 
     @_serialize_record_mutation

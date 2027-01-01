@@ -21,9 +21,11 @@ from __future__ import annotations
 import copy
 import json
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from app.corpus import corpus_build_manager as cbm
 from app.corpus import corpus_builder as cb
 from app.corpus import corpus_enrichment_reruns as reruns
 from app.corpus import stage_cache as sc
@@ -1290,3 +1292,169 @@ def test_retry_worker_releases_its_stage_cache_client(prepared, monkeypatch):
     block = repo.get_build(bid).get("stage_cache") or {}
     published = (block.get("stages", {}).get("metadata_family", {}) or {}).get("published")
     assert published == 1, "the retry's cache participation was never folded"
+
+
+def _f4_probe_entry(key: str):
+    """A valid layer entry with a distinct key, so every publication counts."""
+    return sc.PublishEntry(
+        layer_key=key,
+        stage="metadata_family",
+        model_identity=sc.tag_model_identity("metadata-family", None, "f4-probe"),
+        meta={},
+        payload=b"{}",
+    )
+
+
+def test_concurrent_closes_fold_the_cumulative_total_exactly(prepared, monkeypatch):
+    """F4: two overlapping closes of one build serialize their folds.
+
+    The reviewer's interleaving: a terminal close pops its client, a later
+    operation re-registers a fresh one, and the second close pops that client
+    while the first fold is still in flight. The fold — read of the current
+    block, merge, write — runs under the manager and repository locks, so
+    each fold reads the total the previous one wrote and no contribution is
+    lost. The widened fold window makes the pre-fix read-merge-write race
+    deterministic: both folds read the same empty block and the last write
+    erases the other's contribution.
+    """
+    repo, bid, manager = prepared
+    manager._stage_cache_client(bid).publish("metadata_family", [_f4_probe_entry("f4-first")])
+
+    real_merge = cbm.merge_stage_cache_summaries
+
+    def slow_merge(existing, incoming):
+        time.sleep(0.05)
+        return real_merge(existing, incoming)
+
+    monkeypatch.setattr(cbm, "merge_stage_cache_summaries", slow_merge)
+
+    first = threading.Thread(target=manager._close_stage_cache, args=(bid,))
+    first.start()
+    deadline = time.monotonic() + 5
+    while bid in manager._stage_cache_clients and time.monotonic() < deadline:
+        time.sleep(0.001)
+    assert bid not in manager._stage_cache_clients, "the first close never popped its client"
+    for index in range(3):
+        manager._stage_cache_client(bid).publish(
+            "metadata_family", [_f4_probe_entry(f"f4-second-{index}")]
+        )
+    second = threading.Thread(target=manager._close_stage_cache, args=(bid,))
+    second.start()
+    first.join(timeout=10)
+    second.join(timeout=10)
+    assert not first.is_alive() and not second.is_alive()
+
+    block = repo.get_build(bid).get("stage_cache") or {}
+    published = (block.get("stages", {}).get("metadata_family", {}) or {}).get("published")
+    assert published == 4, (
+        f"the concurrent closes lost a contribution (published={published}); "
+        "each fold must read the total the previous one wrote"
+    )
+    assert bid not in manager._stage_cache_clients
+
+
+def test_di_rerun_releases_its_stage_cache_client(prepared, monkeypatch):
+    """F4: the document-reanalysis pass is a terminal use — it releases on every exit.
+
+    ``rerun_document_intelligence`` participates in the stage cache (the DI
+    layer consults and publishes), so its client must be folded into the
+    build's cumulative block and dropped at the boundary — on success and on
+    error alike (external review F4).
+    """
+    repo, bid, manager = prepared
+    monkeypatch.setattr(
+        manager, "_persist_preparation_records", lambda build_id, base, records: None
+    )
+    monkeypatch.setattr(manager, "semantic_content_graph", lambda build_id: {})
+    monkeypatch.setattr(manager, "document_intelligence", lambda build_id: {})
+
+    def run_di_with_cache_activity(build_id, records, manifest, request):
+        manager._stage_cache_client(build_id).publish(
+            "document_intelligence", [_f4_probe_entry("f4-di-rerun")]
+        )
+
+    monkeypatch.setattr(manager, "_run_document_intelligence", run_di_with_cache_activity)
+    manager.rerun_document_intelligence(bid)
+
+    assert bid not in manager._stage_cache_clients, "the DI rerun leaked its stage-cache client"
+    block = repo.get_build(bid).get("stage_cache") or {}
+    published = (block.get("stages", {}).get("document_intelligence", {}) or {}).get("published")
+    assert published == 1, "the DI rerun's participation was never folded"
+
+    # The error path releases too: a failing pass must not leak the client.
+    def failing_di(build_id, records, manifest, request):
+        manager._stage_cache_client(build_id).publish(
+            "document_intelligence", [_f4_probe_entry("f4-di-rerun-2")]
+        )
+        raise RuntimeError("analysis exploded")
+
+    monkeypatch.setattr(manager, "_run_document_intelligence", failing_di)
+    with pytest.raises(RuntimeError):
+        manager.rerun_document_intelligence(bid)
+    assert bid not in manager._stage_cache_clients, "the failed DI rerun leaked its client"
+    block = repo.get_build(bid).get("stage_cache") or {}
+    published = (block.get("stages", {}).get("document_intelligence", {}) or {}).get("published")
+    assert published == 2, "the failed pass's participation was never folded"
+
+
+def test_regenerate_manifest_releases_its_stage_cache_client(prepared, monkeypatch):
+    """F4: manifest regeneration releases on success, early return, and error.
+
+    The pass bypasses the layer read but publishes a successful fresh
+    proposal, so it can acquire the build's client. Every exit is a terminal
+    use: the nothing-to-fill early return included (external review F4).
+    """
+    repo, bid, manager = prepared
+    monkeypatch.setattr(
+        manager, "_interactive_llm_request",
+        lambda build_id, request: {"auto_enrich_work_metadata": False},
+    )
+    monkeypatch.setattr(
+        manager, "patch_manifest",
+        lambda build_id, filled, expected_revision=None: repo.get_build(build_id),
+    )
+
+    def regenerate_with_cache_activity(asset, blocks, request, build_id, *, allow_cache_read):
+        assert allow_cache_read is False, "regeneration must bypass the layer read"
+        manager._stage_cache_client(build_id).publish(
+            "document_manifest", [_f4_probe_entry("f4-manifest-regen")]
+        )
+        return {"title": "A fresh title", "notes": ""}
+
+    monkeypatch.setattr(manager, "_document_manifest", regenerate_with_cache_activity)
+
+    # Success: the fresh proposal fills an empty manifest field.
+    manager.regenerate_manifest(bid, {})
+    assert bid not in manager._stage_cache_clients, "manifest regeneration leaked its client"
+    block = repo.get_build(bid).get("stage_cache") or {}
+    published = (block.get("stages", {}).get("document_manifest", {}) or {}).get("published")
+    assert published == 1, "the regeneration's publication was never folded"
+
+    # Early return: nothing left to fill — the client is still released.
+    # The first pass "filled" the title conceptually; land it in the build so
+    # the second pass has no empty field to fill.
+    build = repo.get_build(bid)
+    build.setdefault("manifest", {})["title"] = "A fresh title"
+    repo.save_build(build)
+    def regenerate_fresh_nothing(asset, blocks, request, build_id, *, allow_cache_read):
+        manager._stage_cache_client(build_id).publish(
+            "document_manifest", [_f4_probe_entry("f4-manifest-regen-2")]
+        )
+        return {"title": "A fresh title", "notes": ""}
+
+    monkeypatch.setattr(manager, "_document_manifest", regenerate_fresh_nothing)
+    result = manager.regenerate_manifest(bid, {})
+    assert result["filled"] == [], "the early-return case should fill nothing"
+    assert bid not in manager._stage_cache_clients, "the early-return path leaked its client"
+
+    # Error: a failing manifest pass releases too.
+    def failing_manifest(asset, blocks, request, build_id, *, allow_cache_read):
+        manager._stage_cache_client(build_id).publish(
+            "document_manifest", [_f4_probe_entry("f4-manifest-regen-3")]
+        )
+        raise RuntimeError("manifest exploded")
+
+    monkeypatch.setattr(manager, "_document_manifest", failing_manifest)
+    with pytest.raises(RuntimeError):
+        manager.regenerate_manifest(bid, {})
+    assert bid not in manager._stage_cache_clients, "the failed regeneration leaked its client"

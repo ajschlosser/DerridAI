@@ -1373,13 +1373,21 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         preparation_base = json.loads(json.dumps(records))
         manifest = build.get("manifest") if isinstance(build.get("manifest"), dict) else {}
         request = build.get("request") if isinstance(build.get("request"), dict) else {}
-        self._run_document_intelligence(build_id, records, manifest, request)
-        self._persist_preparation_records(build_id, preparation_base, records)
-        graph = self.semantic_content_graph(build_id)
-        return {
-            "document_intelligence": self.document_intelligence(build_id),
-            "semantic_content_graph": graph,
-        }
+        # This interactive pass participates in the stage cache like any other
+        # run (the DI layer consults and publishes), and it is the build's last
+        # use of the client: the terminal boundary closes it on every exit, so
+        # the visibility summary reaches build.json and the registry holds only
+        # in-flight builds (external review F4).
+        try:
+            self._run_document_intelligence(build_id, records, manifest, request)
+            self._persist_preparation_records(build_id, preparation_base, records)
+            graph = self.semantic_content_graph(build_id)
+            return {
+                "document_intelligence": self.document_intelligence(build_id),
+                "semantic_content_graph": graph,
+            }
+        finally:
+            self._close_stage_cache(build_id)
 
     def _reapply_reused_document_intelligence(
         self,
@@ -2504,6 +2512,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         participation — a later run's summary merges into the earlier one
         instead of replacing it (external review F9).
 
+        The fold is atomic: the read of the current block, the merge, and the
+        write all happen under the manager and repository locks (manager-then-
+        repository, the established order; both are reentrant, so the commit
+        path re-acquiring them is safe). Two overlapping closes of one build
+        — a terminal boundary racing a late rerun close, for example — must
+        serialize: each reads the total the previous one wrote, and the block
+        stays the build's cumulative participation (external review F4). The
+        access flush runs before the fold: it is store-side state with its own
+        lock, and losing it costs LRU order, never the build.
+
         The close never raises (F07): it runs while unwinding the terminal
         write, where an optional cache-telemetry failure — or a build deleted
         while its client was still alive — must not surface as a failed or
@@ -2516,8 +2534,9 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             return
         try:
             client.flush_access()
-            existing = self.repo.get_build(build_id).get("stage_cache")
-            self._update(build_id, stage_cache=merge_stage_cache_summaries(existing, client.summary()))
+            with self._lock, self.repo._lock:
+                existing = self.repo.get_build(build_id).get("stage_cache")
+                self._update(build_id, stage_cache=merge_stage_cache_summaries(existing, client.summary()))
         except Exception:
             logger.warning(
                 "stage-cache close for build %s failed; the build state stands",
