@@ -65,10 +65,7 @@ from .corpus_enrichment_helpers import (
 from .corpus_llm_helpers import _validate_execution_budget
 from .corpus_metadata import MANIFEST_INHERITED_FIELDS
 from .corpus_record_quality import iso_now
-from .corpus_review_actions import (
-    _metadata_enrichment_active,
-    _serialize_record_mutation,
-)
+from .corpus_review_actions import _metadata_enrichment_active
 from .corpus_review_state import _sync_record_metadata_state
 from .corpus_reviewer_helpers import _metadata_issue_type_for_field
 
@@ -80,11 +77,25 @@ _RERUN_MERGE_PRESERVED_KEYS = frozenset({
     "metadata_field_status", "metadata_evidence", "record_id",
 })
 
-# The provider consumed the record's text and source bindings, not the
-# revision bookkeeping: a concurrent revision bump alone does not make the
-# result stale — the three-way merge preserves whatever else moved. A change
-# to any key below means the result describes a state that no longer exists.
-_RERUN_STALENESS_KEYS = tuple(key for key in _RECORD_SOURCE_KEYS if key != "record_revision")
+# The provider consumed the record's text and authoritative source bindings,
+# not the revision bookkeeping: a concurrent revision bump alone does not make
+# the result stale — the three-way merge preserves whatever else moved. A
+# change to any key below means the result describes a state that no longer
+# exists. Two classes of key are excluded from the comparison:
+# - record_revision: the applied result moves it itself (see the merge).
+# - source_extracted_text and source_unit_ids: deterministic projections of
+#   the authoritative source state that the computation never consumes
+#   directly. Concurrent writers materialize them on ordinary rows (text-edit
+#   provenance, manifest patching, SourceUnit normalization) without any
+#   documentary move, and a snapshot taken before such a write would
+#   otherwise read a key-presence difference as staleness. A real move —
+#   re-extraction, restructuring, re-anchoring — moves the authoritative keys
+#   below (text, spans, block ids, asset and document ids), which are still
+#   compared in full.
+_RERUN_STALENESS_KEYS = tuple(
+    key for key in _RECORD_SOURCE_KEYS
+    if key not in {"record_revision", "source_extracted_text", "source_unit_ids"}
+)
 
 
 def _rerun_result_stale(current: dict[str, Any], pristine: dict[str, Any]) -> bool:
@@ -1073,75 +1084,86 @@ class EnrichmentRerunsMixin:
             self.repo.save_build(build)
         return build
 
-    @_serialize_record_mutation
     def rerun_metadata(self, build_id: str, record_id: str, request: dict[str, Any]) -> dict[str, Any]:
-        build = self.repo.get_build(build_id)
-        records = self.repo.load_records(build_id)
-        target = next((record for record in records if record.get("record_id") == record_id), None)
-        if target is None:
-            raise KeyError(record_id)
-        metadata_operation = build.get("metadata_operation")
-        # The system-wide activity definition governs: a rerun that ran inline
-        # during the main pass, a retry pass, or a record-level handoff would
-        # replace the row from a pre-provider snapshot while lock-free tail
-        # writers and stale worker completions were still in flight. The
-        # priority marker is deliberately NOT a trigger: it outlives the work
-        # it announced, so key-existence would defer every later rerun forever;
-        # actual activity is what defers.
-        metadata_active = _metadata_enrichment_active(build, target) or (
-            str(build.get("stage") or "").startswith("metadata_enrichment")
-            or (
-                build.get("status") == "running"
-                and isinstance(metadata_operation, dict)
-                and metadata_operation.get("state") == "running"
+        # The snapshot section keeps the manager lock — the read/modify/write
+        # discipline _serialize_record_mutation exists for — but the provider
+        # call below must NOT run under it: family workers are separate threads
+        # that take the same manager lock briefly at task start and at publish,
+        # so a lock held across the wait deadlocks them (external review F1;
+        # the pattern predates PR #640). Releasing it for the provider section
+        # costs nothing in safety: the commit's optimistic reconciliation
+        # re-reads the latest rows and build under the lock, merging concurrent
+        # writers' edits or deferring a result computed for changed state.
+        with self._lock:
+            build = self.repo.get_build(build_id)
+            records = self.repo.load_records(build_id)
+            target = next((record for record in records if record.get("record_id") == record_id), None)
+            if target is None:
+                raise KeyError(record_id)
+            metadata_operation = build.get("metadata_operation")
+            # The system-wide activity definition governs: a rerun that ran inline
+            # during the main pass, a retry pass, or a record-level handoff would
+            # replace the row from a pre-provider snapshot while lock-free tail
+            # writers and stale worker completions were still in flight. The
+            # priority marker is deliberately NOT a trigger: it outlives the work
+            # it announced, so key-existence would defer every later rerun forever;
+            # actual activity is what defers.
+            metadata_active = _metadata_enrichment_active(build, target) or (
+                str(build.get("stage") or "").startswith("metadata_enrichment")
+                or (
+                    build.get("status") == "running"
+                    and isinstance(metadata_operation, dict)
+                    and metadata_operation.get("state") == "running"
+                )
             )
-        )
-        if metadata_active:
-            return self._defer_rerun_to_active_work(build_id, record_id, target)
-        requested_families = request.get("families")
-        rerun_groups = self._schema_for(build_id).family_fields()
-        families = [str(value) for value in requested_families or [] if str(value) in rerun_groups]
-        if not families:
-            families = list(rerun_groups)
-        # The provider call below runs against this snapshot. Keep the
-        # pre-rerun state so the commit can apply the rerun's result only where
-        # the live row still agrees with it (see _merge_rerun_result), and so a
-        # text/source change during the call defers instead of applying a
-        # result computed for the older state.
-        pristine = json.loads(json.dumps(target))
-        # Clear only non-authoritative fields in the selected families. Human,
-        # inherited, and deterministic assertions survive reruns.
-        schema = self._schema_for(build_id)
-        migrate_record_assertions(target, schema)
-        fields_to_reset: set[str] = set()
-        for family in families:
-            for key in rerun_groups[family]:
-                assertion = current_assertion_by_name(target, key)
-                if assertion is not None and (
-                    assertion.authority_status in {"human_confirmed", "human_override"}
-                    or assertion.derivation_method in {"inherited", "deterministic"}
-                ):
-                    continue
-                fields_to_reset.add(key)
-            target.setdefault("metadata_stage_status", {}).pop(family, None)
-            target.setdefault("metadata_stage_results", {}).pop(family, None)
-            target.setdefault("metadata_execution_ledger", {}).pop(family, None)
-        reset_fields_for_evaluation(
-            target,
-            fields_to_reset,
-            schema=schema,
-            discard_history=False,
-            method="human_requeue",
-            reason="Reviewer requested a fresh metadata evaluation.",
-        )
-        rerun_request = dict(request)
-        rerun_request["families"] = families
-        rerun_request["_interactive_provider_override"] = True
-        rerun_request["_capacity_priority"] = "foreground"
-        index = records.index(target)
+            if metadata_active:
+                return self._defer_rerun_to_active_work(build_id, record_id, target)
+            requested_families = request.get("families")
+            rerun_groups = self._schema_for(build_id).family_fields()
+            families = [str(value) for value in requested_families or [] if str(value) in rerun_groups]
+            if not families:
+                families = list(rerun_groups)
+            # The provider call below runs against this snapshot. Keep the
+            # pre-rerun state so the commit can apply the rerun's result only where
+            # the live row still agrees with it (see _merge_rerun_result), and so a
+            # text/source change during the call defers instead of applying a
+            # result computed for the older state.
+            pristine = json.loads(json.dumps(target))
+            # Clear only non-authoritative fields in the selected families. Human,
+            # inherited, and deterministic assertions survive reruns.
+            schema = self._schema_for(build_id)
+            migrate_record_assertions(target, schema)
+            fields_to_reset: set[str] = set()
+            for family in families:
+                for key in rerun_groups[family]:
+                    assertion = current_assertion_by_name(target, key)
+                    if assertion is not None and (
+                        assertion.authority_status in {"human_confirmed", "human_override"}
+                        or assertion.derivation_method in {"inherited", "deterministic"}
+                    ):
+                        continue
+                    fields_to_reset.add(key)
+                target.setdefault("metadata_stage_status", {}).pop(family, None)
+                target.setdefault("metadata_stage_results", {}).pop(family, None)
+                target.setdefault("metadata_execution_ledger", {}).pop(family, None)
+            reset_fields_for_evaluation(
+                target,
+                fields_to_reset,
+                schema=schema,
+                discard_history=False,
+                method="human_requeue",
+                reason="Reviewer requested a fresh metadata evaluation.",
+            )
+            rerun_request = dict(request)
+            rerun_request["families"] = families
+            rerun_request["_interactive_provider_override"] = True
+            rerun_request["_capacity_priority"] = "foreground"
+            index = records.index(target)
         # The enrichment (a provider call) runs before the reconcile: the
         # callback merges the enriched snapshot into the CURRENT row, applying
-        # only the rerun's own delta, so only that record is committed.
+        # only the rerun's own delta, so only that record is committed. It runs
+        # WITHOUT the manager lock so concurrent family workers can take it and
+        # unrelated manager operations can proceed while the provider waits.
         self._enrich_record(
             target,
             build.get("manifest") or {},

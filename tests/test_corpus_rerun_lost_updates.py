@@ -190,13 +190,97 @@ def test_defer_rerun_keeps_a_newer_projection_checkpoint(tmp_path: Path, monkeyp
     assert updated["metadata_review_feedback"][-1]["source"] == "human_requeue"
 
 
+def test_parallel_family_rerun_runs_without_holding_the_manager_lock(tmp_path: Path, monkeypatch):
+    """A two-family rerun must not deadlock on the manager lock (external review F1).
+
+    rerun_metadata held the manager lock across the provider call (the
+    whole-method _serialize_record_mutation decorator). Family workers are
+    separate threads that take the same manager lock briefly at task start, so
+    with max_concurrent_requests >= 2 and two families the orchestrator waited
+    on futures no worker could produce. The pattern predates PR #640. The
+    provider section now runs lock-free: both families reach the provider
+    while the calls are still blocked (the second event can only set while the
+    first waits — proof they ran concurrently), an unrelated manager operation
+    that needs the lock proceeds while the provider waits, and a concurrent
+    human edit survives the commit.
+    """
+    repo, build = install_review_build(tmp_path, {"text": "Derrida discusses hospitality."})
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+    started = {
+        "derridai_record_discourse": threading.Event(),
+        "derridai_record_quotation": threading.Event(),
+    }
+    release = threading.Event()
+
+    def fake(_request, prompt, *, response_model, max_tokens, schema_name, build_id="", **_kwargs):
+        event = started.get(schema_name)
+        if event is not None:
+            event.set()
+            assert release.wait(BOUND), "the test must release the provider calls"
+        return _stub_metadata()
+
+    monkeypatch.setattr(manager, "_chat_json", fake)
+    errors: list[BaseException] = []
+
+    def run_rerun():
+        try:
+            manager.rerun_metadata(
+                build["build_id"], "r1",
+                {"provider": "ollama", "model": "test", "max_concurrent_requests": 2,
+                 "families": ["discourse", "quotation"]},
+            )
+        except BaseException as exc:  # noqa: BLE001 - reported to the assertions
+            errors.append(exc)
+
+    rerun_thread = threading.Thread(target=run_rerun, name="rerun-caller")
+    rerun_thread.start()
+    assert started["derridai_record_discourse"].wait(BOUND), "the discourse worker never reached the provider"
+    assert started["derridai_record_quotation"].wait(BOUND), (
+        "the quotation worker never reached the provider: the parallel-family "
+        "rerun deadlocked on the manager lock"
+    )
+
+    # An unrelated manager operation that needs the manager lock must proceed
+    # while the provider calls wait (pre-fix the rerun caller held it forever).
+    lock_probe_done = threading.Event()
+
+    def probe_lock():
+        manager._latest_runtime_request(build["build_id"], {})
+        lock_probe_done.set()
+
+    probe = threading.Thread(target=probe_lock, name="lock-probe")
+    probe.start()
+    assert lock_probe_done.wait(BOUND), "an unrelated manager operation blocked while the provider waited"
+
+    # A concurrent human edit to a family field must survive the commit.
+    records = repo.load_records(build["build_id"])
+    records[0]["speaker"] = "Human reviewer"
+    repo.save_records(build["build_id"], records)
+
+    release.set()
+    rerun_thread.join(BOUND)
+    probe.join(BOUND)
+    assert not errors, f"the parallel-family rerun raised: {errors!r}"
+    assert not rerun_thread.is_alive(), "the rerun deadlocked"
+
+    row = repo.load_records(build["build_id"])[0]
+    assert row.get("speaker") == "Human reviewer", "the concurrent human edit was clobbered"
+    assert row.get("discourse_role") == "analysis", "the rerun result still applies to untouched fields"
+
+
 def test_manifest_patch_and_record_rerun_keep_both_edits(tmp_path: Path, monkeypatch):
     """A manifest patch landing during a rerun's provider call must survive.
 
     The manifest patch rewrites every record's inherited fields and bumps each
-    record revision; the rerun commits from a pre-provider snapshot. Whichever
-    order they reach the store, the other edit must remain visible: the rerun
-    commits under the manager lock, and the patch is serialized with it.
+    record revision; the rerun commits from a pre-provider snapshot. The
+    provider section runs without the manager lock (external review F1), so
+    the patch can land while the provider call is in flight — and its record
+    rewrite materializes the deterministic source projections
+    (source_extracted_text, source_unit_ids), which the staleness guard must
+    not read as a documentary move. Whichever order they reach the store, the
+    other edit must remain visible: the commit's optimistic reconciliation
+    re-reads under the lock and the three-way merge applies each edit where
+    the live row has not moved it.
     """
     repo, build = install_review_build(tmp_path, {"text": "Derrida discusses hospitality."})
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
