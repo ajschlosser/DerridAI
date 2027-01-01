@@ -47,6 +47,34 @@ Verify implemented behavior against code and tests. If implementation and requir
 - Batch related edits and checks where practical. Investigate failures before repeating unchanged checks.
 - Preserve decisions, open questions, and validation results in handoffs. Give correctness and complete verification priority over token savings.
 
+### Development-stage compatibility policy
+
+DerridAI is under active development and has not reached a stable
+public release. Only the latest application version and current
+canonical data contracts are supported.
+
+- Do not introduce backward-compatibility layers, legacy readers,
+  migration bridges, deprecated aliases, transitional schemas,
+  dual-read/dual-write mechanisms, or compatibility shims unless
+  explicitly requested by the repository owner.
+- When changing a contract, update its producers, consumers,
+  documentation, fixtures, and tests together.
+- Remove superseded implementations when replacing them.
+- Prefer clean, intentional breaking changes during development.
+- Disposable caches and derived artifacts may be invalidated and
+  recomputed when their contracts change.
+- Version cache keys and semantic contracts where necessary to
+  prevent stale or incorrect reuse.
+- Never silently reinterpret incompatible authoritative data.
+  Report incompatibility clearly. Do not automatically delete
+  or overwrite user-authored or scholarly data.
+- Maintain current cELF compliance, provenance, durability,
+  integrity, and reproducibility requirements.
+- Do not add regression tests solely to preserve obsolete behavior.
+
+This policy takes precedence over general recommendations to
+maintain compatibility with earlier application versions.
+
 ## cELF conformance and scholarly safeguards
 
 Use the [invariants and profile matrix](SPECIFICATION.md#required-invariants-and-profile-applicability) when reviewing a change. Pay particular attention to these failure modes:

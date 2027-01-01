@@ -304,6 +304,9 @@ export interface CorpusStageCacheCounts {
 const CACHE_STAGE_GROUP_PREFIXES: Array<[string, CorpusStageRailId]> = [
   ["prepare", "prepare"],
   ["manifest", "prepare"],
+  // The manifest stage publishes as "document_manifest"; without this entry its
+  // counts would fall into `unmapped` and never reach the visible rail counts.
+  ["document_manifest", "prepare"],
   ["structure", "structure"],
   ["document_review", "structure"],
   ["boundary", "construct"],

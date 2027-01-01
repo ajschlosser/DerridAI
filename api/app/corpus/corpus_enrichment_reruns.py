@@ -65,10 +65,8 @@ from .corpus_enrichment_helpers import (
 from .corpus_llm_helpers import _validate_execution_budget
 from .corpus_metadata import MANIFEST_INHERITED_FIELDS
 from .corpus_record_quality import iso_now
-from .corpus_review_actions import (
-    _metadata_enrichment_active,
-    _serialize_record_mutation,
-)
+from .corpus_record_restructure import record_source_unit_ids
+from .corpus_review_actions import _metadata_enrichment_active
 from .corpus_review_state import _sync_record_metadata_state
 from .corpus_reviewer_helpers import _metadata_issue_type_for_field
 
@@ -80,17 +78,89 @@ _RERUN_MERGE_PRESERVED_KEYS = frozenset({
     "metadata_field_status", "metadata_evidence", "record_id",
 })
 
-# The provider consumed the record's text and source bindings, not the
-# revision bookkeeping: a concurrent revision bump alone does not make the
-# result stale — the three-way merge preserves whatever else moved. A change
-# to any key below means the result describes a state that no longer exists.
-_RERUN_STALENESS_KEYS = tuple(key for key in _RECORD_SOURCE_KEYS if key != "record_revision")
+# Operational maps keyed by metadata family. A rerun's reset and its own
+# family's execution touch only the selected family's entries, while a
+# concurrent rerun of a different family touches its own. Comparing one of
+# these maps whole would read the other family's committed change as "the live
+# row moved this map" and drop the rerun's own entries — a successful family
+# would keep its previous failed status and ledger entry (external review F1
+# follow-up). These maps are reconciled entry-by-entry instead, the same
+# discipline the field assertions already use.
+_RERUN_FAMILY_KEYED_MAPS = frozenset({
+    "metadata_stage_status", "metadata_stage_results", "metadata_execution_ledger",
+})
+
+# The provider consumed the record's text and authoritative source bindings,
+# not the revision bookkeeping: a concurrent revision bump alone does not make
+# the result stale — the three-way merge preserves whatever else moved. A
+# change to any key below means the result describes a state that no longer
+# exists. Two classes of key are excluded from the raw comparison:
+# - record_revision: the applied result moves it itself (see the merge).
+# - source_extracted_text: a deterministic projection of the authoritative
+#   source state. Concurrent writers materialize it on ordinary rows (text-edit
+#   provenance, manifest patching) without any documentary move, and a
+#   snapshot taken before such a write would otherwise read a key-presence
+#   difference as staleness.
+# source_unit_ids is excluded from the raw comparison for the same
+# key-presence reason, but it is not unconsumed: the family prompts and the
+# evidence check bind the record's effective source-unit ids — the canonical
+# source_unit_ids-or-source_block_ids fallback. It is therefore compared
+# through that fallback instead: materializing the projection onto a row that
+# only carried block ids yields equivalent ids and passes, while a true
+# re-anchor moves the effective ids and defers. A real documentary move —
+# re-extraction, restructuring — moves the remaining authoritative keys below
+# (text, spans, block ids, asset and document ids), which are still compared
+# in full.
+_RERUN_STALENESS_KEYS = tuple(
+    key for key in _RECORD_SOURCE_KEYS
+    if key not in {"record_revision", "source_extracted_text", "source_unit_ids"}
+)
 
 
 def _rerun_result_stale(current: dict[str, Any], pristine: dict[str, Any]) -> bool:
     """Whether the record's consumed documentary state moved since the snapshot."""
     missing = object()
+    if record_source_unit_ids(current) != record_source_unit_ids(pristine):
+        return True
     return any(current.get(key, missing) != pristine.get(key, missing) for key in _RERUN_STALENESS_KEYS)
+
+
+def _merge_family_keyed_map(
+    merged: dict[str, Any],
+    enriched: dict[str, Any],
+    baseline: dict[str, Any],
+    key: str,
+    missing: Any,
+) -> None:
+    """Reconcile one family-keyed operational map in place, entry by entry.
+
+    The rerun's own entries for ``key`` apply where the live row (``merged``)
+    still agrees with the snapshot; an entry a concurrent writer moved belongs
+    to that writer. A side that is not a mapping — a row that never carried
+    the map, or a value the rerun removed — falls back to the whole-value
+    rule the other keys use.
+    """
+    candidate = enriched.get(key, missing)
+    base = baseline.get(key, missing)
+    live = merged.get(key, missing)
+    if not (isinstance(candidate, dict) and isinstance(base, dict) and isinstance(live, dict)):
+        if candidate == base:
+            return  # the rerun did not change this key
+        if live == base:
+            if key in enriched:
+                merged[key] = candidate
+            else:
+                merged.pop(key, None)
+        return
+    for entry in set(candidate) | set(base):
+        if candidate.get(entry, missing) == base.get(entry, missing):
+            continue  # the rerun did not change this entry
+        if live.get(entry, missing) != base.get(entry, missing):
+            continue  # a concurrent writer moved this entry; theirs stands
+        if entry in candidate:
+            live[entry] = candidate[entry]
+        else:
+            live.pop(entry, None)
 
 
 def _merge_rerun_result(
@@ -110,6 +180,10 @@ def _merge_rerun_result(
     - Selected family fields merge through the assertion machinery (assertions
       are authoritative, projections follow); a concurrent human ownership
       always wins, and a concurrent change to the field keeps the live value.
+    - The family-keyed operational maps (stage status, stage results, execution
+      ledger) reconcile entry by entry: the rerun's own family entries apply
+      where the live row has not moved that entry, so a concurrent rerun of a
+      different family cannot drop them.
     - Every other key the rerun changed applies whole when the live row has not
       touched it, and is kept as the live row has it when anything changed it.
     - Keys the rerun did not change are never touched.
@@ -143,6 +217,9 @@ def _merge_rerun_result(
             merged.pop(field, None)  # the rerun reset the field and nothing refilled it
     for key in set(enriched) | set(baseline):
         if key in _RERUN_MERGE_PRESERVED_KEYS or key in family_fields:
+            continue
+        if key in _RERUN_FAMILY_KEYED_MAPS:
+            _merge_family_keyed_map(merged, enriched, baseline, key, missing)
             continue
         if enriched.get(key, missing) == baseline.get(key, missing):
             continue  # the rerun did not change this key
@@ -179,6 +256,7 @@ class EnrichmentRerunsMixin:
         def _cancelled(self, build_id: str) -> bool: ...
         def _update(self, build_id: str, **changes: Any) -> dict[str, Any]: ...
         def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool: ...
+        def _close_stage_cache(self, build_id: str) -> None: ...
         def _rewrite_and_validate(self, build_id: str, records: list[dict[str, Any]], *, persist_records: bool = True) -> dict[str, Any]: ...
         def _reconcile_and_validate(self, build_id: str) -> dict[str, Any]: ...
         def _bounded_review_delta(self, build_id: str, mutate: Callable[[list[dict[str, Any]]], None]) -> dict[str, Any]: ...
@@ -409,6 +487,13 @@ class EnrichmentRerunsMixin:
                 build["warnings"] = warnings[-200:]
                 self._refresh_workflow_fields(build)
                 self.repo.save_build(build)
+        finally:
+            # The retry run's stage-cache participation ends here (§4.9):
+            # flush its access ledger, fold its counters into the build's
+            # cumulative block, and release the client so the registry holds
+            # only in-flight builds (external review F9). The close never
+            # raises; a failed terminal write above still gets its release.
+            self._close_stage_cache(build_id)
 
 
     def rerun_metadata_enrichment(self, build_id: str, request: dict[str, Any]) -> dict[str, Any]:
@@ -1033,141 +1118,184 @@ class EnrichmentRerunsMixin:
                 build.update({"metadata_operation": op, "status": "awaiting_review", "stage": "review", "cancel_requested": False})
                 self._cancel.discard(build_id)
                 self.repo.save_build(build)
+        finally:
+            # The rerun chain's stage-cache participation ends here (§4.9):
+            # flush its access ledger, fold its counters into the build's
+            # cumulative block, and release the client so the registry holds
+            # only in-flight builds (external review F9). The close never
+            # raises; a failed terminal write above still gets its release.
+            self._close_stage_cache(build_id)
 
 
     def _defer_rerun_to_active_work(
-        self, build_id: str, build: dict[str, Any], record_id: str, feedback_source: dict[str, Any],
+        self, build_id: str, record_id: str, feedback_source: dict[str, Any],
     ) -> dict[str, Any]:
         """Record a rerun request as priority plus feedback for the pass machinery.
 
         The record row is deliberately untouched: active or pending enrichment
         owns the fresh evaluation, and the durable marker survives until a pass
         consumes it. The caller holds the manager lock.
+
+        The build document is re-read under the manager-then-repository critical
+        section rather than saving the caller's snapshot: a repository-only
+        writer — the reconcile checkpoint advances ``records_projection`` under
+        the repository lock alone, which the manager lock does not exclude —
+        can land between the caller's read and this save, and a blind save of
+        the caller's copy would revert that newer projection state. Only the
+        priority and feedback changes are applied to the latest copy, the same
+        merge discipline the terminal writes use.
         """
-        _prepend_metadata_priority(build, record_id)
-        feedback = list(build.get("metadata_review_feedback") or [])
-        feedback.append({
-            "record_id": record_id,
-            "at": iso_now(),
-            "source": "human_requeue",
-            "human_decisions": list(feedback_source.get("metadata_decisions") or [])[-20:],
-            "metadata": {
-                key: feedback_source.get(key)
-                for fields in self._schema_for(build_id).family_fields().values()
-                for key in fields
-                if key in feedback_source
-            },
-        })
-        build["metadata_review_feedback"] = feedback[-100:]
-        self.repo.save_build(build)
+        with self._lock, self.repo._lock:
+            build = self.repo.get_build(build_id)
+            _prepend_metadata_priority(build, record_id)
+            feedback = list(build.get("metadata_review_feedback") or [])
+            feedback.append({
+                "record_id": record_id,
+                "at": iso_now(),
+                "source": "human_requeue",
+                "human_decisions": list(feedback_source.get("metadata_decisions") or [])[-20:],
+                "metadata": {
+                    key: feedback_source.get(key)
+                    for fields in self._schema_for(build_id).family_fields().values()
+                    for key in fields
+                    if key in feedback_source
+                },
+            })
+            build["metadata_review_feedback"] = feedback[-100:]
+            self.repo.save_build(build)
         return build
 
-    @_serialize_record_mutation
     def rerun_metadata(self, build_id: str, record_id: str, request: dict[str, Any]) -> dict[str, Any]:
-        build = self.repo.get_build(build_id)
-        records = self.repo.load_records(build_id)
-        target = next((record for record in records if record.get("record_id") == record_id), None)
-        if target is None:
-            raise KeyError(record_id)
-        metadata_operation = build.get("metadata_operation")
-        # The system-wide activity definition governs: a rerun that ran inline
-        # during the main pass, a retry pass, or a record-level handoff would
-        # replace the row from a pre-provider snapshot while lock-free tail
-        # writers and stale worker completions were still in flight. The
-        # priority marker is deliberately NOT a trigger: it outlives the work
-        # it announced, so key-existence would defer every later rerun forever;
-        # actual activity is what defers.
-        metadata_active = _metadata_enrichment_active(build, target) or (
-            str(build.get("stage") or "").startswith("metadata_enrichment")
-            or (
-                build.get("status") == "running"
-                and isinstance(metadata_operation, dict)
-                and metadata_operation.get("state") == "running"
+        # The snapshot section keeps the manager lock — the read/modify/write
+        # discipline _serialize_record_mutation exists for — but the provider
+        # call below must NOT run under it: family workers are separate threads
+        # that take the same manager lock briefly at task start and at publish,
+        # so a lock held across the wait deadlocks them (external review F1;
+        # the pattern predates PR #640). Releasing it for the provider section
+        # costs nothing in safety: the commit's optimistic reconciliation
+        # re-reads the latest rows and build under the lock, merging concurrent
+        # writers' edits or deferring a result computed for changed state.
+        with self._lock:
+            build = self.repo.get_build(build_id)
+            records = self.repo.load_records(build_id)
+            target = next((record for record in records if record.get("record_id") == record_id), None)
+            if target is None:
+                raise KeyError(record_id)
+            metadata_operation = build.get("metadata_operation")
+            # The system-wide activity definition governs: a rerun that ran inline
+            # during the main pass, a retry pass, or a record-level handoff would
+            # replace the row from a pre-provider snapshot while lock-free tail
+            # writers and stale worker completions were still in flight. The
+            # priority marker is deliberately NOT a trigger: it outlives the work
+            # it announced, so key-existence would defer every later rerun forever;
+            # actual activity is what defers.
+            metadata_active = _metadata_enrichment_active(build, target) or (
+                str(build.get("stage") or "").startswith("metadata_enrichment")
+                or (
+                    build.get("status") == "running"
+                    and isinstance(metadata_operation, dict)
+                    and metadata_operation.get("state") == "running"
+                )
             )
-        )
-        if metadata_active:
-            return self._defer_rerun_to_active_work(build_id, build, record_id, target)
-        requested_families = request.get("families")
-        rerun_groups = self._schema_for(build_id).family_fields()
-        families = [str(value) for value in requested_families or [] if str(value) in rerun_groups]
-        if not families:
-            families = list(rerun_groups)
-        # The provider call below runs against this snapshot. Keep the
-        # pre-rerun state so the commit can apply the rerun's result only where
-        # the live row still agrees with it (see _merge_rerun_result), and so a
-        # text/source change during the call defers instead of applying a
-        # result computed for the older state.
-        pristine = json.loads(json.dumps(target))
-        # Clear only non-authoritative fields in the selected families. Human,
-        # inherited, and deterministic assertions survive reruns.
-        schema = self._schema_for(build_id)
-        migrate_record_assertions(target, schema)
-        fields_to_reset: set[str] = set()
-        for family in families:
-            for key in rerun_groups[family]:
-                assertion = current_assertion_by_name(target, key)
-                if assertion is not None and (
-                    assertion.authority_status in {"human_confirmed", "human_override"}
-                    or assertion.derivation_method in {"inherited", "deterministic"}
-                ):
-                    continue
-                fields_to_reset.add(key)
-            target.setdefault("metadata_stage_status", {}).pop(family, None)
-            target.setdefault("metadata_stage_results", {}).pop(family, None)
-            target.setdefault("metadata_execution_ledger", {}).pop(family, None)
-        reset_fields_for_evaluation(
-            target,
-            fields_to_reset,
-            schema=schema,
-            discard_history=False,
-            method="human_requeue",
-            reason="Reviewer requested a fresh metadata evaluation.",
-        )
-        rerun_request = dict(request)
-        rerun_request["families"] = families
-        rerun_request["_interactive_provider_override"] = True
-        rerun_request["_capacity_priority"] = "foreground"
-        index = records.index(target)
+            if metadata_active:
+                return self._defer_rerun_to_active_work(build_id, record_id, target)
+            requested_families = request.get("families")
+            rerun_groups = self._schema_for(build_id).family_fields()
+            families = [str(value) for value in requested_families or [] if str(value) in rerun_groups]
+            if not families:
+                families = list(rerun_groups)
+            # The provider call below runs against this snapshot. Keep the
+            # pre-rerun state so the commit can apply the rerun's result only where
+            # the live row still agrees with it (see _merge_rerun_result), and so a
+            # text/source change during the call defers instead of applying a
+            # result computed for the older state.
+            pristine = json.loads(json.dumps(target))
+            # Clear only non-authoritative fields in the selected families. Human,
+            # inherited, and deterministic assertions survive reruns.
+            schema = self._schema_for(build_id)
+            migrate_record_assertions(target, schema)
+            fields_to_reset: set[str] = set()
+            for family in families:
+                for key in rerun_groups[family]:
+                    assertion = current_assertion_by_name(target, key)
+                    if assertion is not None and (
+                        assertion.authority_status in {"human_confirmed", "human_override"}
+                        or assertion.derivation_method in {"inherited", "deterministic"}
+                    ):
+                        continue
+                    fields_to_reset.add(key)
+                target.setdefault("metadata_stage_status", {}).pop(family, None)
+                target.setdefault("metadata_stage_results", {}).pop(family, None)
+                target.setdefault("metadata_execution_ledger", {}).pop(family, None)
+            reset_fields_for_evaluation(
+                target,
+                fields_to_reset,
+                schema=schema,
+                discard_history=False,
+                method="human_requeue",
+                reason="Reviewer requested a fresh metadata evaluation.",
+            )
+            rerun_request = dict(request)
+            rerun_request["families"] = families
+            rerun_request["_interactive_provider_override"] = True
+            rerun_request["_capacity_priority"] = "foreground"
+            index = records.index(target)
         # The enrichment (a provider call) runs before the reconcile: the
         # callback merges the enriched snapshot into the CURRENT row, applying
-        # only the rerun's own delta, so only that record is committed.
-        self._enrich_record(
-            target,
-            build.get("manifest") or {},
-            rerun_request,
-            previous_text=str(records[index - 1].get("text") or "") if index > 0 else "",
-            next_text=str(records[index + 1].get("text") or "") if index + 1 < len(records) else "",
-            build_id=build_id,
-        )
+        # only the rerun's own delta, so only that record is committed. It runs
+        # WITHOUT the manager lock so concurrent family workers can take it and
+        # unrelated manager operations can proceed while the provider waits.
+        # The rerun's stage-cache participation ends here too (§4.9): whatever
+        # the outcome — applied, deferred, or raised — the client this call may
+        # have re-registered after the build's earlier close is folded and
+        # released (external review F9). The pre-provider defer path above did
+        # not touch the cache and stays outside this boundary.
+        try:
+            self._enrich_record(
+                target,
+                build.get("manifest") or {},
+                rerun_request,
+                previous_text=str(records[index - 1].get("text") or "") if index > 0 else "",
+                next_text=str(records[index + 1].get("text") or "") if index + 1 < len(records) else "",
+                build_id=build_id,
+            )
 
-        stale_source = False
-        applied: dict[str, Any] = {}
+            stale_source = False
+            applied: dict[str, Any] = {}
 
-        def apply_rerun(rows: list[dict[str, Any]]) -> None:
-            nonlocal stale_source
-            row = next((candidate for candidate in rows if candidate.get("record_id") == record_id), None)
-            if row is None:
-                raise KeyError(record_id)
-            if _rerun_result_stale(row, pristine):
-                # The record's documentary identity or text changed while the
-                # provider call was in flight: this result describes the older
-                # state and must not be applied. Defer below instead.
-                stale_source = True
-                return
-            merged = _merge_rerun_result(row, target, pristine, families, schema)
-            if merged != row:
-                # Content moved, so the revision moves with it: any worker
-                # snapshot taken earlier now fails the source-match guard
-                # instead of merging stale state over this result.
-                merged["record_revision"] = int(row.get("record_revision") or 1) + 1
-            row.clear()
-            row.update(merged)
-            applied.clear()
-            applied.update(row)
+            def apply_rerun(rows: list[dict[str, Any]]) -> None:
+                nonlocal stale_source
+                # The optimistic reconciliation may retry this callback against
+                # freshly loaded rows when a concurrent writer fails its
+                # current-state check. Attempt-local state resets on every
+                # invocation so only the attempt that actually commits decides
+                # the response and the priority queue.
+                stale_source = False
+                applied.clear()
+                row = next((candidate for candidate in rows if candidate.get("record_id") == record_id), None)
+                if row is None:
+                    raise KeyError(record_id)
+                if _rerun_result_stale(row, pristine):
+                    # The record's documentary identity or text changed while the
+                    # provider call was in flight: this result describes the older
+                    # state and must not be applied. Defer below instead.
+                    stale_source = True
+                    return
+                merged = _merge_rerun_result(row, target, pristine, families, schema)
+                if merged != row:
+                    # Content moved, so the revision moves with it: any worker
+                    # snapshot taken earlier now fails the source-match guard
+                    # instead of merging stale state over this result.
+                    merged["record_revision"] = int(row.get("record_revision") or 1) + 1
+                row.clear()
+                row.update(merged)
+                applied.clear()
+                applied.update(row)
 
-        self._bounded_review_delta(build_id, apply_rerun)
-        if stale_source:
-            latest = self.repo.get_build(build_id)
-            return self._defer_rerun_to_active_work(build_id, latest, record_id, pristine)
-        note_record_metadata(build_id, record_id, "record_completed")
-        return applied or target
+            self._bounded_review_delta(build_id, apply_rerun)
+            if stale_source:
+                return self._defer_rerun_to_active_work(build_id, record_id, pristine)
+            note_record_metadata(build_id, record_id, "record_completed")
+            return applied or target
+        finally:
+            self._close_stage_cache(build_id)

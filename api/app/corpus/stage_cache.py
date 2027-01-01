@@ -122,6 +122,10 @@ MISS_REASON_STORE_UNAVAILABLE = "store_unavailable"
 MISS_REASON_MODEL_IDENTITY = "model_identity_mismatch"
 MISS_REASON_CACHE_ERROR = "cache_error"
 MISS_REASON_STAGE_MISMATCH = "stage_mismatch"
+# The row was intact but its content failed the consumer's install gate
+# (§4.6): the consultation is reclassified from hit to miss and the observed
+# row is invalidated so a later valid publisher can replace it.
+MISS_REASON_INSTALL_REJECTED = "install_gate_rejected"
 BYPASS_REASON_SCRATCH = "scratch_policy"
 
 POLICY_REUSE = "reuse"
@@ -534,6 +538,117 @@ def reuse_disclosure(result: ConsultResult) -> dict[str, Any]:
     return disclosure
 
 
+def merge_stage_cache_summaries(existing: Any, incoming: dict[str, Any]) -> dict[str, Any]:
+    """Fold one run's summary into the build's previously folded summary (§4.9).
+
+    A build can participate in the stage cache across more than one run: a
+    resumed build, hands-free mode, and metadata reruns each close at their
+    terminal boundary. The build's ``stage_cache`` block describes the build's
+    TOTAL participation, so a later close merges into the earlier block instead
+    of replacing it: counters and per-class aggregates sum, and bounded lists
+    concatenate with deduplication under the same caps the client enforces.
+    A missing or malformed earlier block degrades to the incoming summary —
+    the block is disposable telemetry, never reinterpreted or migrated.
+    """
+    if not isinstance(existing, dict):
+        return incoming
+    old_stages = existing.get("stages") if isinstance(existing.get("stages"), dict) else {}
+    new_stages = incoming.get("stages") if isinstance(incoming.get("stages"), dict) else {}
+    merged_stages: dict[str, Any] = {}
+    for stage in sorted(set(old_stages) | set(new_stages)):
+        old = old_stages.get(stage)
+        new = new_stages.get(stage)
+        old = old if isinstance(old, dict) else {}
+        new = new if isinstance(new, dict) else {}
+        merged_stages[stage] = {
+            **{
+                counter: _count_value(old.get(counter)) + _count_value(new.get(counter))
+                for counter in ("hits", "misses", "bypassed", "published", "publication_skipped")
+            },
+            "invalidation_reasons": _merge_count_mapping(
+                old.get("invalidation_reasons"), new.get("invalidation_reasons")
+            ),
+            "identity_strengths": _merge_count_mapping(
+                old.get("identity_strengths"), new.get("identity_strengths")
+            ),
+            "layer_key_digests": _merge_bounded(
+                old.get("layer_key_digests"), new.get("layer_key_digests"), MAX_REPORTED_KEYS
+            ),
+            "origins": _merge_bounded(old.get("origins"), new.get("origins"), MAX_REPORTED_ORIGINS),
+            "failure_warnings": _merge_failure_warnings(
+                old.get("failure_warnings"), new.get("failure_warnings")
+            ),
+        }
+    return {"policy": incoming.get("policy"), "stages": merged_stages}
+
+
+def _count_value(value: Any) -> int:
+    """One counter value from a folded block; anything malformed counts as zero."""
+    return value if isinstance(value, int) else 0
+
+
+def _merge_count_mapping(old: Any, new: Any) -> dict[str, int]:
+    """Sum two per-key count mappings (invalidation reasons, identity strengths)."""
+    merged: dict[str, int] = {}
+    for mapping in (old, new):
+        if not isinstance(mapping, dict):
+            continue
+        for key, value in mapping.items():
+            if isinstance(key, str):
+                merged[key] = merged.get(key, 0) + (value if isinstance(value, int) else 0)
+    return merged
+
+
+def _merge_bounded(old: Any, new: Any, cap: int) -> list[Any]:
+    """Concatenate two bounded lists, deduplicating and keeping the newest entries.
+
+    The client keeps the most recent ``cap`` entries (oldest dropped on
+    overflow); a merge keeps the same window across both runs — oldest first,
+    duplicates removed, the tail beyond the cap dropped.
+    """
+    merged: list[Any] = []
+    for values in (old, new):
+        if not isinstance(values, list):
+            continue
+        for value in values:
+            if value not in merged:
+                merged.append(value)
+    return merged[-cap:] if cap > 0 else merged
+
+
+def _merge_failure_warnings(old: Any, new: Any) -> list[dict[str, Any]]:
+    """Sum two runs' failure-warning aggregates by failure class.
+
+    The channel aggregates exact counts per class with a bounded set of
+    representative key digests; the merge keeps that shape — counts sum, the
+    representative sets union under the client's sample cap, classes sorted.
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    for warnings in (old, new):
+        if not isinstance(warnings, list):
+            continue
+        for entry in warnings:
+            if not isinstance(entry, dict):
+                continue
+            failure_class = str(entry.get("failure_class") or "")
+            if not failure_class:
+                continue
+            aggregate = merged.setdefault(
+                failure_class,
+                {"failure_class": failure_class, "count": 0, "representative_keys": []},
+            )
+            aggregate["count"] += _count_value(entry.get("count"))
+            keys = entry.get("representative_keys")
+            if isinstance(keys, list):
+                for key in keys:
+                    if (
+                        key not in aggregate["representative_keys"]
+                        and len(aggregate["representative_keys"]) < FAILURE_WARNING_SAMPLES
+                    ):
+                        aggregate["representative_keys"].append(key)
+    return [merged[failure_class] for failure_class in sorted(merged)]
+
+
 class StageCacheError(RuntimeError):
     """An operational cache failure. Callers degrade to a miss; builds never fail on it."""
 
@@ -570,7 +685,7 @@ class StageCacheStore:
         self._lock = threading.Lock()
         # build_id -> {layer_key -> last-accessed timestamp}, flushed in batches
         # at stage boundaries and on build end (§6 approximate LRU).
-        self._access_ledger: dict[str, dict[str, str]] = {}
+        self._access_ledger: dict[str, dict[str, tuple[str, str | None]]] = {}
 
     @property
     def directory(self) -> Path:
@@ -847,6 +962,43 @@ class StageCacheStore:
         )
         connection.commit()
 
+    def invalidate_observed(self, layer_key: str, *, payload: bytes, created_at: str) -> bool:
+        """Delete the exact row a consumer observed after its install gate rejected it.
+
+        Plan §4.5: a rejected installation is a miss — the row delivered an
+        unusable answer. Left in place it would shadow every later valid
+        publisher (``INSERT OR IGNORE`` keeps the first row), so the key would
+        recompute forever and the store would carry content no consumer can
+        install. Removal is compare-before-delete against the full declared
+        signature the consumer observed (created_at, size, digest, payload),
+        mirroring the corrupt-row discipline: a concurrent repair that already
+        replaced the row survives untouched. Returns whether the observed row
+        was deleted.
+        """
+        try:
+            with self._connect() as connection:
+                cursor = connection.execute(
+                    "DELETE FROM stage_layers WHERE layer_key = ? AND created_at = ? "
+                    "AND size_bytes = ? AND payload_sha256 = ? AND payload = ?",
+                    (
+                        layer_key,
+                        created_at,
+                        len(payload),
+                        hashlib.sha256(payload).hexdigest(),
+                        payload,
+                    ),
+                )
+                deleted = cursor.rowcount > 0
+                connection.commit()
+            return deleted
+        except _StoreAbsentError:
+            # A cold store has no rows: nothing observed to invalidate.
+            return False
+        except sqlite3.Error as exc:
+            raise StageCacheError(
+                f"stage cache invalidation failed: {type(exc).__name__}"
+            ) from exc
+
     def listing(self) -> list[LayerListing]:
         """The payload-free view of every row (retention and storage reporting)."""
         try:
@@ -943,12 +1095,23 @@ class StageCacheStore:
             ) from exc
 
     def record_access(
-        self, build_id: str, layer_key: str, *, accessed_at: str | None = None
+        self,
+        build_id: str,
+        layer_key: str,
+        *,
+        accessed_at: str | None = None,
+        row_created_at: str | None = None,
     ) -> None:
-        """Note one access in the in-memory ledger. No store write happens here (§6)."""
+        """Note one access in the in-memory ledger. No store write happens here (§6).
+
+        ``row_created_at`` scopes the access to the observed row: the ledger
+        records which publication the consultation saw, so a flush cannot
+        attribute the access to a different row that replaced it in the
+        meantime (external review F5).
+        """
         with self._lock:
             self._access_ledger.setdefault(build_id, {})[layer_key] = (
-                accessed_at or iso_now()
+                accessed_at or iso_now(), row_created_at
             )
 
     def flush_access(self, build_id: str) -> int:
@@ -956,7 +1119,10 @@ class StageCacheStore:
 
         A flush whose target row was concurrently evicted is a silent 0-row
         no-op: the access is lost, so the row may be evicted despite recent
-        access. That is the accepted consequence of approximate LRU, not a
+        access. A row-scoped access whose row was replaced (its creation time
+        moved) is a 0-row no-op for the same reason — the replacement is a
+        different publication and must not absorb an access it never saw.
+        Both are the accepted consequence of approximate LRU, not a
         correctness issue (§6).
         """
         with self._lock:
@@ -969,11 +1135,18 @@ class StageCacheStore:
         try:
             with self._connect() as connection:
                 with connection:
-                    for layer_key, accessed_at in pending.items():
-                        cursor = connection.execute(
-                            "UPDATE stage_layers SET last_accessed = ? WHERE layer_key = ?",
-                            (accessed_at, layer_key),
-                        )
+                    for layer_key, (accessed_at, row_created_at) in pending.items():
+                        if row_created_at:
+                            cursor = connection.execute(
+                                "UPDATE stage_layers SET last_accessed = ? "
+                                "WHERE layer_key = ? AND created_at = ?",
+                                (accessed_at, layer_key, row_created_at),
+                            )
+                        else:
+                            cursor = connection.execute(
+                                "UPDATE stage_layers SET last_accessed = ? WHERE layer_key = ?",
+                                (accessed_at, layer_key),
+                            )
                         updated += cursor.rowcount
         except sqlite3.Error as exc:
             raise StageCacheError(
@@ -1217,15 +1390,19 @@ class StageCacheClient:
             return ConsultResult(
                 hit=False, reason=MISS_REASON_MODEL_IDENTITY, key_digest=key_digest
             )
-        self._store.record_access(self._build_id, layer_key)
+        # The access is scoped to the observed row (its creation time), so a
+        # replacement row cannot absorb it at flush (external review F5). The
+        # origin is NOT recorded here: a consulted hit whose payload the
+        # install gate rejects was never reused, and the origin list must
+        # disclose builds whose layers the build actually used. Acceptance
+        # recording rides ``record_install_acceptance`` at each consult site.
+        self._store.record_access(self._build_id, layer_key, row_created_at=row.created_at)
         with self._lock:
             counters.hits += 1
             counters.identity_strengths[strength] = (
                 counters.identity_strengths.get(strength, 0) + 1
             )
             self._remember_key(counters, key_digest)
-            if row.origin_build_id:
-                self._remember_origin(counters, row.origin_build_id, row.created_at)
         return ConsultResult(
             hit=True,
             payload=row.payload,
@@ -1236,6 +1413,61 @@ class StageCacheClient:
             key_digest=key_digest,
             identity_strength=strength,
         )
+
+    def record_install_rejection(self, stage: str, layer_key: str, consulted: ConsultResult) -> None:
+        """Reclassify a consulted hit whose install gate rejected the payload.
+
+        Plan §4.5: a rejected installation is a miss — the layer delivered an
+        unusable answer. The consultation's optimistic hit is reclassified
+        into a miss carrying the install-gate invalidation reason, so the
+        stage's reported counts match what the build actually reused. The
+        observed row is invalidated (compare-before-delete, §4.6) so a later
+        valid publisher can replace it; an invalidation failure degrades to
+        the bounded operational warning channel and never masks the
+        rejection. Callers keep their own per-event warning; this method adds
+        none beyond that.
+        """
+        if not consulted.hit:
+            return
+        counters = self._counters(stage)
+        with self._lock:
+            counters.hits = max(0, counters.hits - 1)
+            counters.misses += 1
+            counters.invalidations[MISS_REASON_INSTALL_REJECTED] = (
+                counters.invalidations.get(MISS_REASON_INSTALL_REJECTED, 0) + 1
+            )
+            strength = consulted.identity_strength
+            if strength:
+                counters.identity_strengths[strength] = max(
+                    0, counters.identity_strengths.get(strength, 0) - 1
+                )
+        if consulted.payload is None or not consulted.published_at:
+            # Defensive: a hit always carries both; nothing observed to invalidate.
+            return
+        try:
+            self._store.invalidate_observed(
+                layer_key, payload=consulted.payload, created_at=consulted.published_at
+            )
+        except StageCacheError as exc:
+            self._warn_failure(stage, "invalidation", str(exc), consulted.key_digest)
+
+    def record_install_acceptance(self, stage: str, consulted: ConsultResult) -> None:
+        """Record a consulted hit whose payload passed the install gate.
+
+        The origin ledger discloses the builds whose layers this build
+        actually used, so the origin is recorded at acceptance — not at
+        consultation, where the payload's fate is still unknown (external
+        review F5). A miss, or a hit with no origin, records nothing; this
+        never raises and never changes the hit/miss counts (they were
+        decided at consultation and at rejection).
+        """
+        if not consulted.hit or not consulted.origin_build_id or not consulted.published_at:
+            return
+        counters = self._counters(stage)
+        with self._lock:
+            self._remember_origin(
+                counters, consulted.origin_build_id, consulted.published_at
+            )
 
     def publish(self, stage: str, entries: list[PublishEntry]) -> list[PublishResult]:
         """Publish one stage pass's validated results (first-valid-publisher-wins).

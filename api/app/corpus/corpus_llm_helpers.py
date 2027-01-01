@@ -140,6 +140,38 @@ def _provider_roles(request: dict[str, Any]) -> dict[str, tuple[str, str]]:
     return roles
 
 
+def provider_role_blocks(request: dict[str, Any]) -> dict[str, Any]:
+    """The resolved per-role provider blocks a structured corpus stage runs through.
+
+    Every corpus stage-cache key that can escalate to a review role (boundary,
+    document manifest, metadata families) binds these blocks so all of them
+    share one computation identity: for every configured role — the primary
+    request and, when set, the review escalation — the provider, model,
+    normalized base URL, provider profile id, model-version label, and the
+    full generation-options dump. The generation dump is not optional
+    decoration: the execution path runs each role's own generation settings
+    (``_chat_json`` passes the whole role configuration through), so two
+    builds whose review roles differ only in decoding parameters compute
+    under different responder settings and must not share a layer. No
+    credential is included (the secret is discarded here).
+    """
+    providers: dict[str, Any] = {}
+    roles = {"primary": request}
+    reviewer = request.get("_review_provider")
+    if isinstance(reviewer, dict) and reviewer:
+        roles["review"] = reviewer
+    for role, configuration in roles.items():
+        provider, model, base_url, _secret, generation = _llm_config(configuration)
+        providers[role] = {
+            "provider": provider, "model": model,
+            "base_url": provider_engines.default_base_url(provider, base_url).rstrip("/"),
+            "provider_profile_id": configuration.get("provider_profile_id"),
+            "model_version": configuration.get("model_version"),
+            "generation": generation.model_dump(mode="json") if generation is not None else None,
+        }
+    return providers
+
+
 def _parse_json_robust(raw: str) -> dict[str, Any]:
     """Parse one model JSON object through the shared repair-first policy.
 

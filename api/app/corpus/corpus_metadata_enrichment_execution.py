@@ -36,7 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ValidationError
 
-from .. import experiment, operation_events, provider_engines
+from .. import experiment, operation_events
 from ..autofill import decide as decide_autofill
 from ..autofill import in_audit_sample
 from ..concurrency import provider_capacity_key, provider_limit
@@ -104,6 +104,7 @@ from .corpus_llm_helpers import (
     _provider_roles,
     _stage_limits,
     _stage_timeouts,
+    provider_role_blocks,
 )
 from .corpus_metadata import (
     DISCOURSE_ROLES,
@@ -139,30 +140,7 @@ logger = logging.getLogger(__name__)
 PARALLEL_METADATA_FAMILIES = frozenset({"discourse", "quotation", "indexing"})
 
 
-def _metadata_provider_blocks(request: dict[str, Any]) -> dict[str, Any]:
-    """The resolved per-role provider blocks a metadata family call runs through.
 
-    Shared by the within-build dependency fingerprint and the cross-build layer key so
-    both bind the same computation identity: for every configured role (the primary
-    request and, when set, the review escalation) the provider, model, normalized base
-    URL, provider profile id, model-version label, and the full generation-options dump.
-    No credential is included (the secret is discarded here).
-    """
-    providers: dict[str, Any] = {}
-    roles = {"primary": request}
-    reviewer = request.get("_review_provider")
-    if isinstance(reviewer, dict) and reviewer:
-        roles["review"] = reviewer
-    for role, configuration in roles.items():
-        provider, model, base_url, _secret, generation = _llm_config(configuration)
-        providers[role] = {
-            "provider": provider, "model": model,
-            "base_url": provider_engines.default_base_url(provider, base_url).rstrip("/"),
-            "provider_profile_id": configuration.get("provider_profile_id"),
-            "model_version": configuration.get("model_version"),
-            "generation": generation.model_dump(mode="json") if generation is not None else None,
-        }
-    return providers
 
 
 def _metadata_task_fingerprint(
@@ -170,7 +148,7 @@ def _metadata_task_fingerprint(
     response_model: type[BaseModel], max_tokens: int, schema_name: str,
     session: EnrichmentSession,
 ) -> str:
-    providers = _metadata_provider_blocks(request)
+    providers = provider_role_blocks(request)
     identity = session.identity()
     dependencies = {
         "contract": "metadata-family-checkpoint-v3",
@@ -268,7 +246,7 @@ def _metadata_family_layer_key(
         return None  # A missing pipeline cannot certify (§4.6 rule 4); no layer.
     if model_identity is None:
         return None
-    providers = _metadata_provider_blocks(request)
+    providers = provider_role_blocks(request)
     return build_layer_key(
         LayerKeyRequest(
             stage="metadata_family",
@@ -1557,14 +1535,15 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                 )
             ):
                 layer_identity = _metadata_family_layer_model_identity(
-                    _metadata_provider_blocks(active_request)
+                    provider_role_blocks(active_request)
                 )
                 layer_key = _metadata_family_layer_key(
                     record, active_request, task_name, prompt, response_model,
                     max_tokens, schema_name, session, layer_identity,
                 )
                 if not (isinstance(requested_families, list) and requested_families):
-                    consulted = self._stage_cache_client(build_id).consult(
+                    consulted_client = self._stage_cache_client(build_id)
+                    consulted = consulted_client.consult(
                         "metadata_family", layer_key, current_identity=layer_identity,
                     )
                     if consulted.hit:
@@ -1580,10 +1559,22 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                             # (§4.9) and the within-build dependency fingerprint, so a
                             # later pass in THIS build can reuse the materialized
                             # result without consulting the layer again.
+                            # The payload passed the install gate: the origin joins
+                            # the ledger at acceptance (external review F5).
+                            consulted_client.record_install_acceptance(
+                                "metadata_family", consulted
+                            )
                             stage_status[task_name] = "complete"
                             stage_ledger[task_name] = {
                                 **ledger_context,
-                                "pipeline": session.identity(),
+                                # The reuse call ran no provider stage: the
+                                # thread-local last path belongs to another
+                                # call, so claiming it would attribute a
+                                # producer path this entry never ran (external
+                                # review F4). The session-level identity stays
+                                # truthful; the stage path is empty and the
+                                # entry is marked layer-sourced.
+                                "pipeline": {**session.identity(), "stages": [], "layer_sourced": True},
                                 "state": "complete",
                                 "started_at": started_at,
                                 "finished_at": iso_now(),
@@ -1594,11 +1585,28 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                                 "reused_at": iso_now(),
                                 "dependency_fingerprint": dependency_fingerprint,
                                 **reuse_disclosure(consulted),
+                                # Origin production provenance, disclosed from
+                                # the row itself: it survives the origin
+                                # build's deletion and describes how the
+                                # published answer was produced. The answering
+                                # role and the safe provider/model identifier
+                                # name WHO answered — separately from the
+                                # consumer configuration above, because a
+                                # review-first pipeline makes the escalation
+                                # flag alone ambiguous (external review F5).
+                                "origin_recovery_kind": consulted.meta.get("origin_recovery_kind"),
+                                "origin_recovery_calls": consulted.meta.get("origin_recovery_calls"),
+                                "origin_escalated": consulted.meta.get("origin_escalated"),
+                                "origin_answered_by_role": consulted.meta.get("origin_answered_by_role"),
+                                "origin_answered_by_stage": consulted.meta.get("origin_answered_by_stage"),
+                                "origin_provider": consulted.meta.get("origin_provider"),
+                                "origin_model": consulted.meta.get("origin_model"),
                             }
                             stage_results.append((task_name, cached, None))
                             if stage_callback:
                                 stage_callback(record, task_name, "complete", None)
                             continue
+                        consulted_client.record_install_rejection("metadata_family", layer_key, consulted)
                         self._append_warning(
                             build_id,
                             f"A metadata-family layer hit for {task_name} on Record "
@@ -1735,6 +1743,22 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                         completed_recovery_attempts,
                         recovery_inflight_attempt,
                     )
+                # The final run's stage path decides answer provenance: the
+                # last step is the role that answered the published task, and
+                # a path longer than one step means a second stage was needed.
+                # The escalation flag alone is ambiguous — a review-first
+                # pipeline lets the fallback be the primary role — so the
+                # answering role and the safe provider/model identifier ride
+                # along, separate from the consumer's own configuration
+                # (external review F5).
+                final_path = session.identity().get("stages") or []
+                escalated_answer = len(final_path) > 1
+                answering_step = final_path[-1] if final_path else {}
+                answering_role = str(answering_step.get("provider_role") or "")
+                answering_stage = str(answering_step.get("stage_id") or "")
+                origin_provider, origin_model = _provider_roles(active_request).get(
+                    answering_role, ("", "")
+                )
                 stage_ledger[task_name] = {
                     **ledger_context,
                     "pipeline": session.identity(),
@@ -1772,7 +1796,23 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                             layer_key=layer_key,
                             stage="metadata_family",
                             model_identity=layer_identity,
-                            meta={"contract": _METADATA_FAMILY_CONTRACT, "family": task_name},
+                            meta={
+                                "contract": _METADATA_FAMILY_CONTRACT,
+                                "family": task_name,
+                                # Minimal origin production provenance (§4.9),
+                                # recorded on the row: a reusing build's ledger
+                                # can disclose how the published answer was
+                                # produced — recovered from truncation or
+                                # escalated to the review role — without the
+                                # origin build still existing.
+                                "origin_recovery_kind": recovery_kind,
+                                "origin_recovery_calls": recovery_calls,
+                                "origin_escalated": escalated_answer,
+                                "origin_answered_by_role": answering_role,
+                                "origin_answered_by_stage": answering_stage,
+                                "origin_provider": origin_provider,
+                                "origin_model": origin_model,
+                            },
                             payload=json.dumps(
                                 result, ensure_ascii=False, sort_keys=True
                             ).encode("utf-8"),

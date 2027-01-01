@@ -233,6 +233,233 @@ def test_a_corrupt_payload_is_a_safe_miss_and_the_row_is_removed_on_sight(tmp_pa
     )  # a later publisher can replace it
 
 
+def test_a_rejected_install_is_a_miss_and_invalidates_the_observed_row(tmp_path):
+    """§4.5: a rejected installation is a miss — accurate reporting plus later reuse.
+
+    A row whose payload verifies by digest but fails the consumer's install
+    gate must not count as reuse, and must not shadow valid publishers
+    forever (INSERT OR IGNORE keeps the first row). Recording the rejection
+    reclassifies the consultation's optimistic hit into a miss carrying the
+    invalidation reason, and invalidates the observed row so the next valid
+    publish lands and subsequent builds get a genuine hit.
+    """
+    store = _store(tmp_path)
+    client = _client(store)
+
+    store.publish_batch([_entry("k-bad", payload=b'{"unusable": true}')])
+    consulted = client.consult("boundary", "k-bad")
+    assert consulted.hit
+    assert client.summary()["stages"]["boundary"]["hits"] == 1
+
+    client.record_install_rejection("boundary", "k-bad", consulted)
+
+    summary = client.summary()["stages"]["boundary"]
+    assert summary["hits"] == 0, "a rejected install must not count as reuse"
+    assert summary["misses"] == 1
+    assert summary["invalidation_reasons"][sc.MISS_REASON_INSTALL_REJECTED] == 1
+
+    # The observed row is gone: a later valid publisher replaces the key.
+    published = store.publish_batch([_entry("k-bad", payload=b'{"valid": true}')])
+    assert published[0].published is True
+    second = client.consult("boundary", "k-bad")
+    assert second.hit and b"valid" in (second.payload or b"")
+
+
+def test_rejection_invalidation_survives_a_concurrent_replacement(tmp_path):
+    """Compare-before-delete: a repair that already replaced the row survives.
+
+    If the observed row was replaced between the consultation and the
+    rejection (retention eviction plus a valid publish, for example), the
+    invalidation is a no-op against the replacement — it must not destroy
+    the valid row the key exists to serve.
+    """
+    store = _store(tmp_path)
+    client = _client(store)
+
+    store.publish_batch([_entry("k-race", payload=b'{"bad": true}')])
+    consulted = client.consult("boundary", "k-race")
+    assert consulted.hit
+
+    # A concurrent repair replaces the row with a valid payload.
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("DELETE FROM stage_layers WHERE layer_key = ?", ("k-race",))
+        connection.commit()
+    store.publish_batch([_entry("k-race", payload=b'{"valid": true}')])
+
+    client.record_install_rejection("boundary", "k-race", consulted)
+
+    row = store.read("k-race").row
+    assert row is not None and row.payload == b'{"valid": true}', (
+        "the invalidation destroyed a concurrent valid replacement"
+    )
+
+
+def test_recording_a_rejection_for_a_miss_changes_nothing(tmp_path):
+    """The hook is a no-op unless the consultation actually hit."""
+    store = _store(tmp_path)
+    client = _client(store)
+
+    miss = client.consult("boundary", "k-absent")
+    assert not miss.hit
+    client.record_install_rejection("boundary", "k-absent", miss)
+
+    summary = client.summary()["stages"]["boundary"]
+    assert summary["hits"] == 0
+    assert summary["misses"] == 1  # the original missing-layer miss only
+    assert summary["invalidation_reasons"] == {"missing": 1}  # no rejection added
+
+
+def test_origin_is_recorded_at_acceptance_never_at_consultation(tmp_path):
+    """F5: the origin ledger discloses the layers the build actually used.
+
+    Consultation used to record the origin before installation, so a
+    rejected hit left an origin entry standing with zero accepted hits —
+    the ledger claimed a reuse that never happened, and a later flush by
+    key could even attribute the rejected row's access to its replacement.
+    The origin is now recorded at install acceptance: a rejected consult
+    leaves no trace, and an accepted one discloses the origin.
+    """
+    store = _store(tmp_path)
+    client = _client(store)
+
+    store.publish_batch([_entry("k-origin-rejected", payload=b'{"unusable": true}')])
+    consulted = client.consult("boundary", "k-origin-rejected")
+    assert consulted.hit
+    client.record_install_rejection("boundary", "k-origin-rejected", consulted)
+
+    summary = client.summary()["stages"]["boundary"]
+    assert summary["hits"] == 0
+    assert summary["origins"] == [], (
+        "a rejected consult left an origin entry with no accepted hit"
+    )
+
+    # An accepted consultation records its origin at acceptance.
+    store.publish_batch([_entry("k-origin-accepted", payload=b'{"valid": true}')])
+    accepted = client.consult("boundary", "k-origin-accepted")
+    assert accepted.hit
+    client.record_install_acceptance("boundary", accepted)
+    summary = client.summary()["stages"]["boundary"]
+    assert [origin["build_id"] for origin in summary["origins"]] == ["build-a"]
+
+
+def test_access_flush_never_attributed_to_a_replacement_row(tmp_path):
+    """F5: the access ledger is scoped to the row the consultation observed.
+
+    The rejected row's pending access used to flush by layer key alone, so
+    a valid replacement published in the meantime absorbed an access it
+    never saw — its LRU bookkeeping described a reuse that never happened.
+    The ledger now carries the observed row's creation time and the flush
+    compares it; a genuine accepted access still reaches its own row.
+    """
+    store = _store(tmp_path)
+    client = _client(store)
+    store.publish_batch([_entry("k-access-scope", payload=b'{"bad": true}')])
+
+    consulted = client.consult("boundary", "k-access-scope")
+    assert consulted.hit
+    client.record_install_rejection("boundary", "k-access-scope", consulted)
+    # The invalidation removed the observed row; a valid publisher replaced it.
+    store.publish_batch([_entry("k-access-scope", payload=b'{"valid": true}')])
+
+    def row_state():
+        with sqlite3.connect(store.database_path) as connection:
+            return connection.execute(
+                "SELECT last_accessed FROM stage_layers WHERE layer_key = ?",
+                ("k-access-scope",),
+            ).fetchone()
+
+    before = row_state()[0]
+    client.flush_access()
+    assert row_state()[0] == before, (
+        "the replacement row absorbed the rejected row's pending access"
+    )
+
+    # The positive control: an accepted access still reaches its own row.
+    accepted = client.consult("boundary", "k-access-scope")
+    assert accepted.hit
+    client.flush_access()
+    assert row_state()[0] != before, "an accepted access never reached its observed row"
+
+
+def test_merge_stage_cache_summaries_accumulates_a_later_runs_counters():
+    """§4.9: a build's block describes TOTAL participation across its runs.
+
+    A resumed build, hands-free mode, or a metadata rerun closes at its
+    terminal boundary; the later summary merges into the earlier one —
+    counters and per-class aggregates sum, bounded lists deduplicate under
+    the store's caps with the most recent entries surviving, and a new
+    stage joins the union.
+    """
+    existing = {
+        "policy": "reuse",
+        "stages": {
+            "boundary": {
+                "hits": 3, "misses": 1, "bypassed": 0, "published": 2, "publication_skipped": 0,
+                "invalidation_reasons": {"missing": 1},
+                "layer_key_digests": ["a" * 16, "b" * 16],
+                "origins": [{"build_id": "b1", "published_at": "t1"}],
+                "identity_strengths": {"digest": 3},
+                "failure_warnings": [
+                    {"failure_class": "StoreUnavailable", "count": 2, "representative_keys": ["k1"]}
+                ],
+            },
+        },
+    }
+    incoming = {
+        "policy": "reuse",
+        "stages": {
+            "boundary": {
+                "hits": 1, "misses": 0, "bypassed": 0, "published": 1, "publication_skipped": 0,
+                "invalidation_reasons": {"install_gate_rejected": 1},
+                "layer_key_digests": ["b" * 16, "c" * 16],
+                "origins": [
+                    {"build_id": "b1", "published_at": "t1"}, {"build_id": "b2", "published_at": "t2"},
+                ],
+                "identity_strengths": {"label": 1},
+                "failure_warnings": [
+                    {"failure_class": "StoreUnavailable", "count": 1, "representative_keys": ["k1", "k2"]}
+                ],
+            },
+            "nlp_annotations": {
+                "hits": 0, "misses": 2, "bypassed": 0, "published": 2, "publication_skipped": 0,
+                "invalidation_reasons": {}, "layer_key_digests": [], "origins": [],
+                "identity_strengths": {}, "failure_warnings": [],
+            },
+        },
+    }
+    merged = sc.merge_stage_cache_summaries(existing, incoming)
+    boundary = merged["stages"]["boundary"]
+    assert boundary["hits"] == 4 and boundary["misses"] == 1 and boundary["published"] == 3
+    assert boundary["invalidation_reasons"] == {"missing": 1, "install_gate_rejected": 1}
+    assert boundary["identity_strengths"] == {"digest": 3, "label": 1}
+    assert boundary["layer_key_digests"] == ["a" * 16, "b" * 16, "c" * 16]
+    assert boundary["origins"] == [
+        {"build_id": "b1", "published_at": "t1"}, {"build_id": "b2", "published_at": "t2"},
+    ]
+    assert boundary["failure_warnings"] == [
+        {"failure_class": "StoreUnavailable", "count": 3, "representative_keys": ["k1", "k2"]}
+    ]
+    assert merged["stages"]["nlp_annotations"]["misses"] == 2  # a new stage joins
+
+
+def test_merge_stage_cache_summaries_bounds_the_merged_lists():
+    """The merged bounded lists keep the store's cap, most recent entries last."""
+    existing = {"stages": {"boundary": {"layer_key_digests": [f"{i:016x}" for i in range(30)], "origins": []}}}
+    incoming = {"stages": {"boundary": {"layer_key_digests": [f"{i:016x}" for i in range(20, 40)], "origins": []}}}
+    merged = sc.merge_stage_cache_summaries(existing, incoming)["stages"]["boundary"]
+    assert len(merged["layer_key_digests"]) == sc.MAX_REPORTED_KEYS
+    assert merged["layer_key_digests"][-1] == f"{39:016x}"
+
+
+def test_merge_stage_cache_summaries_degrades_a_missing_or_malformed_earlier_block():
+    """Disposable telemetry: the fold never fails on a malformed earlier block."""
+    incoming = {"policy": "reuse", "stages": {"boundary": {"hits": 1}}}
+    assert sc.merge_stage_cache_summaries(None, incoming) == incoming
+    merged = sc.merge_stage_cache_summaries({"stages": "not-a-dict"}, incoming)
+    assert merged["stages"]["boundary"]["hits"] == 1
+    assert merged["stages"]["boundary"]["misses"] == 0  # the shape is completed, not grafted
+
+
 def test_a_scratch_build_bypasses_reads_and_still_publishes(tmp_path):
     """Scratch means 'recompute my results now': no reads for the build's lifetime, publication unchanged (decision 2)."""
     store = _store(tmp_path)

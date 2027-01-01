@@ -208,6 +208,72 @@ def test_gate_rejects_annotations_bound_to_another_model(fake_pipeline, monkeypa
     assert record["nlp_candidates"]["model"] == "spacy-de-deep (language pack)"
 
 
+def test_cold_model_resolution_mirrors_the_loader_priority(monkeypatch):
+    """A cold lookup answers the model loading would select, not just the configured default.
+
+    External review F3: the loader gives an installed managed pack precedence
+    over the bundled default. A cold resolver that skipped the pack would key
+    and gate layer reuse against a model the engine never actually runs.
+    """
+    from app import document_nlp_packs as packs
+
+    monkeypatch.setattr(nlp, "_loaded_names", {})
+    monkeypatch.delenv("SPACY_MODEL_EN", raising=False)
+
+    # No pack installed: the bundled default is the first candidate.
+    monkeypatch.setattr(packs, "installed_spacy_model", lambda language: None)
+    assert nlp._model_name("en") == nlp.DEFAULT_MODELS["en"]
+
+    # A managed pack installed: the pack outranks the bundled default.
+    monkeypatch.setattr(
+        packs,
+        "installed_spacy_model",
+        lambda language: ("/models/en", "managed-en-pack (language pack)"),
+    )
+    assert nlp._model_name("en") == "managed-en-pack (language pack)"
+
+    # An explicit override outranks the pack.
+    monkeypatch.setenv("SPACY_MODEL_EN", "explicit-override-model")
+    assert nlp._model_name("en") == "explicit-override-model"
+
+
+def test_pack_activation_invalidates_default_model_memo_candidates(monkeypatch):
+    """The within-build memo follows the loader's real candidate priority.
+
+    The reviewer's scenario: annotate under the bundled default, activate a
+    managed English pack, then consult the memo before any model is loaded.
+    The loader would now select the pack, so the stored default-model
+    candidates are not the current computation and must recompute — and a
+    later pack removal restores the default (external review F3).
+    """
+    from app import document_nlp_packs as packs
+
+    monkeypatch.setattr(nlp, "load_pipeline", lambda language: (lambda text: FakeDoc(text)))
+    monkeypatch.setattr(nlp, "_loaded_names", {})
+    monkeypatch.delenv("SPACY_MODEL_EN", raising=False)
+    monkeypatch.setattr(packs, "installed_spacy_model", lambda language: None)
+
+    record = {"text": TEXT, "region_language": ["English"]}
+    nlp.annotate_record(record, SCHEMA)
+    assert record["nlp_candidates"]["model"] == nlp.DEFAULT_MODELS["en"]
+    assert nlp.annotations_current(record, SCHEMA)
+
+    # The managed pack is activated after the annotation was stored.
+    monkeypatch.setattr(
+        packs,
+        "installed_spacy_model",
+        lambda language: ("/models/en", "managed-en-pack (language pack)"),
+    )
+    assert not nlp.annotations_current(record, SCHEMA)
+    nlp.annotate_record(record, SCHEMA)
+    assert record["nlp_candidates"]["model"] == "managed-en-pack (language pack)"
+    assert nlp.annotations_current(record, SCHEMA)
+
+    # Removing the pack restores the bundled default as the effective model.
+    monkeypatch.setattr(packs, "installed_spacy_model", lambda language: None)
+    assert not nlp.annotations_current(record, SCHEMA)
+
+
 def test_gate_rejects_after_engine_version_change(fake_pipeline, monkeypatch):
     record = {"text": TEXT, "region_language": ["English"]}
     monkeypatch.setattr(nlp, "_engine_version", lambda: "3.8.7")

@@ -38,6 +38,8 @@ layers bind engine identity rather than pipeline certification (recorded judgmen
 from __future__ import annotations
 
 import copy
+import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -45,6 +47,7 @@ from app import document_intelligence as di
 from app import nlp_annotations as na
 from app.corpus import corpus_build_manager as cbm
 from app.corpus import corpus_builder as cb
+from app.corpus import stage_cache as sc
 from app.corpus.stage_cache import get_stage_store
 from test_review_queues import install_repo, ready_record
 
@@ -112,16 +115,20 @@ def _stub_nlp(monkeypatch, *, status: str = "ok"):
 
     def fake_annotate(record, schema, *, language: str = ""):
         calls.append(1)
-        code = na.language_code(language) or "en"
+        code = cbm._nlp_effective_language(record, language)
         text = str(record.get("text") or "")
+        # Stamp the same engine identity the real annotate_record stamps and the
+        # install gate compares: the memoized engine version and the resolved
+        # model pack for the Record's effective language.
+        model = na._model_name(code) or ""
         result = {
             "version": na.ANNOTATION_VERSION,
             "status": status,
             "engine": "spacy",
-            "engine_version": "test-engine",
+            "engine_version": na._engine_version(),
             "language": code,
-            "model": "test-model",
-            "model_version": "1.0",
+            "model": model,
+            "model_version": na._model_version(model),
             "fields": {},
             "terms": [],
             "text_sha256": na.text_digest(text),
@@ -291,12 +298,15 @@ def test_nlp_engine_change_misses(monkeypatch, manager):
 def _stub_nlp_counting(monkeypatch, calls: list[int]):
     def fake_annotate(record, schema, *, language: str = ""):
         calls.append(1)
-        code = na.language_code(language) or "en"
+        code = cbm._nlp_effective_language(record, language)
         text = str(record.get("text") or "")
+        # A different model by design (the stub's purpose), but a coherent engine
+        # identity: the version stamps mirror what the install gate compares.
+        model = "a-different-model"
         result = {
             "version": na.ANNOTATION_VERSION, "status": "ok", "engine": "spacy",
-            "engine_version": "test-engine", "language": code, "model": "a-different-model",
-            "model_version": "2.0", "fields": {}, "terms": [],
+            "engine_version": na._engine_version(), "language": code, "model": model,
+            "model_version": na._model_version(model), "fields": {}, "terms": [],
             "text_sha256": na.text_digest(text), "text_length": len(text),
             "schema_fingerprint": na._schema_fingerprint(schema),
             "semantic_identity_version": na.SEMANTIC_IDENTITY_VERSION, "truncated": False,
@@ -456,7 +466,197 @@ def test_di_layer_ledger_reports_origin(monkeypatch, manager):
     assert first in {origin["build_id"] for origin in block["origins"]}
 
 
-def test_di_contract_bump_is_a_guaranteed_miss(monkeypatch, manager):
+def test_di_publish_records_the_origin_engine_identity(monkeypatch, manager):
+    """§4.3 provenance: the published layer records the identity its key bound.
+
+    The DI key binds the route-aware engine identity — the bound route plus
+    the worker endpoint digest (BookNLP) or the local engine identity
+    (external review F2). The row records the same identity at publish, so
+    an inspector can see which route and engine produced a reused analysis
+    without recomputing the key inputs.
+    """
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    loaded = manager.repo.load_records(first)
+    _run(manager, first, loaded)
+    manager._close_stage_cache(first)
+    key = cbm._di_layer_key(loaded, REQUEST, MANIFEST)
+    row = get_stage_store(manager.repo.root).read(key).row
+    assert row is not None
+    assert row.meta["engine_identity"] == cbm._di_bound_engine_identity(
+        "en", cbm._di_selected_provider(REQUEST)
+    )
+
+
+def _booknlp_worker_identity(version: str = "1.0.8", digest: str = "a" * 64) -> dict:
+    """A worker's reported /health identity: version plus model-artifact digests."""
+    return {
+        "version": version,
+        "model_artifacts": [{"role": "entity", "name": "entity.model", "sha256": digest}],
+    }
+
+
+def test_booknlp_route_reuse_requires_a_matching_worker_identity(monkeypatch, manager):
+    """F2: a BookNLP-route layer is reused only when the worker still matches.
+
+    The key binds the route and the worker endpoint digest; the install gate
+    verifies the analysis's recorded revision against what the configured
+    worker reports right now (external review F2). An unchanged identity
+    reuses; the same endpoint serving a different pack revision is a visible
+    miss — the analysis recomputes, the replacement row serves later builds,
+    and the stale row never installs.
+    """
+    monkeypatch.setenv("DOCUMENT_NLP_BASE_URL", "http://booknlp-worker.test")
+    _stub_nlp(monkeypatch)
+    health = _booknlp_worker_identity()
+    monkeypatch.setattr(cbm, "booknlp_health_identity", lambda url: dict(health))
+
+    di_calls: list[int] = []
+
+    def fake_di(records, **kwargs):
+        di_calls.append(1)
+        analysis = _di_analysis(records, **kwargs)
+        analysis.update(
+            provider="booknlp",
+            provider_version=health["version"],
+            model_artifacts=health["model_artifacts"],
+        )
+        return analysis
+
+    monkeypatch.setattr(cbm, "analyze_document", fake_di)
+
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+    manager._close_stage_cache(first)
+    assert len(di_calls) == 1
+
+    # The same worker identity: the second build reuses the layer.
+    second = _new_build(manager, _rebind_records(records, suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    manager._close_stage_cache(second)
+    assert len(di_calls) == 1, "an unchanged worker identity must reuse the layer"
+    checkpoint = manager.repo.load_checkpoint(second, "document_intelligence", {})
+    assert checkpoint.get("provider") == "booknlp"
+
+    # The same endpoint now serves a different pack revision.
+    health["version"] = "1.0.9"
+    third = _new_build(manager, _rebind_records(records, suffix="c"))
+    _run(manager, third, manager.repo.load_records(third))
+    manager._close_stage_cache(third)
+    assert len(di_calls) == 2, (
+        "a worker revision change behind the same endpoint must not reuse the old analysis"
+    )
+    checkpoint = manager.repo.load_checkpoint(third, "document_intelligence", {})
+    assert checkpoint.get("provider_version") == "1.0.9"
+
+    # The replacement row (recorded under the current revision) serves later builds.
+    fourth = _new_build(manager, _rebind_records(records, suffix="d"))
+    _run(manager, fourth, manager.repo.load_records(fourth))
+    manager._close_stage_cache(fourth)
+    assert len(di_calls) == 2, "the recomputed analysis should have replaced the stale row"
+
+
+def test_worker_endpoint_change_is_a_guaranteed_miss(monkeypatch, manager):
+    """F2: replacing the worker's endpoint changes the key (external review F2).
+
+    The endpoint is administrator configuration, not a stable engine fact:
+    pointing the language at a different worker URL must miss, never reuse
+    the former endpoint's analysis.
+    """
+    monkeypatch.setenv("DOCUMENT_NLP_BASE_URL", "http://worker-one.test")
+    _stub_nlp(monkeypatch)
+    monkeypatch.setattr(cbm, "booknlp_health_identity", lambda url: _booknlp_worker_identity())
+    di_calls: list[int] = []
+
+    def fake_di(records, **kwargs):
+        di_calls.append(1)
+        analysis = _di_analysis(records, **kwargs)
+        analysis.update(
+            provider="booknlp",
+            provider_version="1.0.8",
+            model_artifacts=_booknlp_worker_identity()["model_artifacts"],
+        )
+        return analysis
+
+    monkeypatch.setattr(cbm, "analyze_document", fake_di)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+    manager._close_stage_cache(first)
+
+    # The language is rerouted to a different worker.
+    monkeypatch.setenv("DOCUMENT_NLP_BASE_URL", "http://worker-two.test")
+    second = _new_build(manager, _rebind_records(records, suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    manager._close_stage_cache(second)
+    assert len(di_calls) == 2, "a changed worker endpoint must not reuse the old layer"
+
+
+def test_fallback_analysis_never_enters_the_preferred_routes_layer(monkeypatch, manager):
+    """F2: a temporary fallback stays out of the BookNLP-route cache.
+
+    With the worker configured but the analysis running through the local
+    spaCy fallback, the result must not publish under the preferred route's
+    key — a later build would reuse it as if the worker had produced it
+    (external review F2). The fallback stays visible in the consuming build
+    (checkpoint and warning, CORE-ID-014); when the worker route resumes,
+    its own analysis publishes and is reused.
+    """
+    monkeypatch.setenv("DOCUMENT_NLP_BASE_URL", "http://booknlp-worker.test")
+    _stub_nlp(monkeypatch)
+    monkeypatch.setattr(cbm, "booknlp_health_identity", lambda url: None)
+    di_calls: list[int] = []
+
+    def fallback_di(records, **kwargs):
+        di_calls.append(1)
+        analysis = _di_analysis(records, **kwargs)
+        analysis.update(
+            provider="spacy",  # the worker was unavailable; the fallback ran
+            warnings=[*(analysis.get("warnings") or []), "BookNLP unavailable: worker down"],
+        )
+        return analysis
+
+    monkeypatch.setattr(cbm, "analyze_document", fallback_di)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+    manager._close_stage_cache(first)
+    assert len(di_calls) == 1
+    checkpoint = manager.repo.load_checkpoint(first, "document_intelligence", {})
+    assert checkpoint.get("provider") == "spacy", "the fallback must stay visible in the build"
+    assert any("BookNLP unavailable" in str(w) for w in checkpoint.get("warnings") or [])
+    key = cbm._di_layer_key(manager.repo.load_records(first), REQUEST, MANIFEST)
+    assert get_stage_store(manager.repo.root).read(key).row is None, (
+        "a fallback analysis must not enter the preferred route's layer"
+    )
+
+    # The worker route resumes: its own analysis publishes and is reused.
+    monkeypatch.setattr(
+        cbm, "booknlp_health_identity", lambda url: _booknlp_worker_identity()
+    )
+
+    def recovered_di(records, **kwargs):
+        di_calls.append(1)
+        analysis = _di_analysis(records, **kwargs)
+        analysis.update(
+            provider="booknlp",
+            provider_version="1.0.8",
+            model_artifacts=_booknlp_worker_identity()["model_artifacts"],
+        )
+        return analysis
+
+    monkeypatch.setattr(cbm, "analyze_document", recovered_di)
+    second = _new_build(manager, _rebind_records(records, suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    manager._close_stage_cache(second)
+    assert len(di_calls) == 2, "the fallback was never reusable: the route recomputed"
+    third = _new_build(manager, _rebind_records(records, suffix="c"))
+    _run(manager, third, manager.repo.load_records(third))
+    manager._close_stage_cache(third)
+    assert len(di_calls) == 2, "the worker's own analysis is now reused"
     """§8 row 14 / DoD: a DI contract bump is a miss for the DI stage only."""
     _stub_di(monkeypatch)
     _stub_nlp(monkeypatch)
@@ -549,6 +749,29 @@ def test_di_layer_payload_rejects_a_foreign_contract():
     ) is None
 
 
+def test_di_layer_payload_restamps_the_consuming_documents_identity():
+    """A reused analysis reports the consuming document, never the publishing one.
+
+    ``source_document_id`` is build-local destination state (§4.7): it must never
+    ride in the cached payload, and the install gate re-stamps it from the
+    consuming build, so the admin DI inspection endpoint cannot attribute a
+    reused analysis to the wrong document (review finding F2, 2027-01-01).
+    """
+    records = [ready_record("r1", "b1")]
+    good = {**_di_analysis(records), "source_document_id": "pdf-publisher-asset"}
+    serialized = cbm._di_layer_payload_bytes(good)
+    assert b"pdf-publisher-asset" not in serialized
+    installed = cbm._di_layer_payload(
+        serialized, records, "aid", "epoch", "pdf-consumer-asset"
+    )
+    assert installed is not None
+    assert installed["source_document_id"] == "pdf-consumer-asset"
+    # Without a supplied identity the key stays absent rather than foreign.
+    unstamped = cbm._di_layer_payload(serialized, records, "aid", "epoch")
+    assert unstamped is not None
+    assert "source_document_id" not in unstamped
+
+
 def test_nlp_layer_payload_rejects_a_foreign_payload(monkeypatch, manager):
     """The NLP install gate re-validates the cached candidates against the Record."""
     build = _new_build(manager, [ready_record("r1", "b1")])
@@ -556,18 +779,19 @@ def test_nlp_layer_payload_rejects_a_foreign_payload(monkeypatch, manager):
     record = manager.repo.load_records(build)[0]
     fingerprint = na._schema_fingerprint(schema)
 
+    model = cbm._model_name("en") or ""
+
     def payload(**overrides):
         good = {
             "version": na.ANNOTATION_VERSION, "status": "ok", "engine": "spacy",
-            "engine_version": "x", "language": "en", "model": "m", "model_version": "1",
+            "engine_version": cbm._engine_version(), "language": "en",
+            "model": model, "model_version": cbm._model_version(model),
             "fields": {}, "terms": [], "text_sha256": na.text_digest(record["text"]),
             "text_length": len(record["text"]), "schema_fingerprint": fingerprint,
             "semantic_identity_version": na.SEMANTIC_IDENTITY_VERSION, "truncated": False,
         }
         good.update(overrides)
-        import json as _json
-
-        return _json.dumps(good).encode("utf-8")
+        return json.dumps(good).encode("utf-8")
 
     # A well-formed current-contract payload for this Record installs.
     assert cbm._nlp_layer_payload(payload(), record, schema, "en") is not None
@@ -579,3 +803,166 @@ def test_nlp_layer_payload_rejects_a_foreign_payload(monkeypatch, manager):
     assert cbm._nlp_layer_payload(payload(text_sha256="deadbeef"), record, schema, "en") is None
     assert cbm._nlp_layer_payload(payload(language="fr"), record, schema, "en") is None
     assert cbm._nlp_layer_payload(payload(schema_fingerprint="foreign"), record, schema, "en") is None
+    # The engine/pack identity is re-checked even when every other field verifies
+    # (external review F5: the install gate mirrors annotations_current's engine
+    # checks — a payload stamped under a different engine never installs).
+    assert cbm._nlp_layer_payload(payload(engine="booknlp"), record, schema, "en") is None
+    assert cbm._nlp_layer_payload(payload(engine_version="stale"), record, schema, "en") is None
+    assert cbm._nlp_layer_payload(payload(model="an-older-model"), record, schema, "en") is None
+    assert cbm._nlp_layer_payload(payload(model_version="0"), record, schema, "en") is None
+    assert cbm._nlp_layer_payload(
+        payload(semantic_identity_version=na.SEMANTIC_IDENTITY_VERSION + 1), record, schema, "en"
+    ) is None
+    # A skipped payload has empty text — no model output to go stale — so its
+    # identity fields are not compared, exactly as annotations_current returns
+    # early for non-ok statuses.
+    assert cbm._nlp_layer_payload(payload(status="skipped", engine_version="stale"), record, schema, "en") is not None
+
+
+def test_cold_pack_activation_shifts_key_and_gate(monkeypatch, manager):
+    """A cold pack activation shifts the NLP key and gate together with the loader.
+
+    External review F3: the loader gives an installed managed pack precedence
+    over the bundled default, while the cold model identity answered the
+    configured default. With the pack registry simulated, a build annotated
+    under the default must not keep its layer once the pack becomes the
+    loader's first candidate: the key changes (the consultation misses before
+    any gate runs), and a default-stamped payload no longer passes the gate.
+    """
+    from app import document_nlp_packs as packs
+
+    build = _new_build(manager, [ready_record("r1", "b1")])
+    schema = manager._schema_for(build)
+    record = manager.repo.load_records(build)[0]
+
+    monkeypatch.setattr(na, "_loaded_names", {})
+    monkeypatch.delenv("SPACY_MODEL_EN", raising=False)
+    monkeypatch.setattr(packs, "installed_spacy_model", lambda language: None)
+
+    default_model = na.DEFAULT_MODELS["en"]
+    default_key = cbm._nlp_layer_key(record, "a", schema, "en")
+
+    def stamp(model):
+        return json.dumps({
+            "version": na.ANNOTATION_VERSION, "status": "ok", "engine": "spacy",
+            "engine_version": cbm._engine_version(), "language": "en",
+            "model": model, "model_version": na._model_version(model),
+            "fields": {}, "terms": [], "text_sha256": na.text_digest(record["text"]),
+            "text_length": len(record["text"]),
+            "schema_fingerprint": na._schema_fingerprint(schema),
+            "semantic_identity_version": na.SEMANTIC_IDENTITY_VERSION, "truncated": False,
+        }).encode("utf-8")
+
+    # While the default is the effective model, its stamp passes the gate.
+    assert cbm._nlp_layer_payload(stamp(default_model), record, schema, "en") is not None
+
+    # The managed pack is activated; the loader's first candidate is now the pack.
+    monkeypatch.setattr(
+        packs,
+        "installed_spacy_model",
+        lambda language: ("/models/en", "managed-en-pack (language pack)"),
+    )
+    # The key changes: a layer published under the default-identity key is no
+    # longer consulted for this Record.
+    assert cbm._nlp_layer_key(record, "a", schema, "en") != default_key
+    # And the gate now expects the pack: the default-stamped payload is rejected.
+    assert cbm._nlp_layer_payload(stamp(default_model), record, schema, "en") is None
+    assert (
+        cbm._nlp_layer_payload(stamp("managed-en-pack (language pack)"), record, schema, "en")
+        is not None
+    )
+
+
+def test_nlp_install_gate_rejection_recomputes_and_replaces(monkeypatch, manager):
+    """§4.5/§4.6: a payload whose stamp diverges from its key is rejected at install.
+
+    The row verifies by digest, but the payload's engine stamp disagrees with
+    the identity the key binds (a publisher bug or tampering). The gate
+    rejects it: the consultation is reclassified as a miss carrying the
+    invalidation reason, the candidates are recomputed, and the valid result
+    replaces the row for later builds (external review F5 + F6/§4.5).
+    """
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    first_records = manager.repo.load_records(first)
+    _run(manager, first, first_records)
+
+    # Replace one Record's published row with a digest-valid payload whose
+    # engine stamp is stale.
+    store = get_stage_store(manager.repo.root)
+    schema = manager._schema_for(first)
+    key = cbm._nlp_layer_key(first_records[0], "a", schema, "en")
+    row = store.read(key).row
+    assert row is not None
+    stale = json.loads(row.payload)
+    stale["engine_version"] = "stale-engine"
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("DELETE FROM stage_layers WHERE layer_key = ?", (key,))
+        connection.commit()
+    store.publish_batch([sc.PublishEntry(
+        layer_key=key,
+        stage="nlp_annotations",
+        model_identity=cbm._nlp_layer_model_identity("en"),
+        meta={},
+        payload=json.dumps(stale, ensure_ascii=False, sort_keys=True).encode("utf-8"),
+    )])
+
+    nlp_calls: list[int] = []
+    _stub_nlp_counting(monkeypatch, nlp_calls)
+    second = _new_build(manager, _rebind_records(records, suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    assert len(nlp_calls) == 1  # only the stale-stamped Record re-annotated
+    manager._close_stage_cache(second)
+    block = _stage_block(manager, second, "nlp_annotations")
+    assert block is not None
+    assert block["hits"] == 1  # the other Record hit its intact row
+    assert block["misses"] == 1
+    assert block["invalidation_reasons"]["install_gate_rejected"] == 1
+    assert block["published"] == 1  # the recomputed candidates replaced the row
+    warnings = " ".join(str(w) for w in manager.repo.get_build(second).get("warnings") or [])
+    assert "install-gate" in warnings
+
+
+def test_close_folds_cumulatively_across_runs_and_releases_the_client(monkeypatch, manager):
+    """F9: a build's stage_cache block describes TOTAL participation across its runs.
+
+    Phase 1 publishes and closes. Phase 2 re-registers the client (as a
+    resume, hands-free run, or rerun would after the terminal close),
+    consults the published layer, publishes a probe, and closes again: the
+    second fold merges into the first block instead of replacing it, and
+    the registry ends holding no client for the finished build.
+    """
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+    manager._close_stage_cache(first)
+    block1 = _stage_block(manager, first, "document_intelligence")
+    assert block1 is not None and block1["published"] == 1
+    nlp1 = _stage_block(manager, first, "nlp_annotations")
+    assert nlp1 is not None and nlp1["published"] == 2
+
+    # Phase 2: a later run re-registers, consults, and publishes a probe.
+    client = manager._stage_cache_client(first)
+    listing = get_stage_store(manager.repo.root).listing()
+    di_row = next(row for row in listing if row.stage == "document_intelligence")
+    assert client.consult("document_intelligence", di_row.layer_key).hit
+    client.publish("nlp_annotations", [sc.PublishEntry(
+        layer_key="f9-merge-probe",
+        stage="nlp_annotations",
+        model_identity=cbm._nlp_layer_model_identity("en"),
+        meta={},
+        payload=b"{}",
+    )])
+    manager._close_stage_cache(first)
+
+    assert first not in manager._stage_cache_clients  # the registry is released
+    block2 = manager.repo.get_build(first).get("stage_cache", {})
+    di2 = block2["stages"]["document_intelligence"]
+    assert di2["hits"] == 1  # the phase-2 consult folded in
+    assert di2["published"] == 1  # phase 1's publication survived the merge
+    nlp2 = block2["stages"]["nlp_annotations"]
+    assert nlp2["published"] == 3  # phase 1's two + the phase-2 probe

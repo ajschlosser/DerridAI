@@ -64,6 +64,7 @@ from ..document_intelligence import (
     DEFAULT_DOCUMENT_NLP_PROVIDER,
     DOCUMENT_INTELLIGENCE_VERSION,
     analyze_document,
+    booknlp_health_identity,
     booknlp_url_for,
     document_text_for_records,
     project_annotations_to_records,
@@ -199,6 +200,7 @@ from .corpus_llm_helpers import (
     _sanitize_touchup_output,
     _stage_limits,
     _stage_timeouts,
+    provider_role_blocks,
 )
 from .corpus_manifest_workflow import ManifestWorkflowMixin
 from .corpus_metadata_enrichment_execution import MetadataEnrichmentExecutionMixin
@@ -280,6 +282,7 @@ from .stage_cache import (
     StageCacheClient,
     build_layer_key,
     get_stage_store,
+    merge_stage_cache_summaries,
     tag_model_identity,
 )
 
@@ -493,28 +496,6 @@ def _manifest_layer_identity(request: dict[str, Any]) -> ModelIdentity:
     )
 
 
-def _manifest_provider_role_blocks(request: dict[str, Any]) -> list[dict[str, str]]:
-    """The resolved provider blocks of every role the manifest chain configures.
-
-    The manifest pipeline may escalate to a review provider role, so the key binds
-    every configured role's resolved provider/model/base_url: two builds with
-    different review providers compute under different responder sets and must not
-    share a layer.
-    """
-    blocks: list[dict[str, str]] = []
-    reviewer = request.get("_review_provider")
-    for role in sorted(_provider_roles(request)):
-        config = reviewer if role == "review" and isinstance(reviewer, dict) else request
-        provider, model, base_url, _api_key, _generation = _llm_config(config)
-        blocks.append({
-            "role": role,
-            "provider": provider,
-            "model": model,
-            "base_url": str(base_url or ""),
-        })
-    return blocks
-
-
 def _manifest_pipeline_identity(request: dict[str, Any]) -> dict[str, Any] | None:
     """The reuse-comparable identity of the document-manifest pipeline, or None.
 
@@ -581,7 +562,7 @@ def _manifest_layer_key(
         "manifest_num_predict": int(limits["manifest_num_predict"]),
         "response_model": f"{DocumentManifestModel.__module__}.{DocumentManifestModel.__qualname__}",
         "generation": _generation_options(request).model_dump(mode="json"),
-        "provider_roles": _manifest_provider_role_blocks(request),
+        "provider_roles": provider_role_blocks(request),
     }
     return build_layer_key(
         LayerKeyRequest(
@@ -738,6 +719,26 @@ def _nlp_layer_payload(
         return None
     if str(parsed.get("schema_fingerprint") or "") != _schema_fingerprint(schema):
         return None
+    if str(parsed.get("status") or "") == "ok":
+        # Mirror the engine/pack identity checks ``annotations_current`` applies
+        # to stored candidates (§4.6 defensive validation): the payload must
+        # describe the CURRENT engine and model pack. The key binds the same
+        # identity, so a genuine hit implies agreement; this re-check catches a
+        # payload whose stamp diverged from its key (a publisher bug or
+        # tampering) and never installs it. A ``skipped`` payload has empty
+        # text — no model output to go stale — so its identity fields are not
+        # compared, exactly as ``annotations_current`` returns early for it.
+        if str(parsed.get("engine") or "") != "spacy":
+            return None
+        if str(parsed.get("engine_version") or "") != _engine_version():
+            return None
+        if parsed.get("semantic_identity_version") != SEMANTIC_IDENTITY_VERSION:
+            return None
+        model = _model_name(_nlp_effective_language(record, language)) or ""
+        if str(parsed.get("model") or "") != model:
+            return None
+        if str(parsed.get("model_version") or "") != _model_version(model):
+            return None
     return parsed
 
 
@@ -765,27 +766,65 @@ def _di_locator_digest(records: list[dict[str, Any]]) -> str:
     ).hexdigest()
 
 
-def _di_engine_identity(language: str) -> dict[str, Any]:
-    """The installed language-pack identity the DI analysis runs through (§4.3).
+def _di_route_code(language: str) -> str:
+    """The language code the DI routing decision works with.
 
-    Judgment call: a coarse but stable digest of the engine that would process
-    the document — the spaCy library version and the language's spaCy model
-    name/version, plus whether a BookNLP worker is configured for the language.
-    It captures engine/pack changes (a spaCy upgrade, a model swap, a BookNLP
-    worker installed or removed) without replicating ``analyze_document``'s
-    internal routing, which may diverge in edge cases; the bound identity is the
-    language-pack claim §4.3 asks for, not a routing prediction.
+    Mirrors ``analyze_document``: the installed language code when there is
+    one, otherwise a bare two/three-letter tag (a worker may serve a language
+    no local spaCy model covers).
     """
     code = language_code(language) or ""
-    model = _model_name(code) or ""
     tag = str(language or "").strip().lower().replace("_", "-").split("-")[0]
-    route_code = code or (tag if len(tag) in (2, 3) and tag.isalpha() else "")
+    return code or (tag if len(tag) in (2, 3) and tag.isalpha() else "")
+
+
+def _di_route(language: str, selected_provider: str) -> str:
+    """The engine route the DI analysis runs through for this configuration (§4.3).
+
+    Mirrors ``analyze_document``'s routing decision exactly: an explicit
+    BookNLP request or the default auto routing uses the BookNLP worker when
+    one is configured for the language; everything else runs through the
+    local spaCy engine. The route is part of the bound identity: a fallback
+    analysis must never reuse — or be reused under — the preferred route's
+    layer (external review F2).
+    """
+    route_code = _di_route_code(language)
+    if selected_provider in {"auto", "booknlp"} and route_code and booknlp_url_for(route_code):
+        return "booknlp"
+    return "spacy"
+
+
+def _di_bound_engine_identity(language: str, selected_provider: str) -> dict[str, Any]:
+    """The engine identity the DI key binds (§4.3, external review F2).
+
+    The BookNLP route binds the resolved worker endpoint as a digest: the key
+    must change when the endpoint changes (worker replacement), and the
+    worker's own revision is not guessed into the key — it is verified at
+    install against what the configured worker reports right now, so a
+    version change behind the same endpoint is a visible miss, never a stale
+    install. The spaCy route binds the local engine identity (library
+    version, resolved model pack, and its version). The bound route itself
+    is part of the identity.
+    """
+    route = _di_route(language, selected_provider)
+    if route == "booknlp":
+        url = booknlp_url_for(_di_route_code(language))
+        return {
+            "route": "booknlp",
+            "worker_endpoint": hashlib.sha256(url.encode("utf-8")).hexdigest(),
+        }
+    model = _model_name(_di_route_code(language)) or ""
     return {
+        "route": "spacy",
         "engine_version": _engine_version(),
         "model": model,
         "model_version": _model_version(model),
-        "booknlp_worker_configured": bool(route_code and booknlp_url_for(route_code)),
     }
+
+
+def _di_selected_provider(request: dict[str, Any]) -> str:
+    """The effective document-NLP provider selection for a build request."""
+    return str(request.get("document_nlp_provider") or DEFAULT_DOCUMENT_NLP_PROVIDER)
 
 
 def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manifest: dict[str, Any]) -> str:
@@ -793,10 +832,15 @@ def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manife
 
     Binds the document text digest, the collective per-Record locator digest,
     ``DOCUMENT_INTELLIGENCE_VERSION``, the profile, the selected provider, the
-    ``{include_events, language}`` configuration, and the language-pack identity.
-    The document-context epoch is a build-local staleness signal and is never a
-    key input; asset identity rides the layer meta and the install gate, not the
-    key (so identical bytes under another asset still hit, matrix row 2).
+    ``{include_events, language}`` configuration, and the route-aware engine
+    identity (external review F2: the bound route plus the worker endpoint
+    digest or the local pack identity). The document-context epoch is a
+    build-local staleness signal and is never a key input. Asset identity is
+    deliberately not a key input either: keys are content-addressed by the
+    text/locator digests, so identical bytes still hit (matrix row 2). The
+    analysis's document identity is build-local destination state (§4.7) — it
+    never rides in the payload or layer meta, and the install gate re-stamps
+    it from the consuming build.
     """
     text, _spans = document_text_for_records(records)
     language = str(manifest.get("language") or "")
@@ -808,12 +852,12 @@ def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manife
                 "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 "locators": _di_locator_digest(records),
                 "profile": str(request.get("document_intelligence_profile") or "scholarly"),
-                "selected_provider": str(request.get("document_nlp_provider") or DEFAULT_DOCUMENT_NLP_PROVIDER),
+                "selected_provider": _di_selected_provider(request),
                 "configuration": {
                     "include_events": bool(request.get("document_nlp_include_events")),
                     "language": language,
                 },
-                "language_pack": _di_engine_identity(language),
+                "language_pack": _di_bound_engine_identity(language, _di_selected_provider(request)),
             },
             model_identity=None,
             pipeline=None,
@@ -823,14 +867,21 @@ def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manife
 
 # Fields of a DI analysis that are destination state or build-local identity: they
 # are re-derived or freshly generated at install, never cached (§4.7). The cached
-# payload carries only the document-level findings.
+# payload carries only the document-level findings. ``source_document_id`` is
+# build-local identity: a reused analysis must report the consuming document, not
+# the publishing one (the admin DI inspection endpoint reads it).
 _DI_NON_CACHEABLE_FIELDS = frozenset({
     "record_spans", "analysis_id", "document_context_epoch", "stale",
+    "source_document_id",
 })
 
 
 def _di_layer_payload(
-    payload: bytes, records: list[dict[str, Any]], analysis_id: str, context_epoch: str | None
+    payload: bytes,
+    records: list[dict[str, Any]],
+    analysis_id: str,
+    context_epoch: str | None,
+    source_document_id: str = "",
 ) -> dict[str, Any] | None:
     """Install-gate validation and destination re-binding of a consulted DI payload.
 
@@ -842,7 +893,10 @@ def _di_layer_payload(
     map (``record_spans``) is RE-DERIVED from the current Records — installing
     the original build's record ids would make ``project_annotations_to_records``
     mark the analysis stale — and ``analysis_id``/``document_context_epoch`` are
-    freshly generated. ``stale`` is left for the run path's epoch check.
+    freshly generated. ``source_document_id`` is build-local identity (§4.7):
+    when the consuming build supplies it, the analysis reports the consuming
+    document rather than the publishing one. ``stale`` is left for the run path's
+    epoch check.
     """
     try:
         parsed = json.loads(payload)
@@ -859,6 +913,8 @@ def _di_layer_payload(
     analysis["record_spans"] = record_spans
     analysis["analysis_id"] = analysis_id
     analysis["document_context_epoch"] = context_epoch
+    if source_document_id:
+        analysis["source_document_id"] = source_document_id
     return analysis
 
 
@@ -868,6 +924,62 @@ def _di_layer_payload_bytes(analysis: dict[str, Any]) -> bytes:
         key: value for key, value in analysis.items() if key not in _DI_NON_CACHEABLE_FIELDS
     }
     return json.dumps(cacheable, ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
+def _artifact_digests(artifacts: list[Any]) -> list[tuple[str, str, str]]:
+    """The comparable identity of a model-artifact manifest: role, name, and the bytes' digest."""
+    return sorted(
+        (
+            str(item.get("role") or ""),
+            str(item.get("name") or ""),
+            str(item.get("sha256") or ""),
+        )
+        for item in artifacts
+        if isinstance(item, dict)
+    )
+
+
+def _di_layer_identity_matches(analysis: dict[str, Any], language: str, selected_provider: str) -> bool:
+    """Install-gate identity verification of a consulted DI payload (§4.3, external review F2).
+
+    The payload records the engine that actually produced it: the route
+    (``provider``), the engine revision (``provider_version``), and for
+    BookNLP the model-artifact manifest the analysis ran through. The gate
+    verifies all of them against the current configuration and worker:
+
+    - The recorded route must be the route the key binds. A spaCy fallback
+      answer under a BookNLP-route key is a misattribution, never an install.
+    - For the BookNLP route, the worker answering right now must report the
+      same version and artifact digests the analysis recorded. A worker
+      replaced behind the same endpoint, or one that no longer answers, is a
+      visible miss: the analysis is recomputed, never installed under a
+      stale identity claim. The probe costs one short HTTP GET per hit —
+      proportionate to the whole-document analysis the hit replaces.
+    - A skipped analysis ran no engine; it carries no identity to verify.
+
+    The spaCy route's local engine identity is bound by the key itself
+    (library version, resolved pack, and pack version), so no payload
+    comparison is added: the payload's model naming differs from the key's,
+    and the key change on any pack swap is the guarantee.
+    """
+    executed = str(analysis.get("provider") or "")
+    if not executed:
+        return True  # Skipped: no engine ran, nothing to misattribute.
+    bound_route = _di_route(language, selected_provider)
+    if executed != bound_route:
+        return False
+    if bound_route != "booknlp":
+        return True
+    health = booknlp_health_identity(booknlp_url_for(_di_route_code(language)))
+    if health is None:
+        return False  # The worker cannot establish its identity right now.
+    if str(analysis.get("provider_version") or "") != str(health.get("version") or ""):
+        return False
+    payload_artifacts = analysis.get("model_artifacts")
+    health_artifacts = health.get("model_artifacts")
+    if not isinstance(payload_artifacts, list) or not isinstance(health_artifacts, list):
+        return False
+    return _artifact_digests(payload_artifacts) == _artifact_digests(health_artifacts)
 
 
 def _di_layer_model_identity(language: str) -> ModelIdentity:
@@ -1130,10 +1242,17 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     else None
                 )
                 if cached is not None:
+                    # The payload passed the install gate: this build really
+                    # reused the layer, so the origin joins the ledger
+                    # (external review F5).
+                    nlp_layer_client.record_install_acceptance("nlp_annotations", consulted)
                     record["nlp_candidates"] = cached
                     annotation_results.append(cached)
                 else:
                     if consulted.hit:
+                        nlp_layer_client.record_install_rejection(
+                            "nlp_annotations", layer_key, consulted
+                        )
                         self._append_warning(
                             build_id,
                             "An NLP annotation layer hit for Record "
@@ -1188,12 +1307,34 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # that succeeds (including a build that recovered from an earlier failure) still
             # contributes its valid analysis to the layer.
             di_layer_key = _di_layer_key(records, request, manifest)
+            current_source_document_id = str(
+                self.repo.get_build(build_id).get("asset_id") or build_id
+            )
             analysis: dict[str, Any] | None = None
             if not self.repo.load_checkpoint(build_id, "document_intelligence", {}):
-                consulted = self._stage_cache_client(build_id).consult("document_intelligence", di_layer_key)
+                di_client = self._stage_cache_client(build_id)
+                consulted = di_client.consult("document_intelligence", di_layer_key)
                 if consulted.hit:
-                    analysis = _di_layer_payload(consulted.payload or b"", records, analysis_id, context_epoch)
+                    analysis = _di_layer_payload(
+                        consulted.payload or b"",
+                        records,
+                        analysis_id,
+                        context_epoch,
+                        current_source_document_id,
+                    )
+                    if analysis is not None and not _di_layer_identity_matches(
+                        analysis, language, _di_selected_provider(request)
+                    ):
+                        # The payload's recorded engine identity no longer
+                        # matches the configured route and worker (external
+                        # review F2): a visible miss, never a stale install.
+                        analysis = None
+                    if analysis is not None:
+                        # The payload passed the install gate: the origin
+                        # joins the ledger at acceptance (external review F5).
+                        di_client.record_install_acceptance("document_intelligence", consulted)
                     if analysis is None:
+                        di_client.record_install_rejection("document_intelligence", di_layer_key, consulted)
                         self._append_warning(
                             build_id,
                             "A Document Intelligence layer hit failed install-gate validation; the "
@@ -1203,7 +1344,7 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             if analysis is None:
                 analysis = analyze_document(
                     records,
-                    source_document_id=str(self.repo.get_build(build_id).get("asset_id") or build_id),
+                    source_document_id=current_source_document_id,
                     language=language,
                     request=request,
                 )
@@ -1224,10 +1365,23 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # ok/skipped result that is not stale. The install gate re-derives record_spans
             # from the consuming build's Records, so the cached payload carries only the
             # document-level findings (§4.7 destination-state exclusion).
+            #
+            # A temporary fallback stays out of the preferred route's cache
+            # (external review F2): when the configured route is BookNLP but
+            # the analysis ran through the local spaCy engine, publishing it
+            # under the BookNLP-route key would misattribute the answer — a
+            # later build would reuse it as if the worker had produced it.
+            # A skipped analysis ran no engine and carries no route claim.
+            executed_provider = str(analysis.get("provider") or "")
+            route_matches = (
+                not executed_provider
+                or executed_provider == _di_route(language, _di_selected_provider(request))
+            )
             if (
                 not di_from_layer
                 and str(analysis.get("status") or "") in {"ok", "skipped"}
                 and not analysis.get("stale")
+                and route_matches
             ):
                 configuration = analysis.get("configuration") if isinstance(analysis.get("configuration"), dict) else {}
                 self._stage_cache_client(build_id).publish("document_intelligence", [PublishEntry(
@@ -1238,6 +1392,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                         "document_intelligence_version": str(DOCUMENT_INTELLIGENCE_VERSION),
                         "profile": str(analysis.get("profile") or ""),
                         "language": str(configuration.get("language") or ""),
+                        # The route-aware engine identity the key bound,
+                        # recorded at publish: the row then discloses which
+                        # route and engine produced the analysis without
+                        # recomputing the key inputs (external review F2 —
+                        # the route plus the worker endpoint digest or the
+                        # local pack identity).
+                        "engine_identity": _di_bound_engine_identity(
+                            language, _di_selected_provider(request)
+                        ),
                     },
                     payload=_di_layer_payload_bytes(analysis),
                 )])
@@ -1338,13 +1501,21 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         preparation_base = json.loads(json.dumps(records))
         manifest = build.get("manifest") if isinstance(build.get("manifest"), dict) else {}
         request = build.get("request") if isinstance(build.get("request"), dict) else {}
-        self._run_document_intelligence(build_id, records, manifest, request)
-        self._persist_preparation_records(build_id, preparation_base, records)
-        graph = self.semantic_content_graph(build_id)
-        return {
-            "document_intelligence": self.document_intelligence(build_id),
-            "semantic_content_graph": graph,
-        }
+        # This interactive pass participates in the stage cache like any other
+        # run (the DI layer consults and publishes), and it is the build's last
+        # use of the client: the terminal boundary closes it on every exit, so
+        # the visibility summary reaches build.json and the registry holds only
+        # in-flight builds (external review F4).
+        try:
+            self._run_document_intelligence(build_id, records, manifest, request)
+            self._persist_preparation_records(build_id, preparation_base, records)
+            graph = self.semantic_content_graph(build_id)
+            return {
+                "document_intelligence": self.document_intelligence(build_id),
+                "semantic_content_graph": graph,
+            }
+        finally:
+            self._close_stage_cache(build_id)
 
     def _reapply_reused_document_intelligence(
         self,
@@ -2463,6 +2634,22 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         are unaffected. The block is operational telemetry — it never enters
         Records or publication payloads (PUB-ID-004).
 
+        The fold is cumulative: a build can participate in the cache across
+        more than one run (resume, hands-free mode, metadata reruns each close
+        at their terminal boundary), and the block describes the build's TOTAL
+        participation — a later run's summary merges into the earlier one
+        instead of replacing it (external review F9).
+
+        The fold is atomic: the read of the current block, the merge, and the
+        write all happen under the manager and repository locks (manager-then-
+        repository, the established order; both are reentrant, so the commit
+        path re-acquiring them is safe). Two overlapping closes of one build
+        — a terminal boundary racing a late rerun close, for example — must
+        serialize: each reads the total the previous one wrote, and the block
+        stays the build's cumulative participation (external review F4). The
+        access flush runs before the fold: it is store-side state with its own
+        lock, and losing it costs LRU order, never the build.
+
         The close never raises (F07): it runs while unwinding the terminal
         write, where an optional cache-telemetry failure — or a build deleted
         while its client was still alive — must not surface as a failed or
@@ -2475,7 +2662,9 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             return
         try:
             client.flush_access()
-            self._update(build_id, stage_cache=client.summary())
+            with self._lock, self.repo._lock:
+                existing = self.repo.get_build(build_id).get("stage_cache")
+                self._update(build_id, stage_cache=merge_stage_cache_summaries(existing, client.summary()))
         except Exception:
             logger.warning(
                 "stage-cache close for build %s failed; the build state stands",
@@ -2990,14 +3179,19 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         )
         result: dict[str, Any] | None = None
         if allow_cache_read and layer_key is not None:
-            consulted = self._stage_cache_client(build_id).consult(
+            manifest_client = self._stage_cache_client(build_id)
+            consulted = manifest_client.consult(
                 "document_manifest", layer_key, current_identity=_manifest_layer_identity(request),
             )
             if consulted.hit:
                 cached = _manifest_layer_payload(consulted.payload or b"")
                 if cached is not None:
+                    # The payload passed the install gate: the origin joins
+                    # the ledger at acceptance (external review F5).
+                    manifest_client.record_install_acceptance("document_manifest", consulted)
                     result = cached
                 else:
+                    manifest_client.record_install_rejection("document_manifest", layer_key, consulted)
                     self._append_warning(
                         build_id,
                         "A document-manifest layer hit failed install-gate validation; the "

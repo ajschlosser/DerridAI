@@ -41,7 +41,16 @@ from test_review_queues import install_repo, ready_record
 
 
 @pytest.fixture
-def prepared(tmp_path):
+def prepared(tmp_path, isolated_metadata_projection):
+    # install_repo leaves the build's exemplar outbox dirty and the bare
+    # fixture repo has no projection infrastructure, so without the shared
+    # isolation fixture the manager's startup recovery (__init__ runs it)
+    # schedules a drain that always fails and reports "projection is pending".
+    # That warning rides _append_warning, which by design folds buffered
+    # telemetry into its write, so an in-flight drain can pop a test's buffer
+    # before the test's own flush — legitimate production behavior, but a race
+    # under parallel-suite load. Declaring the fixture as a dependency also
+    # guarantees its class-level patch is in place before construction.
     repo, build = install_repo(tmp_path, [ready_record("r1", "b1"), ready_record("r2", "b2")])
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
     yield repo, build["build_id"], manager
@@ -423,14 +432,13 @@ def test_merge_publishes_a_live_record_counter(prepared, monkeypatch):
     rather than on every tick, so the test flushes before reading the disk.
     """
     repo, bid, manager = prepared
-    # Pin the shared flush timer off. This test drives the manual flush and
-    # asserts it lands the counters; the deadline timer (buffer due one flush
-    # interval after storage) is a competing flush source, so under heavy
-    # parallel-suite load it can fire first, pop the buffer, and leave the
-    # manual flush with nothing to land (returning False). Pinning the timer
-    # off makes the manual flush the only writer, which is what this test's
-    # claim is about. Same isolation the telemetry-lifecycle manual-flush
-    # tests use.
+    # Pin the shared flush timer off: this test drives the manual flush and
+    # asserts it lands the counters, so the manual flush must be the only
+    # writer. The deadline timer (buffer due one flush interval after storage)
+    # is a competing flush source in general; the race actually observed under
+    # parallel-suite load was the projection-failure warning channel folding
+    # the buffer first, which the prepared fixture's isolation prevents. Same
+    # timer isolation the telemetry-lifecycle manual-flush tests use.
     monkeypatch.setattr(manager, "_ensure_telemetry_timer_locked", lambda: None)
     base = repo.load_records(bid)
     seen = []

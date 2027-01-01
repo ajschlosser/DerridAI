@@ -18,6 +18,7 @@
 
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { applyAndWaitForTheme } from "./a11yTheme";
 
 // The Records table dialogs and the shared page header, in light and dark, against WCAG 2.0 to
 // 2.2 A and AA.
@@ -47,12 +48,9 @@ for (const scheme of ["light", "dark"] as const) {
     test(`${id} is WCAG 2.2 AA clean in ${scheme} mode`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto(`/iframe.html?id=${id}&viewMode=story`);
-      await page.evaluate((s) => {
-        document.documentElement.dataset.colorScheme = s;
-      }, scheme);
+      await applyAndWaitForTheme(page, scheme);
       // Dialog stories teleport to <body>; the condition story renders in the story root.
       await expect(page.locator("[role=dialog], .subset-condition").first()).toBeVisible();
-      await page.waitForTimeout(300);
       const { violations } = await scan(page);
       expect(violations, JSON.stringify(violations, null, 2)).toEqual([]);
     });
