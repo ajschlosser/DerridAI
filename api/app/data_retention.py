@@ -490,6 +490,55 @@ class RetentionService:
         with self._apply_lock:
             return self._run(dry_run=False, now=now, store_ids=store_ids)
 
+    def _resolve_rule(self, store: OperationalStore, policy: RetentionPolicy) -> tuple[RetentionRule, str | None]:
+        """The rule `store` applies under `policy`, plus the row note when it fell back.
+
+        Rule resolution: a per-store override wins; otherwise the store's
+        built-in default applies when it carries one; otherwise the system
+        default. A resolved rule the store does not accept (an inherited age
+        rule, or one stored before the store's mode restriction existed)
+        falls back to the built-in default, and the row says so instead of
+        silently reinterpreting it (F11). That covers both directions: an
+        explicit override the store rejects, and a built-in default governing
+        over an inherited system-wide rule the store does not accept — the
+        latter used to fall through the mode check silently because the
+        built-in had already replaced the inherited rule.
+        """
+        override = policy.stores.get(store.store_id)
+        if override is not None and override.mode != "inherit":
+            if store.allowed_modes is not None and override.mode not in store.allowed_modes:
+                return (
+                    store.builtin_default or RetentionRule(mode="keep"),
+                    "This store does not accept the configured rule; its built-in "
+                    "default applies. It reports sizes without an age dimension.",
+                )
+            return override, None
+        if store.builtin_default is not None:
+            note = None
+            if store.allowed_modes is not None and policy.default.mode not in store.allowed_modes:
+                note = (
+                    "This store does not accept the system-wide rule; its built-in "
+                    "default applies. It reports sizes without an age dimension."
+                )
+            return store.builtin_default, note
+        return policy.default, None
+
+    def active_store_ids(self) -> set[str]:
+        """The stores whose effective rule is not 'keep' under the stored policy.
+
+        A store resolving to 'keep' can never delete anything, so the
+        scheduler leaves it unscanned. A store's built-in default counts even
+        under an all-keep policy — that is exactly the case the scheduler
+        used to miss (F10): the overview advertised the stage cache's size
+        cap while the only automatic trigger never applied it.
+        """
+        policy = self.policy()
+        return {
+            store.store_id
+            for store in self.stores()
+            if self._resolve_rule(store, policy)[0].mode != "keep"
+        }
+
     def _run(self, *, dry_run: bool, now: datetime | None = None, store_ids: set[str] | None = None) -> dict[str, Any]:
         policy = self.policy()
         moment = now or datetime.now(UTC)
@@ -497,26 +546,7 @@ class RetentionService:
         for store in self.stores():
             if store_ids is not None and store.store_id not in store_ids:
                 continue
-            # Rule resolution: a per-store override wins; otherwise the
-            # store's built-in default applies when it carries one; otherwise
-            # the system default. A resolved rule the store does not accept
-            # (an inherited age rule, or one stored before the store's mode
-            # restriction existed) falls back to the built-in default, and
-            # the row says so instead of silently reinterpreting it.
-            override = policy.stores.get(store.store_id)
-            if override is not None and override.mode != "inherit":
-                rule = override
-            elif store.builtin_default is not None:
-                rule = store.builtin_default
-            else:
-                rule = policy.default
-            note: str | None = None
-            if store.allowed_modes is not None and rule.mode not in store.allowed_modes:
-                rule = store.builtin_default or RetentionRule(mode="keep")
-                note = (
-                    "This store does not accept the configured rule; its built-in "
-                    "default applies. It reports sizes without an age dimension."
-                )
+            rule, note = self._resolve_rule(store, policy)
             row: dict[str, Any] = {
                 "store_id": store.store_id,
                 "kind": store.kind,
@@ -597,10 +627,18 @@ class RetentionScheduler:
 
     def tick(self) -> None:
         service = self._service()
-        policy = service.policy()
-        if policy.default.mode == "keep" and all(rule.mode in {"keep", "inherit"} for rule in policy.stores.values()):
+        # Consult the EFFECTIVE rules, not just the stored policy (F10): a
+        # store's built-in default (the stage cache's size cap) governs even
+        # under an all-keep policy, and the overview already advertises it —
+        # the only automatic trigger has to apply what the overview promises.
+        active = service.active_store_ids()
+        if not active:
             return
-        service.apply()
+        # Stores resolving to 'keep' are left unscanned: they can never
+        # delete, so scanning or writing them is pure cost. apply() re-reads
+        # the policy; a save between the two reads at worst applies this
+        # tick's store set, and the next tick corrects it.
+        service.apply(store_ids=active)
 
     def _run(self) -> None:
         if self._stop.wait(self.delay):

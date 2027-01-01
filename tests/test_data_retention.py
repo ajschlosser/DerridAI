@@ -120,8 +120,35 @@ def _count(database, table, where="1=1"):
         return conn.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}").fetchone()[0]  # noqa: S608
 
 
-@pytest.fixture
-def world(tmp_path):
+class StageLayerRow:
+    """One fake stage-cache layer row: the shape StageCacheRetention reads."""
+
+    def __init__(self, layer_key: str, last_accessed: str, size_bytes: int) -> None:
+        self.layer_key = layer_key
+        self.last_accessed = last_accessed
+        self.size_bytes = size_bytes
+
+
+class FakeStageCacheStore:
+    """A stage-cache store double with the listing/delete contract and call counters."""
+
+    def __init__(self, rows: list[StageLayerRow]) -> None:
+        self.rows = {row.layer_key: row for row in rows}
+        self.deleted: list[str] = []
+        self.listing_calls = 0
+
+    def listing(self):
+        self.listing_calls += 1
+        return list(self.rows.values())
+
+    def delete(self, keys):
+        self.deleted.extend(keys)
+        for key in keys:
+            self.rows.pop(key, None)
+        return len(keys)
+
+
+def _make_world(tmp_path, *, stage_cache_store=None):
     database = PipelineStore(tmp_path / "system.sqlite3").database
     rag = Jobs("rag", [
         {"id": "rag-old", "status": "completed", "created_at": ago(40)},
@@ -136,6 +163,7 @@ def world(tmp_path):
         job_managers=lambda: [rag, tools],
         response_cache_collection=lambda: collection,
         known_trace_features=lambda: ["vector_store_search"],
+        stage_cache_store=stage_cache_store,
     )
     _trace(database, "rag-old", "research", ago(40))
     _trace(database, "research-orphan", "research", ago(40))
@@ -143,6 +171,21 @@ def world(tmp_path):
     _trace(database, "search-new", "vector_store_search", ago(1))
     return SimpleNamespace(database=database, rag=rag, tools=tools, collection=collection, settings=settings,
                            service=service)
+
+
+@pytest.fixture
+def world(tmp_path):
+    return _make_world(tmp_path)
+
+
+@pytest.fixture
+def cache_world(tmp_path):
+    """A world with a stage-cache store registered: six 1 GB layers, oldest accessed first."""
+    rows = [StageLayerRow(f"layer-{i}", ago(30 - i), GIGABYTE) for i in range(6)]
+    stage_store = FakeStageCacheStore(rows)
+    world = _make_world(tmp_path, stage_cache_store=lambda: stage_store)
+    world.stage_store = stage_store
+    return world
 
 
 # --- Policy -----------------------------------------------------------------------------
@@ -342,6 +385,108 @@ def test_reclaim_returns_removed_space_to_the_disk(world) -> None:
 
     result = world.service.reclaim_disk_space()
     assert result["bytes_after"] < result["bytes_before"]
+
+
+# --- Effective rules: scheduler enforcement and inherited-rule visibility (F10, F11) ---
+
+
+def test_scheduler_applies_the_builtin_cap_under_an_all_keep_policy(cache_world) -> None:
+    """The scheduler enforces the stage cache's built-in cap even when the policy keeps everything (F10)."""
+    scheduler = RetentionScheduler(lambda: cache_world.service)
+    scheduler.tick()
+    # 6 GB of layers against the 4 GB built-in cap: the two least-recently
+    # accessed layers go, and nothing else is touched.
+    assert cache_world.stage_store.deleted == ["layer-0", "layer-1"]
+    assert [row.layer_key for row in cache_world.stage_store.listing()] == [
+        "layer-2", "layer-3", "layer-4", "layer-5",
+    ]
+    # Stores resolving to 'keep' were never scanned: no response-cache reads,
+    # no job-history deletions.
+    assert cache_world.collection.get_calls == []
+    assert set(cache_world.rag._jobs) == {"rag-old", "rag-running"}
+    assert list(cache_world.tools._jobs) == ["tool-old"]
+
+
+def test_scheduler_evaluates_an_under_cap_store_and_deletes_nothing(cache_world) -> None:
+    """Below the cap the store is evaluated but untouched — enforced, not skipped (F10)."""
+    cache_world.stage_store.rows.pop("layer-4")
+    cache_world.stage_store.rows.pop("layer-5")  # 4 GB exactly: within the cap
+    scheduler = RetentionScheduler(lambda: cache_world.service)
+    scheduler.tick()
+    assert cache_world.stage_store.deleted == []
+    assert cache_world.stage_store.listing_calls >= 1, "the cap was actually checked"
+
+
+def test_manual_overview_and_scheduled_tick_agree(cache_world) -> None:
+    """What the overview promises, the scheduler delivers: same rule, same removals (F10 parity)."""
+    overview = cache_world.service.overview(now=NOW)
+    stage_row = {row["store_id"]: row for row in overview["stores"]}["corpus_stage_cache"]
+    assert stage_row["effective_rule"] == {"mode": "max_size_gb", "value": 4.0}
+    assert stage_row["remove_count"] == 2
+    scheduler = RetentionScheduler(lambda: cache_world.service)
+    scheduler.tick()
+    # The overview's oldest-first size plan removed exactly the two
+    # least-recently-accessed layers; the scheduled tick removed the same.
+    assert cache_world.stage_store.deleted == ["layer-0", "layer-1"]
+    assert len(cache_world.stage_store.rows) == 4
+
+
+def test_scheduler_skips_a_store_overridden_to_keep(cache_world) -> None:
+    """An explicit keep override takes the built-in cap out of the scheduler's active set."""
+    cache_world.service.save_policy(RetentionPolicy(stores={"corpus_stage_cache": RetentionRule(mode="keep")}))
+    scheduler = RetentionScheduler(lambda: cache_world.service)
+    scheduler.tick()
+    assert cache_world.stage_store.deleted == []
+    assert cache_world.stage_store.listing_calls == 0, "a keep store is never scanned"
+
+
+def test_scheduler_applies_mixed_rules_to_active_stores_only(cache_world) -> None:
+    """A mixed policy applies each store's effective rule and never a keep-resolved store (F10)."""
+    cache_world.service.save_policy(RetentionPolicy(
+        default=RetentionRule(mode="max_age_days", value=30),
+        stores={"corpus_stage_cache": RetentionRule(mode="max_size_gb", value=2.5)},
+    ))
+    scheduler = RetentionScheduler(lambda: cache_world.service)
+    scheduler.tick()
+    # Stage cache: explicit 2.5 GB cap against 6 GB -> remove oldest-first
+    # until the total is under the cap (four 1 GB layers removed).
+    assert cache_world.stage_store.deleted == ["layer-0", "layer-1", "layer-2", "layer-3"]
+    # Everything else inherited the 30-day age rule and was applied.
+    assert _count(cache_world.database, "pipeline_runs", "run_id IN ('search-old','research-orphan')") == 0
+    # The rag-old trace stays pinned while its job exists; the job history
+    # itself expired the old jobs (rag-old is 40 days, tool-old is 50 days).
+    assert _count(cache_world.database, "pipeline_runs", "run_id='rag-old'") == 1
+    assert set(cache_world.rag._jobs) == {"rag-running"}
+    assert list(cache_world.tools._jobs) == []
+
+
+def test_inherited_unsupported_system_rule_is_visible_on_the_row(cache_world) -> None:
+    """A system-wide age rule the stage cache cannot honor is said on the row, not silently dropped (F11)."""
+    cache_world.service.save_policy(RetentionPolicy(default=RetentionRule(mode="max_age_days", value=30)))
+    overview = cache_world.service.overview(now=NOW)
+    stage_row = {row["store_id"]: row for row in overview["stores"]}["corpus_stage_cache"]
+    assert stage_row["effective_rule"] == {"mode": "max_size_gb", "value": 4.0}
+    assert "system-wide rule" in (stage_row.get("note") or "")
+
+
+def test_legacy_explicit_unsupported_override_still_notes(cache_world) -> None:
+    """An explicit age override stored before the mode restriction still surfaces its note (F11)."""
+    cache_world.settings.values["data_retention"] = {
+        "default": {"mode": "max_age_days", "value": 30.0},
+        "stores": {"corpus_stage_cache": {"mode": "max_age_days", "value": 30.0}},
+    }
+    overview = cache_world.service.overview(now=NOW)
+    stage_row = {row["store_id"]: row for row in overview["stores"]}["corpus_stage_cache"]
+    assert stage_row["effective_rule"] == {"mode": "max_size_gb", "value": 4.0}
+    assert "does not accept the configured rule" in (stage_row.get("note") or "")
+
+
+def test_builtin_cap_over_an_accepted_default_has_no_note(cache_world) -> None:
+    """The built-in cap over an accepted 'keep' default is the documented bound, not a silent reinterpretation."""
+    overview = cache_world.service.overview(now=NOW)  # default policy: keep
+    stage_row = {row["store_id"]: row for row in overview["stores"]}["corpus_stage_cache"]
+    assert stage_row["effective_rule"] == {"mode": "max_size_gb", "value": 4.0}
+    assert "note" not in stage_row
 
 
 # --- Admin API --------------------------------------------------------------------------
