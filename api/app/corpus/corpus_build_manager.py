@@ -184,6 +184,7 @@ from .corpus_extraction import (
 from .corpus_llm_helpers import (
     StructuredOutputError,
     _context_window,
+    _generation_options,
     _llm_config,
     _provider_roles,
     _sanitize_touchup_output,
@@ -261,7 +262,17 @@ from .corpus_text_cleanup import (
     TEXT_CLEANUP_RULES,
     apply_automatic_text_cleanup,
 )
-from .stage_cache import POLICY_REUSE, POLICY_SCRATCH, StageCacheClient, get_stage_store
+from .stage_cache import (
+    POLICY_REUSE,
+    POLICY_SCRATCH,
+    LayerKeyRequest,
+    ModelIdentity,
+    PublishEntry,
+    StageCacheClient,
+    build_layer_key,
+    get_stage_store,
+    tag_model_identity,
+)
 
 PUBLICATION_SCHEMA_VERSION = "derridai-corpus-jsonl-v1"
 logger = logging.getLogger(__name__)
@@ -445,6 +456,157 @@ def annotate_boundary_suspects(
             count += 1
     return count
 
+
+
+# The document-manifest stage's response-contract identity (plan §4.3): the schema
+# name the provider call declares and the response model that validates it. Both are
+# key inputs — a contract change is a miss, never a reinterpretation.
+_DOCUMENT_MANIFEST_SCHEMA = "derridai_document_manifest"
+
+
+def _manifest_layer_identity(request: dict[str, Any]) -> ModelIdentity:
+    """The resolved tag-level model identity of the manifest call (§4.4).
+
+    Mirrors the boundary layer's identity helper: it binds the RESOLVED provider /
+    model / base URL / profile id / model-version label, canonically joined, so two
+    configurations resolving to the same model share a layer. (The boundary layer
+    carries an identical helper in ``corpus_segmentation_execution``; the logic is
+    duplicated per stage rather than shared so each stage's key derivation stays
+    local and independently testable. Digest discovery is not landed — tag-only.)
+    """
+    provider, model, base_url, _api_key, _generation = _llm_config(request)
+    return tag_model_identity(
+        provider,
+        base_url,
+        model,
+        provider_profile_id=str(request.get("provider_profile_id") or ""),
+        model_version=str(request.get("model_version") or ""),
+    )
+
+
+def _manifest_provider_role_blocks(request: dict[str, Any]) -> list[dict[str, str]]:
+    """The resolved provider blocks of every role the manifest chain configures.
+
+    The manifest pipeline may escalate to a review provider role, so the key binds
+    every configured role's resolved provider/model/base_url: two builds with
+    different review providers compute under different responder sets and must not
+    share a layer.
+    """
+    blocks: list[dict[str, str]] = []
+    reviewer = request.get("_review_provider")
+    for role in sorted(_provider_roles(request)):
+        config = reviewer if role == "review" and isinstance(reviewer, dict) else request
+        provider, model, base_url, _api_key, _generation = _llm_config(config)
+        blocks.append({
+            "role": role,
+            "provider": provider,
+            "model": model,
+            "base_url": str(base_url or ""),
+        })
+    return blocks
+
+
+def _manifest_pipeline_identity(request: dict[str, Any]) -> dict[str, Any] | None:
+    """The reuse-comparable identity of the document-manifest pipeline, or None.
+
+    The manifest analogue of ``corpus_segmentation_execution._stable_pipeline_identity``:
+    it resolves the ``corpus_document_manifest`` pipeline and returns the subset that
+    says "the same pipeline" (feature, id, version, resolved hash), excluding the
+    per-run trace id and stage paths. None means the pipeline could not be resolved on
+    this pass, in which case the manifest layer is neither consulted nor published (no
+    certification, no equivalence) and the call falls through to its embedded-metadata
+    fallback as it does today.
+    """
+    try:
+        from ..pipelines.corpus_document_manifest import DOCUMENT_MANIFEST_FEATURE
+        from ..pipelines.execution_resolution import resolve_execution_pipeline
+        from ..pipelines.models import PipelineDefinition
+        from ..pipelines.service import pipeline_hash
+
+        resolved = resolve_execution_pipeline(DOCUMENT_MANIFEST_FEATURE, request)
+        pipeline = PipelineDefinition.model_validate(resolved["pipeline"])
+        return {
+            "feature": DOCUMENT_MANIFEST_FEATURE,
+            "pipeline_id": pipeline.pipeline_id,
+            "pipeline_version": pipeline.version,
+            "pipeline_hash": str(resolved.get("pipeline_hash") or pipeline_hash(pipeline)),
+        }
+    except Exception:  # noqa: BLE001 - an unavailable pipeline is a runtime state, reported as a miss below
+        return None
+
+
+def _manifest_layer_key(
+    request: dict[str, Any],
+    *,
+    media_kind: str,
+    metadata: dict[str, Any],
+    filename: str,
+    reviewed_layout: dict[str, Any],
+    sample_text: str,
+    pipeline: dict[str, Any],
+) -> str:
+    """One document's cross-build manifest-proposal key (plan §4.3).
+
+    The key covers everything the prompt actually renders — the media kind, the
+    embedded metadata, the filename, the reviewer-confirmed layout, and the strategic
+    whole-document sample — plus the stage limit, the full generation options, the
+    provider role blocks, and the pipeline certification. The sample digest is the
+    right granularity for the sampled text: it binds what the computation actually
+    sees, so the sampling budgets only matter through their rendered effect. The
+    filename IS rendered into the prompt, so it is bound here (the four §8 matrix
+    columns' filename-insensitivity is a different concern). The human-confirmed
+    manifest itself is never a layer — only the machine proposal is cacheable, and its
+    guidance/layout dependency is bound through digests, never stored (§4.7).
+    """
+    limits = _stage_limits(request)
+    inputs: dict[str, Any] = {
+        "media_kind": str(media_kind or ""),
+        "metadata_sha256": hashlib.sha256(
+            json.dumps(metadata, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest(),
+        "filename": str(filename or ""),
+        "reviewed_layout_sha256": hashlib.sha256(
+            json.dumps(reviewed_layout, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest(),
+        "sample_text_sha256": hashlib.sha256(str(sample_text or "").encode("utf-8")).hexdigest(),
+        "manifest_num_predict": int(limits["manifest_num_predict"]),
+        "response_model": f"{DocumentManifestModel.__module__}.{DocumentManifestModel.__qualname__}",
+        "generation": _generation_options(request).model_dump(mode="json"),
+        "provider_roles": _manifest_provider_role_blocks(request),
+    }
+    return build_layer_key(
+        LayerKeyRequest(
+            stage="document_manifest",
+            contract_versions={"document_manifest_response_schema": _DOCUMENT_MANIFEST_SCHEMA},
+            inputs=inputs,
+            model_identity=_manifest_layer_identity(request),
+            # The pipeline version is an int; the key derivation requires named,
+            # non-empty string values. Stringifying is lossless for certification.
+            pipeline={key: str(value) for key, value in pipeline.items()},
+        )
+    )
+
+
+def _manifest_layer_payload(payload: bytes) -> dict[str, Any] | None:
+    """Install-gate validation of a consulted manifest payload (§4.6).
+
+    A hit skips the model call, never the validation: the payload must parse and
+    validate against the current ``DocumentManifestModel``. Anything else is a safe
+    miss — the caller computes fresh. The deterministic post-processing (embedded
+    author, start-page inference, reviewed layout, media rules, ingest metadata) is
+    destination-side and is re-applied by the consuming build regardless of hit or
+    miss; only the raw machine proposal is cached.
+    """
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    try:
+        return DocumentManifestModel.model_validate(parsed).model_dump(mode="json")
+    except Exception:  # noqa: BLE001 - a payload outside the current contract is a safe miss
+        return None
 
 
 class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestWorkflowMixin, OperationsMixin, ReviewActionsMixin, EnrichmentRerunsMixin, SchemaProfileMixin, BuildSegmentationExecutionMixin, MetadataEnrichmentExecutionMixin):
@@ -2376,7 +2538,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         runs.append({**session.identity(), "recorded_at": iso_now()})
         self.repo.save_checkpoint(build_id, "document_manifest_pipeline", {"runs": runs[-20:]})
 
-    def _document_manifest(self, asset: dict[str, Any], blocks: list[dict[str, Any]], request: dict[str, Any], build_id: str) -> dict[str, Any]:
+    def _document_manifest(self, asset: dict[str, Any], blocks: list[dict[str, Any]], request: dict[str, Any], build_id: str, *, allow_cache_read: bool = True) -> dict[str, Any]:
+        """One document-manifest analysis.
+
+        ``allow_cache_read=False`` serves an explicit independent re-evaluation
+        (``regenerate_manifest``): it bypasses the cross-build layer read so the
+        reviewer gets a freshly executed judgement (§4.5), while a successful fresh
+        proposal still publishes for ordinary repeated builds. The build-time path
+        (``_prepare_build_scope``) is reuse-eligible.
+        """
         metadata = asset.get("metadata") or {}
         media_kind = str(asset.get("media_kind") or "pdf")
         metadata_label = "PDF metadata" if media_kind == "pdf" else "source metadata"
@@ -2436,32 +2606,78 @@ Strategic whole-document sample:
 
 Return one JSON object matching the schema. `main_text_start_page` and `main_text_end_page` are physical pages only for PDF/image sources when supported; use null for audio and other media. `document_is_translation` should be null unless the source itself supports that conclusion.
 """
+        # Cross-build layer consult (I6): a repeated build of the same document reuses
+        # the machine manifest proposal instead of re-asking the model. An explicit
+        # re-evaluation (regenerate_manifest) passes allow_cache_read=False and bypasses
+        # the read (§4.5), while still publishing its fresh proposal on success. A layer
+        # hit skips the model call, never the install gate or the deterministic
+        # post-processing below.
+        pipeline = _manifest_pipeline_identity(request)
+        layer_key = (
+            _manifest_layer_key(
+                request, media_kind=media_kind, metadata=metadata,
+                filename=str(asset.get("filename") or ""), reviewed_layout=reviewed_layout,
+                sample_text=sample_text, pipeline=pipeline,
+            )
+            if pipeline is not None
+            else None
+        )
+        result: dict[str, Any] | None = None
+        if allow_cache_read and layer_key is not None:
+            consulted = self._stage_cache_client(build_id).consult(
+                "document_manifest", layer_key, current_identity=_manifest_layer_identity(request),
+            )
+            if consulted.hit:
+                cached = _manifest_layer_payload(consulted.payload or b"")
+                if cached is not None:
+                    result = cached
+                else:
+                    self._append_warning(
+                        build_id,
+                        "A document-manifest layer hit failed install-gate validation; the "
+                        f"manifest was recomputed (key digest {(consulted.key_digest or '')[:12]}).",
+                    )
+
         # One trace per analysis. If the pipeline cannot be resolved no model is asked and the
         # embedded-metadata fallback below applies, with the reason in the build warning.
         session: DocumentManifestSession | None = None
-        try:
-            session = (
-                DocumentManifestSession.open(request)
-                if request.get("_pipeline_bindings")
-                else DocumentManifestSession.open()
-            )
-            result = self._document_manifest_call(
-                session, request, prompt, max_tokens=limits["manifest_num_predict"], build_id=build_id,
-            )
-        except InterruptedError:
+        model_succeeded = False
+        if result is None:
+            try:
+                session = (
+                    DocumentManifestSession.open(request)
+                    if request.get("_pipeline_bindings")
+                    else DocumentManifestSession.open()
+                )
+                result = self._document_manifest_call(
+                    session, request, prompt, max_tokens=limits["manifest_num_predict"], build_id=build_id,
+                )
+                model_succeeded = True
+            except InterruptedError:
+                if session is not None:
+                    session.finish(cancelled=True)
+                raise
+            except Exception as exc:
+                self._append_warning(build_id, f"Document manifest used {metadata_label.replace(' ', '-')} fallback: {exc}")
+                result = DocumentManifestModel(
+                    title=metadata.get("title") or None,
+                    document_author=metadata.get("author") or None,
+                    notes=f"LLM manifest unavailable; values are limited to embedded {metadata_label}.",
+                ).model_dump(mode="json")
             if session is not None:
-                session.finish(cancelled=True)
-            raise
-        except Exception as exc:
-            self._append_warning(build_id, f"Document manifest used {metadata_label.replace(' ', '-')} fallback: {exc}")
-            result = DocumentManifestModel(
-                title=metadata.get("title") or None,
-                document_author=metadata.get("author") or None,
-                notes=f"LLM manifest unavailable; values are limited to embedded {metadata_label}.",
-            ).model_dump(mode="json")
-        if session is not None:
-            session.finish()
-            self._record_document_manifest_pipeline(build_id, session)
+                session.finish()
+                self._record_document_manifest_pipeline(build_id, session)
+            # Publish the raw machine proposal only on success — the embedded-metadata
+            # fallback is never a layer (§4.5). A publication failure degrades to a
+            # visible skip inside the client; it never fails the build.
+            if model_succeeded and layer_key is not None:
+                self._stage_cache_client(build_id).publish("document_manifest", [PublishEntry(
+                    layer_key=layer_key,
+                    stage="document_manifest",
+                    model_identity=_manifest_layer_identity(request),
+                    meta={"response_schema": _DOCUMENT_MANIFEST_SCHEMA},
+                    payload=json.dumps(result, ensure_ascii=False, sort_keys=True).encode("utf-8"),
+                )])
         # Embedded source metadata is a deterministic source assertion. A model
         # may enrich missing bibliography, but must not replace an author
         # explicitly declared by the source file.
