@@ -2153,9 +2153,14 @@ class ReviewActionsMixin:
             adjudicated["right"] = current_right
 
         self._bounded_review_delta(build_id, apply_decision)
-        current_build = self.repo.get_build(build_id)
-        history = list(current_build.get("boundary_second_reader_history") or [])
-        history.append({**decision, "requested_by": "human", "direction": direction})
-        current_build["boundary_second_reader_history"] = history[-100:]
-        self.repo.save_build(current_build)
+        # The delta commit has released the repository lock. The history write
+        # is still a whole-file read-modify-write, so re-read and save under
+        # the repository lock held beneath this method's manager lock; a
+        # repository-only checkpoint must not be reverted in between.
+        with self.repo._lock:
+            current_build = self.repo.get_build(build_id)
+            history = list(current_build.get("boundary_second_reader_history") or [])
+            history.append({**decision, "requested_by": "human", "direction": direction})
+            current_build["boundary_second_reader_history"] = history[-100:]
+            self.repo.save_build(current_build)
         return {"decision": decision, "left_record": adjudicated["left"], "right_record": adjudicated["right"], "build": current_build}

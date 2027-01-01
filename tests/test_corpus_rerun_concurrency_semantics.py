@@ -299,7 +299,7 @@ def test_regenerate_manifest_omitted_concurrency_keeps_the_stored_value(monkeypa
     monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
-    def fake_document_manifest(asset, blocks, request, build_id):
+    def fake_document_manifest(asset, blocks, request, build_id, *, allow_cache_read: bool = True):
         seen.append(request)
         return {}  # nothing new to fill: the run ends before any manifest patch
 
@@ -322,7 +322,7 @@ def test_regenerate_manifest_explicit_single_slot_is_honored(monkeypatch, tmp_pa
     monkeypatch.setattr("app.routers.corpus_segmentation.pdf_corpus_builds", manager)
     seen: list[dict] = []
 
-    def fake_document_manifest(asset, blocks, request, build_id):
+    def fake_document_manifest(asset, blocks, request, build_id, *, allow_cache_read: bool = True):
         seen.append(request)
         return {}
 

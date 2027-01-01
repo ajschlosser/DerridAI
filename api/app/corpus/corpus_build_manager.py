@@ -61,8 +61,10 @@ from ..concurrency import (
 from ..config import settings
 from ..derridai_ledger import write_jsonl_zst
 from ..document_intelligence import (
+    DEFAULT_DOCUMENT_NLP_PROVIDER,
     DOCUMENT_INTELLIGENCE_VERSION,
     analyze_document,
+    booknlp_url_for,
     document_text_for_records,
     project_annotations_to_records,
 )
@@ -113,9 +115,16 @@ from ..models import (
     WorkMetadataSeed,
 )
 from ..nlp_annotations import (
+    ANNOTATION_VERSION,
+    _engine_version,
+    _model_name,
+    _model_version,
+    _schema_fingerprint,
     annotate_record,
     annotation_run_summary,
     annotations_current,
+    language_code,
+    text_digest,
 )
 from ..operation_events import (
     note_record_metadata,
@@ -133,7 +142,7 @@ from ..semantic_content_graph import (
     build_semantic_content_graph,
     semantic_content_graph_view,
 )
-from ..semantic_identity import ValueEquivalenceResult
+from ..semantic_identity import SEMANTIC_IDENTITY_VERSION, ValueEquivalenceResult
 from ..semantic_identity_registry import (
     SemanticIdentityRegistry,
     compare_field_values,
@@ -184,6 +193,7 @@ from .corpus_extraction import (
 from .corpus_llm_helpers import (
     StructuredOutputError,
     _context_window,
+    _generation_options,
     _llm_config,
     _provider_roles,
     _sanitize_touchup_output,
@@ -261,7 +271,17 @@ from .corpus_text_cleanup import (
     TEXT_CLEANUP_RULES,
     apply_automatic_text_cleanup,
 )
-from .stage_cache import POLICY_REUSE, StageCacheClient, get_stage_store
+from .stage_cache import (
+    POLICY_REUSE,
+    POLICY_SCRATCH,
+    LayerKeyRequest,
+    ModelIdentity,
+    PublishEntry,
+    StageCacheClient,
+    build_layer_key,
+    get_stage_store,
+    tag_model_identity,
+)
 
 PUBLICATION_SCHEMA_VERSION = "derridai-corpus-jsonl-v1"
 logger = logging.getLogger(__name__)
@@ -312,11 +332,27 @@ _BUFFERABLE_BUILD_FIELDS = frozenset({
 # discards the buffer: terminal states win, and metric increments from attempts
 # completing after the terminal write are an explicitly accepted drop (plan §7
 # W1 post-terminal counter policy).
-_TERMINAL_BUILD_STATUSES = frozenset({"cancelled", "failed", "interrupted", "awaiting_review"})
+#
+# awaiting_review is deliberately NOT in this set: it ends the automated run,
+# but the review phase is interactive work with a live provider — boundary
+# adjudication, reviewer-evidence suggestions, and other review-phase calls
+# run model calls attributed to the build while the status is awaiting_review.
+# Before telemetry buffering existed, every increment persisted regardless of
+# status; treating awaiting_review as terminal-for-flush made those
+# review-phase calls systematically invisible. Restoring them keeps the
+# pre-buffering contract without resurrecting anything: a flush writes only
+# the folded telemetry fields (status/stage are never written by _update with
+# empty changes, and the cancelling guard only fires for queued/running), so
+# no late flush can move the build out of its review state. Increments from
+# genuinely terminated runs carry cancelled/failed/interrupted, where the
+# accepted drop still applies.
+_TERMINAL_BUILD_STATUSES = frozenset({"cancelled", "failed", "interrupted"})
 
-# While bufferable-only updates accumulate, a manager-owned periodic timer flushes
-# them at this cadence. The frontend re-fetches at >=700 ms intervals plus a 30 s
-# reconcile, so a ~2 s progress cadence is invisible to reviewers (plan §7 W1).
+# While bufferable-only updates accumulate, the manager-owned flush timer lands
+# them: each buffer's deadline is one interval after its first store, and the
+# timer waits for the earliest pending deadline (F17), so nothing pending waits
+# longer than this cadence. The frontend re-fetches at >=700 ms intervals plus a
+# 30 s reconcile, so a ~2 s progress cadence is invisible to reviewers (plan §7 W1).
 _TELEMETRY_FLUSH_INTERVAL_SECONDS = 2.0
 
 
@@ -338,6 +374,39 @@ class SemanticProjectionUnavailable(RuntimeError):
         self.build_id = build_id
         self.scope_type = scope_type
         self.scope_id = scope_id
+
+
+def _effective_stage_cache_policy(build: dict[str, Any]) -> tuple[str, bool]:
+    """Resolve a build's stage-cache policy from its persisted state (plan §5, §4.11).
+
+    Precedence is deterministic and documented: the canonical persisted
+    location is ``build["request"]["stage_cache_policy"]`` — where
+    ``ManifestWorkflowMixin.create`` persists the validated public request,
+    and therefore where every production creation path (the API router and
+    the headless runner) writes it. The legacy top-level
+    ``build["stage_cache_policy"]`` is honored only as a backward-compatible
+    fallback for externally produced or legacy artifacts; no production
+    writer ever used the top-level key. The first location holding a valid
+    policy wins.
+
+    Returns ``(effective_policy, invalid_persisted_value)``. A missing policy
+    defaults to the product default ("reuse", decision 1) without marking
+    anything invalid. A persisted-but-invalid value with no valid value
+    anywhere is build corruption: it is reported so the caller can warn and
+    degrade to the default rather than failing the build (§4.8 — cache
+    machinery failures never fail the build, and ``StageCacheClient`` would
+    otherwise raise on an unknown policy).
+    """
+    request = build.get("request") if isinstance(build.get("request"), dict) else {}
+    invalid = False
+    for candidate in (request.get("stage_cache_policy"), build.get("stage_cache_policy")):
+        if candidate is None:
+            continue
+        policy = str(candidate)
+        if policy in (POLICY_REUSE, POLICY_SCRATCH):
+            return policy, False
+        invalid = True
+    return POLICY_REUSE, invalid
 
 
 def metric_stage_of(schema_name: str) -> str:
@@ -398,6 +467,420 @@ def annotate_boundary_suspects(
 
 
 
+# The document-manifest stage's response-contract identity (plan §4.3): the schema
+# name the provider call declares and the response model that validates it. Both are
+# key inputs — a contract change is a miss, never a reinterpretation.
+_DOCUMENT_MANIFEST_SCHEMA = "derridai_document_manifest"
+
+
+def _manifest_layer_identity(request: dict[str, Any]) -> ModelIdentity:
+    """The resolved tag-level model identity of the manifest call (§4.4).
+
+    Mirrors the boundary layer's identity helper: it binds the RESOLVED provider /
+    model / base URL / profile id / model-version label, canonically joined, so two
+    configurations resolving to the same model share a layer. (The boundary layer
+    carries an identical helper in ``corpus_segmentation_execution``; the logic is
+    duplicated per stage rather than shared so each stage's key derivation stays
+    local and independently testable. Digest discovery is not landed — tag-only.)
+    """
+    provider, model, base_url, _api_key, _generation = _llm_config(request)
+    return tag_model_identity(
+        provider,
+        base_url,
+        model,
+        provider_profile_id=str(request.get("provider_profile_id") or ""),
+        model_version=str(request.get("model_version") or ""),
+    )
+
+
+def _manifest_provider_role_blocks(request: dict[str, Any]) -> list[dict[str, str]]:
+    """The resolved provider blocks of every role the manifest chain configures.
+
+    The manifest pipeline may escalate to a review provider role, so the key binds
+    every configured role's resolved provider/model/base_url: two builds with
+    different review providers compute under different responder sets and must not
+    share a layer.
+    """
+    blocks: list[dict[str, str]] = []
+    reviewer = request.get("_review_provider")
+    for role in sorted(_provider_roles(request)):
+        config = reviewer if role == "review" and isinstance(reviewer, dict) else request
+        provider, model, base_url, _api_key, _generation = _llm_config(config)
+        blocks.append({
+            "role": role,
+            "provider": provider,
+            "model": model,
+            "base_url": str(base_url or ""),
+        })
+    return blocks
+
+
+def _manifest_pipeline_identity(request: dict[str, Any]) -> dict[str, Any] | None:
+    """The reuse-comparable identity of the document-manifest pipeline, or None.
+
+    The manifest analogue of ``corpus_segmentation_execution._stable_pipeline_identity``:
+    it resolves the ``corpus_document_manifest`` pipeline and returns the subset that
+    says "the same pipeline" (feature, id, version, resolved hash), excluding the
+    per-run trace id and stage paths. None means the pipeline could not be resolved on
+    this pass, in which case the manifest layer is neither consulted nor published (no
+    certification, no equivalence) and the call falls through to its embedded-metadata
+    fallback as it does today.
+    """
+    try:
+        from ..pipelines.corpus_document_manifest import DOCUMENT_MANIFEST_FEATURE
+        from ..pipelines.execution_resolution import resolve_execution_pipeline
+        from ..pipelines.models import PipelineDefinition
+        from ..pipelines.service import pipeline_hash
+
+        resolved = resolve_execution_pipeline(DOCUMENT_MANIFEST_FEATURE, request)
+        pipeline = PipelineDefinition.model_validate(resolved["pipeline"])
+        return {
+            "feature": DOCUMENT_MANIFEST_FEATURE,
+            "pipeline_id": pipeline.pipeline_id,
+            "pipeline_version": pipeline.version,
+            "pipeline_hash": str(resolved.get("pipeline_hash") or pipeline_hash(pipeline)),
+        }
+    except Exception:  # noqa: BLE001 - an unavailable pipeline is a runtime state, reported as a miss below
+        return None
+
+
+def _manifest_layer_key(
+    request: dict[str, Any],
+    *,
+    media_kind: str,
+    metadata: dict[str, Any],
+    filename: str,
+    reviewed_layout: dict[str, Any],
+    sample_text: str,
+    pipeline: dict[str, Any],
+) -> str:
+    """One document's cross-build manifest-proposal key (plan §4.3).
+
+    The key covers everything the prompt actually renders — the media kind, the
+    embedded metadata, the filename, the reviewer-confirmed layout, and the strategic
+    whole-document sample — plus the stage limit, the full generation options, the
+    provider role blocks, and the pipeline certification. The sample digest is the
+    right granularity for the sampled text: it binds what the computation actually
+    sees, so the sampling budgets only matter through their rendered effect. The
+    filename IS rendered into the prompt, so it is bound here (the four §8 matrix
+    columns' filename-insensitivity is a different concern). The human-confirmed
+    manifest itself is never a layer — only the machine proposal is cacheable, and its
+    guidance/layout dependency is bound through digests, never stored (§4.7).
+    """
+    limits = _stage_limits(request)
+    inputs: dict[str, Any] = {
+        "media_kind": str(media_kind or ""),
+        "metadata_sha256": hashlib.sha256(
+            json.dumps(metadata, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest(),
+        "filename": str(filename or ""),
+        "reviewed_layout_sha256": hashlib.sha256(
+            json.dumps(reviewed_layout, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest(),
+        "sample_text_sha256": hashlib.sha256(str(sample_text or "").encode("utf-8")).hexdigest(),
+        "manifest_num_predict": int(limits["manifest_num_predict"]),
+        "response_model": f"{DocumentManifestModel.__module__}.{DocumentManifestModel.__qualname__}",
+        "generation": _generation_options(request).model_dump(mode="json"),
+        "provider_roles": _manifest_provider_role_blocks(request),
+    }
+    return build_layer_key(
+        LayerKeyRequest(
+            stage="document_manifest",
+            contract_versions={"document_manifest_response_schema": _DOCUMENT_MANIFEST_SCHEMA},
+            inputs=inputs,
+            model_identity=_manifest_layer_identity(request),
+            # The pipeline version is an int; the key derivation requires named,
+            # non-empty string values. Stringifying is lossless for certification.
+            pipeline={key: str(value) for key, value in pipeline.items()},
+        )
+    )
+
+
+def _manifest_layer_payload(payload: bytes) -> dict[str, Any] | None:
+    """Install-gate validation of a consulted manifest payload (§4.6).
+
+    A hit skips the model call, never the validation: the payload must parse and
+    validate against the current ``DocumentManifestModel``. Anything else is a safe
+    miss — the caller computes fresh. The deterministic post-processing (embedded
+    author, start-page inference, reviewed layout, media rules, ingest metadata) is
+    destination-side and is re-applied by the consuming build regardless of hit or
+    miss; only the raw machine proposal is cached.
+    """
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    try:
+        return DocumentManifestModel.model_validate(parsed).model_dump(mode="json")
+    except Exception:  # noqa: BLE001 - a payload outside the current contract is a safe miss
+        return None
+
+
+# --- I7: the deterministic NLP stages' cross-build layers (plan §4.3, §13 I7) -----
+#
+# Document Intelligence and the per-Record NLP annotation pass are deterministic
+# local computations (a spaCy pipeline or a BookNLP worker), NOT pipeline-execution
+# tasks: there is no pipeline certification to bind. Their layers therefore bind an
+# ENGINE identity in the key inputs instead, and publish a tag-only model identity
+# purely for ledger disclosure. Reuse is decided deterministically by the key; the
+# consult passes ``current_identity=None`` so the identity evaluator never fabricates
+# a generation-model comparison that does not exist for these stages.
+
+
+def _nlp_effective_language(record: dict[str, Any], language: str) -> str:
+    """The language code the annotation pass actually uses for one Record.
+
+    Mirrors ``annotate_record``: the manifest language when it resolves, else the
+    first resolvable region language on the Record. Binding anything else would
+    fragment the key from the payload the engine produces.
+    """
+    languages = record.get("region_language") if isinstance(record.get("region_language"), list) else []
+    return language_code(language) or next(
+        (code for code in (language_code(value) for value in languages) if code), ""
+    )
+
+
+def _nlp_engine_identity(code: str) -> dict[str, str]:
+    """The installed NLP engine identity an annotation runs through (§4.3).
+
+    Mirrors the fields ``annotate_record`` stamps and ``annotations_current``
+    compares: the spaCy library version, the effective model name and its
+    distribution version, and the semantic-identity version. These are cheap,
+    memoized local lookups — no model inference — so the key can bind them before
+    the annotation runs.
+    """
+    model = _model_name(code) or ""
+    return {
+        "engine": "spacy",
+        "engine_version": _engine_version(),
+        "model": model,
+        "model_version": _model_version(model),
+        "semantic_identity_version": str(SEMANTIC_IDENTITY_VERSION),
+    }
+
+
+def _nlp_layer_model_identity(code: str) -> ModelIdentity:
+    """The row-disclosure model identity for an NLP annotation layer (§4.4).
+
+    A local spaCy engine, not a generation model: there is no digest/profile chain
+    to establish. The identity discloses the engine tag the layer was produced
+    under; the key's engine inputs decide reuse, so consult passes no current
+    identity to compare against.
+    """
+    return tag_model_identity("spacy", None, _model_name(code) or "unconfigured")
+
+
+def _nlp_layer_key(record: dict[str, Any], asset_id: str, schema: Any, language: str) -> str:
+    """One Record's cross-build NLP-annotation key (§4.3, plan I7).
+
+    The ``annotations_current`` key set minus Record-id dependence: asset id,
+    block ids, text digest and length, the effective language, the engine
+    identity, and the schema fingerprint. ``record_id`` is destination state and
+    is never bound (two builds of the same bytes derive different Record ids);
+    asset id IS bound and is filename-independent, so identical bytes under
+    another filename still hit (matrix row 2).
+    """
+    code = _nlp_effective_language(record, language)
+    text = str(record.get("text") or "")
+    block_ids = [str(value) for value in (record.get("source_block_ids") or []) if value]
+    return build_layer_key(
+        LayerKeyRequest(
+            stage="nlp_annotations",
+            contract_versions={
+                "annotation_version": str(ANNOTATION_VERSION),
+                "semantic_identity_version": str(SEMANTIC_IDENTITY_VERSION),
+            },
+            inputs={
+                "asset_id": str(asset_id or ""),
+                "block_ids": block_ids,
+                "text_sha256": text_digest(text),
+                "text_length": len(text),
+                "language": code,
+                "engine": _nlp_engine_identity(code),
+                "schema_fingerprint": _schema_fingerprint(schema),
+            },
+            model_identity=None,
+            pipeline=None,
+        )
+    )
+
+
+def _nlp_layer_payload(
+    payload: bytes, record: dict[str, Any], schema: Any, language: str
+) -> dict[str, Any] | None:
+    """Install-gate validation of a consulted NLP payload (§4.6).
+
+    A hit installs the cached candidates only if they are a well-formed
+    annotation of the CURRENT contract for this Record's exact text, language,
+    and schema. The key already binds these, so a match implies they agree; the
+    re-check is the §4.6 defensive validation (it also catches text that changed
+    between key derivation and install). ``unavailable`` results are never
+    published, so a hit is always ok/skipped; anything else is a safe miss.
+    """
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    if str(parsed.get("version") or "") != str(ANNOTATION_VERSION):
+        return None
+    if str(parsed.get("status") or "") not in {"ok", "skipped"}:
+        return None
+    text = str(record.get("text") or "")
+    if parsed.get("text_sha256") != text_digest(text):
+        return None
+    if parsed.get("text_length") != len(text):
+        return None
+    if str(parsed.get("language") or "") != _nlp_effective_language(record, language):
+        return None
+    if str(parsed.get("schema_fingerprint") or "") != _schema_fingerprint(schema):
+        return None
+    return parsed
+
+
+def _di_locator_digest(records: list[dict[str, Any]]) -> str:
+    """The per-Record locator digest the DI key binds (§4.3), excluding record_id.
+
+    Binds each Record's block ids, unit ids, and offset span (start/end/text
+    digest) in document order — the documentary locators the whole-document
+    analysis consumes — but never ``record_id`` or ``record_revision``
+    (destination state). A change to any Record's locators changes the digest
+    (matrix rows 6/17); a metadata-only edit does not (rows 16/20).
+    """
+    _text, spans = document_text_for_records(records)
+    locators: list[dict[str, Any]] = []
+    for record, span in zip(records, spans, strict=True):
+        locators.append({
+            "block_ids": [str(value) for value in (record.get("source_block_ids") or []) if value],
+            "unit_ids": [str(value) for value in (span.get("source_unit_ids") or []) if value],
+            "start": span.get("start"),
+            "end": span.get("end"),
+            "text_sha256": span.get("text_sha256"),
+        })
+    return hashlib.sha256(
+        json.dumps(locators, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _di_engine_identity(language: str) -> dict[str, Any]:
+    """The installed language-pack identity the DI analysis runs through (§4.3).
+
+    Judgment call: a coarse but stable digest of the engine that would process
+    the document — the spaCy library version and the language's spaCy model
+    name/version, plus whether a BookNLP worker is configured for the language.
+    It captures engine/pack changes (a spaCy upgrade, a model swap, a BookNLP
+    worker installed or removed) without replicating ``analyze_document``'s
+    internal routing, which may diverge in edge cases; the bound identity is the
+    language-pack claim §4.3 asks for, not a routing prediction.
+    """
+    code = language_code(language) or ""
+    model = _model_name(code) or ""
+    tag = str(language or "").strip().lower().replace("_", "-").split("-")[0]
+    route_code = code or (tag if len(tag) in (2, 3) and tag.isalpha() else "")
+    return {
+        "engine_version": _engine_version(),
+        "model": model,
+        "model_version": _model_version(model),
+        "booknlp_worker_configured": bool(route_code and booknlp_url_for(route_code)),
+    }
+
+
+def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manifest: dict[str, Any]) -> str:
+    """One document's cross-build Document-Intelligence key (§4.3, plan I7).
+
+    Binds the document text digest, the collective per-Record locator digest,
+    ``DOCUMENT_INTELLIGENCE_VERSION``, the profile, the selected provider, the
+    ``{include_events, language}`` configuration, and the language-pack identity.
+    The document-context epoch is a build-local staleness signal and is never a
+    key input; asset identity rides the layer meta and the install gate, not the
+    key (so identical bytes under another asset still hit, matrix row 2).
+    """
+    text, _spans = document_text_for_records(records)
+    language = str(manifest.get("language") or "")
+    return build_layer_key(
+        LayerKeyRequest(
+            stage="document_intelligence",
+            contract_versions={"document_intelligence_version": str(DOCUMENT_INTELLIGENCE_VERSION)},
+            inputs={
+                "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                "locators": _di_locator_digest(records),
+                "profile": str(request.get("document_intelligence_profile") or "scholarly"),
+                "selected_provider": str(request.get("document_nlp_provider") or DEFAULT_DOCUMENT_NLP_PROVIDER),
+                "configuration": {
+                    "include_events": bool(request.get("document_nlp_include_events")),
+                    "language": language,
+                },
+                "language_pack": _di_engine_identity(language),
+            },
+            model_identity=None,
+            pipeline=None,
+        )
+    )
+
+
+# Fields of a DI analysis that are destination state or build-local identity: they
+# are re-derived or freshly generated at install, never cached (§4.7). The cached
+# payload carries only the document-level findings.
+_DI_NON_CACHEABLE_FIELDS = frozenset({
+    "record_spans", "analysis_id", "document_context_epoch", "stale",
+})
+
+
+def _di_layer_payload(
+    payload: bytes, records: list[dict[str, Any]], analysis_id: str, context_epoch: str | None
+) -> dict[str, Any] | None:
+    """Install-gate validation and destination re-binding of a consulted DI payload.
+
+    A hit skips the whole-document analysis, never the validation. The payload
+    must be a well-formed analysis of the current contract with an ok/skipped
+    status. The cached findings carry character offsets against the concatenated
+    document text; because the key binds the text digest, a hit means the text is
+    byte-identical and those offsets remain valid. The destination-bound offset
+    map (``record_spans``) is RE-DERIVED from the current Records — installing
+    the original build's record ids would make ``project_annotations_to_records``
+    mark the analysis stale — and ``analysis_id``/``document_context_epoch`` are
+    freshly generated. ``stale`` is left for the run path's epoch check.
+    """
+    try:
+        parsed = json.loads(payload)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    if str(parsed.get("version") or "") != str(DOCUMENT_INTELLIGENCE_VERSION):
+        return None
+    if str(parsed.get("status") or "") not in {"ok", "skipped"}:
+        return None
+    _text, record_spans = document_text_for_records(records)
+    analysis = {key: value for key, value in parsed.items() if key not in _DI_NON_CACHEABLE_FIELDS}
+    analysis["record_spans"] = record_spans
+    analysis["analysis_id"] = analysis_id
+    analysis["document_context_epoch"] = context_epoch
+    return analysis
+
+
+def _di_layer_payload_bytes(analysis: dict[str, Any]) -> bytes:
+    """Serialize the cacheable findings of a DI analysis (destination state stripped)."""
+    cacheable = {
+        key: value for key, value in analysis.items() if key not in _DI_NON_CACHEABLE_FIELDS
+    }
+    return json.dumps(cacheable, ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
+def _di_layer_model_identity(language: str) -> ModelIdentity:
+    """The row-disclosure model identity for a DI layer (§4.4).
+
+    The DI analysis is a local NLP engine computation, not a generation model;
+    the identity discloses the language-pack engine tag the layer was produced
+    under. Reuse is decided by the key's language-pack inputs.
+    """
+    code = language_code(language) or ""
+    return tag_model_identity("document-intelligence", None, _model_name(code) or "unconfigured")
+
+
 class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestWorkflowMixin, OperationsMixin, ReviewActionsMixin, EnrichmentRerunsMixin, SchemaProfileMixin, BuildSegmentationExecutionMixin, MetadataEnrichmentExecutionMixin):
     def __init__(self, repository: PdfCorpusRepository | None = None, max_workers: int = 2) -> None:
         self.repo = repository or PdfCorpusRepository()
@@ -452,11 +935,33 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # llm_metrics deltas wait here between flushes instead of rewriting build.json
         # on every tick. Entries live under the manager lock, are discarded at terminal
         # state and on build discard, and never cross builds. "since" is the monotonic
-        # time of the first buffered store, which bounds the periodic flush cadence.
+        # time of the first buffered store; it starts the buffer's deadline (since +
+        # one interval), which is what the shared flush timer schedules against (F17).
+        # "generation" is the write-state generation the buffer was buffered against
+        # (F19): a flush refuses buffers whose generation is stale, so telemetry
+        # buffered before a tree replacement does not land on a restored same-ID
+        # build. A buffer created AFTER the seal by a worker that outran the 409
+        # guard carries the new generation instead; that residual window holds
+        # operational telemetry only and is documented at the restore site.
         self._telemetry_buffers: dict[str, dict[str, Any]] = {}
         self._telemetry_flush_interval = _TELEMETRY_FLUSH_INTERVAL_SECONDS
         self._telemetry_timer: threading.Thread | None = None
         self._telemetry_timer_stop = threading.Event()
+        # Builds whose telemetry flush is currently failing (F16): the first
+        # failure of an episode produces one visible diagnostic; repeats stay
+        # quiet until a successful flush ends the episode.
+        self._telemetry_flush_warning_builds: set[str] = set()
+        # Write-state generation (F19): bumped under the manager lock by the
+        # administrative seal and the invalidation hooks before/after a corpus
+        # tree replacement. Telemetry buffers are stamped with it at creation
+        # and the flush re-validates it under the repository locks before
+        # committing, so an in-flight flush cannot land telemetry buffered
+        # before the replacement on a restored build that carries the same ID.
+        # The check is stamp-based, not worker-provenance-based: a buffer
+        # created after the seal carries the new generation, so a flush
+        # landing between replacement completion and the post-replacement
+        # invalidation bump can still apply it (operational telemetry only).
+        self._write_state_generation = 0
         # Per-build Corpus Builder stage-cache clients (§4.9): created lazily the
         # first time a build touches the cache machinery, closed at the build's
         # terminal boundary (access flush + the bounded summary fold into
@@ -597,6 +1102,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # analysis is one uninterruptible call and stays flat. Persistence is throttled so
             # the pass does not rewrite build.json for every record.
             report_every = max(1, total // 20)
+            # Cross-build NLP layer (I7): a repeated build of the same document reuses the
+            # candidates an earlier build already computed for this exact text, schema, and
+            # engine, instead of re-running the engine per Record. The within-build memo
+            # (``annotations_current``) is checked first; only a Record the memo cannot serve
+            # consults the shared layer. Fresh computations are collected and published as one
+            # batch after the pass (§4.2); a cancellation mid-pass publishes nothing (partial
+            # results are never layers, §4.5).
+            asset_id = str(self.repo.get_build(build_id).get("asset_id") or "")
+            nlp_layer_client = self._stage_cache_client(build_id)
+            nlp_publish_entries: list[PublishEntry] = []
             for index, record in enumerate(records, start=1):
                 if self._cancelled(build_id):
                     raise InterruptedError("Corpus build cancelled")
@@ -605,8 +1120,41 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     # last annotation: recomputing identical candidates is pure cost.
                     # This is what makes a resumed or rerun pass O(changed records).
                     annotation_results.append(record["nlp_candidates"])
+                    continue
+                code = _nlp_effective_language(record, language)
+                layer_key = _nlp_layer_key(record, asset_id, schema, language)
+                consulted = nlp_layer_client.consult("nlp_annotations", layer_key)
+                cached = (
+                    _nlp_layer_payload(consulted.payload or b"", record, schema, language)
+                    if consulted.hit
+                    else None
+                )
+                if cached is not None:
+                    record["nlp_candidates"] = cached
+                    annotation_results.append(cached)
                 else:
-                    annotation_results.append(annotate_record(record, schema, language=language))
+                    if consulted.hit:
+                        self._append_warning(
+                            build_id,
+                            "An NLP annotation layer hit for Record "
+                            f"{record.get('record_id')} failed install-gate validation; the "
+                            f"candidates were recomputed (key digest {(consulted.key_digest or '')[:12]}).",
+                        )
+                    result = annotate_record(record, schema, language=language)
+                    annotation_results.append(result)
+                    if str(result.get("status") or "") in {"ok", "skipped"}:
+                        # Only a genuine engine answer publishes; ``unavailable`` (a model
+                        # that was missing at annotation time) is never a layer (§4.5).
+                        nlp_publish_entries.append(PublishEntry(
+                            layer_key=layer_key,
+                            stage="nlp_annotations",
+                            model_identity=_nlp_layer_model_identity(code),
+                            meta={
+                                "annotation_version": str(ANNOTATION_VERSION),
+                                "asset_id": asset_id,
+                            },
+                            payload=json.dumps(result, ensure_ascii=False, sort_keys=True).encode("utf-8"),
+                        ))
                 if index == total or index % report_every == 0:
                     self._update(
                         build_id,
@@ -615,6 +1163,8 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                         document_intelligence_annotated=index,
                         document_intelligence_phase="annotating",
                     )
+            if nlp_publish_entries:
+                nlp_layer_client.publish("nlp_annotations", nlp_publish_entries)
         linguistic_annotations = annotation_run_summary(annotation_results)
         self._update(
             build_id,
@@ -623,17 +1173,45 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         )
         checkpoint_saved = False
         try:
-            analysis = analyze_document(
-                records,
-                source_document_id=str(self.repo.get_build(build_id).get("asset_id") or build_id),
-                language=language,
-                request=request,
-            )
-            # The whole-document pass is one uninterruptible NLP call. A cancel request that
-            # arrived during it is honored here, before projection and graph work is spent on
-            # an analysis the reviewer no longer wants.
-            if self._cancelled(build_id):
-                raise InterruptedError("Corpus build cancelled")
+            # Cross-build DI layer (I7): a repeated build of the same document reuses the
+            # whole-document analysis an earlier build already computed, instead of re-running
+            # the NLP pass. A hit skips the model call, never the install gate or the
+            # projection/graph tail below. Only an ok/skipped, non-stale analysis publishes;
+            # an unavailable result is never a layer (§4.5).
+            #
+            # The CONSULT is limited to a build's first DI pass (no build-local checkpoint).
+            # A build that already owns a DI checkpoint is recomputing — a rerun or a stale
+            # resume — and the "a failed rerun cannot reuse a prior success" gate (§4.5,
+            # corpus_build_manager failure-reuse rule) requires it to compute fresh and report
+            # a failure honestly; serving it from the shared layer could mask a failed
+            # recomputation with an earlier analysis. Publication is NOT gated: a recomputation
+            # that succeeds (including a build that recovered from an earlier failure) still
+            # contributes its valid analysis to the layer.
+            di_layer_key = _di_layer_key(records, request, manifest)
+            analysis: dict[str, Any] | None = None
+            if not self.repo.load_checkpoint(build_id, "document_intelligence", {}):
+                consulted = self._stage_cache_client(build_id).consult("document_intelligence", di_layer_key)
+                if consulted.hit:
+                    analysis = _di_layer_payload(consulted.payload or b"", records, analysis_id, context_epoch)
+                    if analysis is None:
+                        self._append_warning(
+                            build_id,
+                            "A Document Intelligence layer hit failed install-gate validation; the "
+                            f"analysis was recomputed (key digest {(consulted.key_digest or '')[:12]}).",
+                        )
+            di_from_layer = analysis is not None
+            if analysis is None:
+                analysis = analyze_document(
+                    records,
+                    source_document_id=str(self.repo.get_build(build_id).get("asset_id") or build_id),
+                    language=language,
+                    request=request,
+                )
+                # The whole-document pass is one uninterruptible NLP call. A cancel request that
+                # arrived during it is honored here, before projection and graph work is spent on
+                # an analysis the reviewer no longer wants.
+                if self._cancelled(build_id):
+                    raise InterruptedError("Corpus build cancelled")
             analysis["analysis_id"] = analysis_id
             analysis["document_context_epoch"] = context_epoch
             if context_epoch is None or self.repo.document_context(build_id) != context_epoch:
@@ -642,6 +1220,27 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     *(analysis.get("warnings") or []),
                     "Documentary text, source bindings, or topology changed during analysis; reanalyse the current scope.",
                 ]
+            # Publish a freshly computed analysis (never a layer hit) once it is a valid
+            # ok/skipped result that is not stale. The install gate re-derives record_spans
+            # from the consuming build's Records, so the cached payload carries only the
+            # document-level findings (§4.7 destination-state exclusion).
+            if (
+                not di_from_layer
+                and str(analysis.get("status") or "") in {"ok", "skipped"}
+                and not analysis.get("stale")
+            ):
+                configuration = analysis.get("configuration") if isinstance(analysis.get("configuration"), dict) else {}
+                self._stage_cache_client(build_id).publish("document_intelligence", [PublishEntry(
+                    layer_key=di_layer_key,
+                    stage="document_intelligence",
+                    model_identity=_di_layer_model_identity(language),
+                    meta={
+                        "document_intelligence_version": str(DOCUMENT_INTELLIGENCE_VERSION),
+                        "profile": str(analysis.get("profile") or ""),
+                        "language": str(configuration.get("language") or ""),
+                    },
+                    payload=_di_layer_payload_bytes(analysis),
+                )])
             projection_counts = project_annotations_to_records(records, analysis)
             self.repo.save_checkpoint(build_id, "document_intelligence", analysis)
             checkpoint_saved = True
@@ -1225,7 +1824,11 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             return
         metadata = result.get("metadata") if isinstance(result, dict) and isinstance(result.get("metadata"), dict) else {}
         proposed = sum(1 for value in metadata.values() if value not in (None, "", []))
-        with self._lock:
+        # Repository-only Record checkpoints hold only the repository lock. This
+        # whole-file read-modify-write must therefore hold the repository lock
+        # under the manager lock; otherwise a checkpoint committing between the
+        # read and the save would have its records_projection state reverted.
+        with self._lock, self.repo._lock:
             try:
                 build = self.repo.get_build(build_id)
             except Exception:
@@ -1419,7 +2022,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             return False  # every key was a no-op: keep the existing write behavior
         entry: dict[str, Any] = self._telemetry_buffers.get(build_id)
         if entry is None:
-            entry = {"fields": {}, "metrics": {}, "since": time.monotonic()}
+            # Stamp the current write-state generation (F19). Merges keep the
+            # original stamp, so a buffer buffered against a replaced tree is
+            # refused by the flush's generation check instead of landing on
+            # the replacement.
+            entry = {
+                "fields": {},
+                "metrics": {},
+                "since": time.monotonic(),
+                "generation": self._write_state_generation,
+            }
             self._telemetry_buffers[build_id] = entry
         for key, value in buffered.items():
             if key == "progress":
@@ -1442,20 +2054,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         self._ensure_telemetry_timer_locked()
         return True
 
-    def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool:
-        """Apply and clear this build's buffered telemetry into `build`, in memory.
+    def _apply_telemetry_entry(self, entry: dict[str, Any], build: dict[str, Any]) -> None:
+        """Apply a buffer entry's fields and metric deltas to `build`, in memory.
 
-        Takes the manager lock itself (safe to call from writers that already
-        hold it: the lock is reentrant). The caller owns `build` — freshly read
-        under the double lock — and decides whether to write it. Field values
-        are last-write-wins; llm_metrics deltas merge additively into the
-        on-disk counters, so concurrent increments never lose each other.
-        Returns whether anything was folded.
+        Field values are last-write-wins; llm_metrics deltas merge additively
+        into the on-disk counters, so concurrent increments never lose each
+        other. The caller decides what to do with `build` (and whether the
+        entry itself stays buffered — the flush applies without popping so a
+        failed commit cannot lose the telemetry).
         """
-        with self._lock:
-            entry = self._telemetry_buffers.pop(build_id, None)
-        if not entry:
-            return False
         for key, value in (entry.get("fields") or {}).items():
             if key == "progress":
                 build["progress"] = max(0.0, min(1.0, float(value)))
@@ -1465,14 +2072,135 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         if metrics_delta:
             metrics = dict(build.get("llm_metrics") or {})
             for key, delta in metrics_delta.items():
-                metrics[key] = int(metrics.get(key) or 0) + int(delta)
+                try:
+                    base = int(metrics.get(key) or 0)
+                except (TypeError, ValueError):
+                    # An unreadable on-disk counter (a damaged restore, a
+                    # hand edit, or a future writer regression) must not
+                    # block the build's telemetry: the true count is
+                    # unrecoverable, so the delta lands on a reset counter
+                    # and the replacement is a visible diagnostic — never a
+                    # silent repair.
+                    logger.warning(
+                        "build %s llm_metrics counter %r is unreadable (%r); "
+                        "resetting it so the buffered delta can land",
+                        build.get("build_id"),
+                        key,
+                        metrics.get(key),
+                    )
+                    base = 0
+                metrics[key] = base + int(delta)
             build["llm_metrics"] = metrics
+
+    def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool:
+        """Apply and clear this build's buffered telemetry into `build`, in memory.
+
+        Takes the manager lock itself (safe to call from writers that already
+        hold it: the lock is reentrant). The caller owns `build` — freshly read
+        under the double lock — and decides whether to write it. Returns whether
+        anything was folded. Consuming the buffer ends any flush-failure
+        episode: the folded values are about to ride a durable write, so the
+        warning marker is cleared with them.
+        """
+        with self._lock:
+            entry = self._telemetry_buffers.pop(build_id, None)
+            self._telemetry_flush_warning_builds.discard(build_id)
+        if not entry:
+            return False
+        self._apply_telemetry_entry(entry, build)
         return True
 
     def _discard_telemetry_buffer(self, build_id: str) -> None:
         """Drop a build's pending telemetry (build end and build discard)."""
         with self._lock:
             self._telemetry_buffers.pop(build_id, None)
+            self._telemetry_flush_warning_builds.discard(build_id)
+
+    def _defer_telemetry_buffer(self, build_id: str, entry: dict[str, Any], *, block: bool) -> None:
+        """Push a pending buffer's deadline out one interval after a failed attempt.
+
+        A persistently failing store must not spin: the shared timer schedules
+        against the earliest deadline, and pushing `since` out moves that
+        deadline a full interval away, so the retry rides the timer cadence
+        instead of a busy loop. With ``block``, a direct flush call is also
+        refused until the deadline passes — the deferral is explicit, not just
+        a deadline computation. The first failure of an episode produces one
+        visible diagnostic; repeats stay quiet until a flush succeeds.
+        """
+        entry["since"] = time.monotonic()
+        if block:
+            entry["deferred"] = True
+        if build_id not in self._telemetry_flush_warning_builds:
+            self._telemetry_flush_warning_builds.add(build_id)
+            logger.warning(
+                "telemetry flush for build %s failed; the buffered telemetry is "
+                "retained and the retry is deferred one interval",
+                build_id,
+            )
+
+    def _defer_telemetry_after_unexpected_error(self, build_id: str) -> None:
+        """Defer a buffer whose flush raised an unexpected exception (F-A).
+
+        Same deadline mechanics as the ordinary deferral — pushing `since`
+        out is what keeps the shared timer's next delay a full interval away
+        instead of zero — but the diagnostic differs: the cause is not a
+        known failure class, so the episode's first warning carries the
+        traceback. The marker set is shared with the ordinary deferral, so a
+        build gets one visible diagnostic per episode either way.
+        """
+        with self._lock:
+            entry = self._telemetry_buffers.get(build_id)
+            if entry is None:
+                # A terminal fold or a discard raced the failed flush: no
+                # buffer is left to defer, only marker bookkeeping remains.
+                self._telemetry_flush_warning_builds.discard(build_id)
+                return
+            entry["since"] = time.monotonic()
+            if build_id not in self._telemetry_flush_warning_builds:
+                self._telemetry_flush_warning_builds.add(build_id)
+                logger.warning(
+                    "telemetry flush for build %s raised an unexpected exception; "
+                    "the buffered telemetry is retained and the retry is deferred "
+                    "one interval",
+                    build_id,
+                    exc_info=True,
+                )
+
+    def _telemetry_committed_locked(self, build_id: str, entry: dict[str, Any], build: dict[str, Any]) -> bool:
+        """Whether the folded telemetry reached the file despite a failed write call.
+
+        ``save_build`` can fail before writing (nothing landed) or after (the
+        durable commit happened; a post-write side effect raised). The flush
+        holds the repository lock across the write, so the file is either
+        exactly the committed snapshot or its predecessor: re-read and compare
+        the folded fields. A readback that cannot complete is treated as
+        "not committed" — retaining the buffer is the safer side of the
+        trade-off, because losing at most one interval of telemetry is the
+        plan's accepted bound while a blind replay of additive deltas would
+        double-count.
+        """
+        try:
+            reloaded = self.repo.get_build(build_id)
+        except Exception:
+            return False
+        for key in entry.get("fields") or {}:
+            if reloaded.get(key) != build.get(key):
+                return False
+        reloaded_metrics = reloaded.get("llm_metrics") or {}
+        folded_metrics = build.get("llm_metrics") or {}
+        for key in entry.get("metrics") or {}:
+            try:
+                reloaded_value = int(reloaded_metrics.get(key) or 0)
+            except (TypeError, ValueError):
+                # The reloaded counter is unreadable (the pre-write file still
+                # holds a corrupt value): the comparison cannot complete.
+                # Treat it as "not committed" — retaining the buffer is the
+                # safe side of the trade-off, the same rule a read error
+                # follows.
+                return False
+            if reloaded_value != int(folded_metrics.get(key) or 0):
+                return False
+        return True
 
     def _flush_telemetry_buffer(self, build_id: str) -> bool:
         """Land a build's buffered telemetry in one durable write.
@@ -1480,23 +2208,89 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         Re-reads from disk under the manager+repository double lock — a design
         requirement, not an option: a flush holding a stale snapshot would lose
         records_projection or acknowledgment writes that landed since the buffer
-        was stored. A missing build drops the buffer; a terminal status discards
-        it, because terminal states win and post-terminal counter drops are the
-        plan's accepted policy.
+        was stored.
+
+        Failure behavior (F16): the buffer is popped only after its durable
+        persistence is verified. A write that fails before committing keeps the
+        buffer and defers its deadline one interval; a failure after the
+        durable commit drops the buffer instead of replaying the additive
+        deltas into a double count (the read-back decides which happened). A
+        transient build-read error keeps the buffer for a later tick; a
+        genuinely missing build drops it quietly (the existing explicit
+        policy). A terminal status discards the buffer: terminal states win,
+        and post-terminal counter drops are the plan's accepted policy.
+
+        Generation boundary (F19): a buffer stamped against a replaced corpus
+        tree is dropped without writing, so telemetry buffered before the
+        replacement does not land on a restored build that happens to carry
+        the same ID. The check is stamp-based: a buffer created after the
+        seal by a worker that outran the 409 guard carries the new generation
+        and can land within the window between replacement completion and
+        the post-replacement invalidation bump — operational telemetry
+        (progress/counters) only, never canonical state.
         """
         with self._lock, self.repo._lock:
+            entry = self._telemetry_buffers.get(build_id)
+            if not entry:
+                return False
+            if int(entry.get("generation") or 0) != self._write_state_generation:
+                # Buffered against a tree that no longer exists (F19).
+                self._telemetry_buffers.pop(build_id, None)
+                self._telemetry_flush_warning_builds.discard(build_id)
+                return False
+            if entry.get("deferred"):
+                # A deferred retry is not due yet: the deadline (since + one
+                # interval) keeps a failing store from being retried in a
+                # tight loop by direct callers.
+                if time.monotonic() - float(entry.get("since") or 0.0) < self._telemetry_flush_interval:
+                    return False
             try:
                 build = self.repo.get_build(build_id)
-            except Exception:
+            except KeyError:
+                # A genuinely missing build is a deletion, not a transient
+                # failure: drop the buffer quietly.
                 self._telemetry_buffers.pop(build_id, None)
+                self._telemetry_flush_warning_builds.discard(build_id)
                 return False
-            if not self._telemetry_buffers.get(build_id):
+            except Exception:
+                # A transient read error is not a deletion. Keep the buffer
+                # for a later tick; push the deadline out so the shared timer
+                # retries at its cadence instead of spinning on an always-due
+                # entry.
+                self._defer_telemetry_buffer(build_id, entry, block=False)
                 return False
             if str(build.get("status") or "") in _TERMINAL_BUILD_STATUSES:
                 self._telemetry_buffers.pop(build_id, None)
+                self._telemetry_flush_warning_builds.discard(build_id)
                 return False
-            self._fold_telemetry_buffer(build_id, build)
-            self._commit_build_change_locked(build_id, build, {})
+            # Apply WITHOUT popping (F16): the buffer must survive a failed
+            # commit. The entry object stays in the map untouched, so new
+            # increments keep merging into it.
+            self._apply_telemetry_entry(entry, build)
+            try:
+                self._commit_build_change_locked(build_id, build, {})
+            except Exception:
+                if self._telemetry_committed_locked(build_id, entry, build):
+                    # Post-commit failure: the durable write landed. Dropping
+                    # the buffer now is what keeps a blind retry from
+                    # double-counting the additive deltas; the diagnostic
+                    # stays visible.
+                    self._telemetry_buffers.pop(build_id, None)
+                    self._telemetry_flush_warning_builds.discard(build_id)
+                    logger.warning(
+                        "telemetry flush for build %s failed after its durable "
+                        "commit; the buffer was dropped rather than replayed "
+                        "(a retry could double-count metrics)",
+                        build_id,
+                        exc_info=True,
+                    )
+                    return True
+                # Pre-commit failure: nothing durable landed. Keep the buffer
+                # and defer the retry one interval.
+                self._defer_telemetry_buffer(build_id, entry, block=True)
+                return False
+            self._telemetry_buffers.pop(build_id, None)
+            self._telemetry_flush_warning_builds.discard(build_id)
             return True
 
     def _ensure_telemetry_timer_locked(self) -> None:
@@ -1521,13 +2315,60 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         self._telemetry_timer = thread
         thread.start()
 
+    def _next_telemetry_flush_delay(self) -> float | None:
+        """Seconds until the earliest pending buffer deadline, or None when idle.
+
+        The plan's bound is "unflushed buffered progress/counters (<= one
+        flush interval)". A fixed-interval poll cannot meet it: a buffer stored
+        just after a poll waits nearly twice the interval. Scheduling the wait
+        against the EARLIEST pending deadline meets the bound directly — the
+        wait is exactly the time remaining to the nearest deadline, never
+        negative. Merges keep the original `since`, so the oldest pending data
+        bounds the wait (F17).
+        """
+        with self._lock:
+            if not self._telemetry_buffers:
+                return None
+            now = time.monotonic()
+            return max(
+                0.0,
+                min(
+                    float(entry.get("since") or 0.0) + self._telemetry_flush_interval - now
+                    for entry in self._telemetry_buffers.values()
+                ),
+            )
+
     def _telemetry_timer_loop(self) -> None:
-        while not self._telemetry_timer_stop.wait(self._telemetry_flush_interval):
-            self._flush_due_telemetry()
-            with self._lock:
-                if not self._telemetry_buffers:
-                    self._telemetry_timer = None
-                    return
+        while True:
+            delay = self._next_telemetry_flush_delay()
+            if delay is None:
+                # Idle: exit only if the buffer map is still empty under the
+                # lock, so a store that raced the idle check is never orphaned
+                # (the store path's liveness check and this exit share the
+                # manager lock).
+                with self._lock:
+                    if not self._telemetry_buffers:
+                        self._telemetry_timer = None
+                        return
+                continue
+            if self._telemetry_timer_stop.wait(delay):
+                return  # shutdown requested while waiting
+            try:
+                self._flush_due_telemetry()
+            except Exception:
+                # One build's unexpected failure must never kill the shared
+                # timer while work remains (F16). The per-build sweep guard
+                # defers any entry whose flush raised, so reaching this
+                # branch means the sweep itself failed (deadline
+                # bookkeeping). Wait one interval before recomputing the
+                # delay: even that cannot become a busy loop over a possibly
+                # zero delay (F-A backstop).
+                logger.warning(
+                    "telemetry flush sweep raised; the flush timer keeps running",
+                    exc_info=True,
+                )
+                if self._telemetry_timer_stop.wait(self._telemetry_flush_interval):
+                    return  # shutdown requested while backing off
 
     def _flush_due_telemetry(self) -> None:
         """Flush every build whose buffer has been pending for at least one interval."""
@@ -1539,7 +2380,17 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                 if now - float(entry.get("since") or 0.0) >= self._telemetry_flush_interval
             ]
         for build_id in due:
-            self._flush_telemetry_buffer(build_id)
+            try:
+                self._flush_telemetry_buffer(build_id)
+            except Exception:
+                # F16 isolation, second pass (F-A): the handled paths inside
+                # _flush_telemetry_buffer cover known failure classes (write,
+                # read, commit). An UNEXPECTED exception — a corrupt state
+                # value, a future code path — must still neither starve the
+                # builds behind it in this sweep nor leave the entry due at
+                # zero delay, which is what spun the shared timer. Defer it
+                # one interval and keep sweeping.
+                self._defer_telemetry_after_unexpected_error(build_id)
 
     def _append_warning(self, build_id: str, message: str) -> None:
         with self._lock, self.repo._lock:
@@ -1547,9 +2398,19 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # A warning is a synchronous-class write (CORE-ID-014 visibility):
             # fold buffered telemetry into it so the warning never lands behind
             # older progress.
-            self._fold_telemetry_buffer(build_id, build)
+            folded = self._fold_telemetry_buffer(build_id, build)
             warnings = list(build.get("warnings") or [])
-            if message not in warnings:
+            if message in warnings:
+                # The message is already durable and visible. When nothing
+                # buffered needs landing either, skip the write entirely: a
+                # warning channel that fires per consultation (the cache
+                # client's failure warnings, §4.8) would otherwise cost one
+                # full locked build.json rewrite per duplicate consultation.
+                # The fold check above guarantees the duplicate optimization
+                # can never strand pending telemetry.
+                if not folded:
+                    return
+            else:
                 warnings.append(message)
             build["warnings"] = warnings[-100:]
             self.repo.save_build(build)
@@ -1557,17 +2418,23 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
     def _stage_cache_client(self, build_id: str) -> StageCacheClient:
         """The per-build stage-cache client, created on first touch (§4.9).
 
-        The policy is the build's persisted ``stage_cache_policy`` (reuse is
-        the default); cache warnings ride the established ``_append_warning``
-        channel (§4.8), so they stay visible to reviewers and travel with
-        publications via ``provenance_warnings`` like every other build
-        warning.
+        The policy is the build's effective persisted ``stage_cache_policy``
+        (canonical request location first, legacy top-level fallback; reuse
+        is the default — see ``_effective_stage_cache_policy``). Cache
+        warnings ride the established ``_append_warning`` channel (§4.8), so
+        they stay visible to reviewers and travel with publications via
+        ``provenance_warnings`` like every other build warning. An invalid
+        persisted policy degrades to the default with a visible warning
+        instead of failing the build (§4.8); the client's summary reports the
+        policy it actually runs with, so the folded build summary always
+        reflects the effective choice.
         """
+        invalid_policy = False
         with self._lock:
             client = self._stage_cache_clients.get(build_id)
             if client is None:
                 build = self.repo.get_build(build_id)
-                policy = str(build.get("stage_cache_policy") or POLICY_REUSE)
+                policy, invalid_policy = _effective_stage_cache_policy(build)
                 client = StageCacheClient(
                     get_stage_store(self.repo.root),
                     build_id=build_id,
@@ -1575,7 +2442,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     warn=lambda message: self._append_warning(build_id, message),
                 )
                 self._stage_cache_clients[build_id] = client
-            return client
+        if invalid_policy:
+            # Outside the creation critical section: the warning is a durable
+            # build write, and a corrupt policy must never become a reason to
+            # hold the manager lock across extra work (§4.8 keeps it visible).
+            self._append_warning(
+                build_id,
+                f"Build persisted an invalid stage cache policy; defaulting to '{POLICY_REUSE}' "
+                "and keeping the cache available. Recreate the build to choose a policy explicitly.",
+            )
+        return client
 
     def _close_stage_cache(self, build_id: str) -> None:
         """Close a build's stage-cache participation at its terminal boundary (§4.9, §6).
@@ -1586,13 +2462,51 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         cache machinery has no client and therefore no block: existing builds
         are unaffected. The block is operational telemetry — it never enters
         Records or publication payloads (PUB-ID-004).
+
+        The close never raises (F07): it runs while unwinding the terminal
+        write, where an optional cache-telemetry failure — or a build deleted
+        while its client was still alive — must not surface as a failed or
+        corrupted build, and must not recreate a deleted build. The diagnostic
+        stays visible instead.
         """
         with self._lock:
             client = self._stage_cache_clients.pop(build_id, None)
         if client is None:
             return
-        client.flush_access()
-        self._update(build_id, stage_cache=client.summary())
+        try:
+            client.flush_access()
+            self._update(build_id, stage_cache=client.summary())
+        except Exception:
+            logger.warning(
+                "stage-cache close for build %s failed; the build state stands",
+                build_id,
+                exc_info=True,
+            )
+
+    def _drop_stage_cache_client(self, build_id: str) -> None:
+        """Drop a build's stage-cache client without writing its build state.
+
+        The discard path: the build workspace is deleted, so there is nothing
+        to fold the visibility summary into — writing one would recreate the
+        deleted build. The shared access ledger still flushes (LRU timestamps
+        are store-side state), and any failure stays a visible diagnostic
+        (§4.8). Pending telemetry and the flush-failure marker go with the
+        client: both describe the discarded build.
+        """
+        with self._lock:
+            client = self._stage_cache_clients.pop(build_id, None)
+            self._telemetry_buffers.pop(build_id, None)
+            self._telemetry_flush_warning_builds.discard(build_id)
+        if client is None:
+            return
+        try:
+            client.flush_access()
+        except Exception:
+            logger.warning(
+                "stage-cache client drop for build %s failed to flush its access ledger",
+                build_id,
+                exc_info=True,
+            )
 
     def _increment_metric(self, build_id: str, key: str, amount: int = 1) -> None:
         if not build_id:
@@ -1607,7 +2521,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         with self._lock:
             entry: dict[str, Any] = self._telemetry_buffers.get(build_id)
             if entry is None:
-                entry = {"fields": {}, "metrics": {}, "since": time.monotonic()}
+                # Stamp the current write-state generation (F19); merges keep
+                # the original stamp so a buffer buffered against a replaced
+                # tree is refused by the flush's generation check.
+                entry = {
+                    "fields": {},
+                    "metrics": {},
+                    "since": time.monotonic(),
+                    "generation": self._write_state_generation,
+                }
                 self._telemetry_buffers[build_id] = entry
             metrics = entry["metrics"]
             metrics[key] = int(metrics.get(key) or 0) + int(amount)
@@ -1982,7 +2904,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         runs.append({**session.identity(), "recorded_at": iso_now()})
         self.repo.save_checkpoint(build_id, "document_manifest_pipeline", {"runs": runs[-20:]})
 
-    def _document_manifest(self, asset: dict[str, Any], blocks: list[dict[str, Any]], request: dict[str, Any], build_id: str) -> dict[str, Any]:
+    def _document_manifest(self, asset: dict[str, Any], blocks: list[dict[str, Any]], request: dict[str, Any], build_id: str, *, allow_cache_read: bool = True) -> dict[str, Any]:
+        """One document-manifest analysis.
+
+        ``allow_cache_read=False`` serves an explicit independent re-evaluation
+        (``regenerate_manifest``): it bypasses the cross-build layer read so the
+        reviewer gets a freshly executed judgement (§4.5), while a successful fresh
+        proposal still publishes for ordinary repeated builds. The build-time path
+        (``_prepare_build_scope``) is reuse-eligible.
+        """
         metadata = asset.get("metadata") or {}
         media_kind = str(asset.get("media_kind") or "pdf")
         metadata_label = "PDF metadata" if media_kind == "pdf" else "source metadata"
@@ -2042,32 +2972,78 @@ Strategic whole-document sample:
 
 Return one JSON object matching the schema. `main_text_start_page` and `main_text_end_page` are physical pages only for PDF/image sources when supported; use null for audio and other media. `document_is_translation` should be null unless the source itself supports that conclusion.
 """
+        # Cross-build layer consult (I6): a repeated build of the same document reuses
+        # the machine manifest proposal instead of re-asking the model. An explicit
+        # re-evaluation (regenerate_manifest) passes allow_cache_read=False and bypasses
+        # the read (§4.5), while still publishing its fresh proposal on success. A layer
+        # hit skips the model call, never the install gate or the deterministic
+        # post-processing below.
+        pipeline = _manifest_pipeline_identity(request)
+        layer_key = (
+            _manifest_layer_key(
+                request, media_kind=media_kind, metadata=metadata,
+                filename=str(asset.get("filename") or ""), reviewed_layout=reviewed_layout,
+                sample_text=sample_text, pipeline=pipeline,
+            )
+            if pipeline is not None
+            else None
+        )
+        result: dict[str, Any] | None = None
+        if allow_cache_read and layer_key is not None:
+            consulted = self._stage_cache_client(build_id).consult(
+                "document_manifest", layer_key, current_identity=_manifest_layer_identity(request),
+            )
+            if consulted.hit:
+                cached = _manifest_layer_payload(consulted.payload or b"")
+                if cached is not None:
+                    result = cached
+                else:
+                    self._append_warning(
+                        build_id,
+                        "A document-manifest layer hit failed install-gate validation; the "
+                        f"manifest was recomputed (key digest {(consulted.key_digest or '')[:12]}).",
+                    )
+
         # One trace per analysis. If the pipeline cannot be resolved no model is asked and the
         # embedded-metadata fallback below applies, with the reason in the build warning.
         session: DocumentManifestSession | None = None
-        try:
-            session = (
-                DocumentManifestSession.open(request)
-                if request.get("_pipeline_bindings")
-                else DocumentManifestSession.open()
-            )
-            result = self._document_manifest_call(
-                session, request, prompt, max_tokens=limits["manifest_num_predict"], build_id=build_id,
-            )
-        except InterruptedError:
+        model_succeeded = False
+        if result is None:
+            try:
+                session = (
+                    DocumentManifestSession.open(request)
+                    if request.get("_pipeline_bindings")
+                    else DocumentManifestSession.open()
+                )
+                result = self._document_manifest_call(
+                    session, request, prompt, max_tokens=limits["manifest_num_predict"], build_id=build_id,
+                )
+                model_succeeded = True
+            except InterruptedError:
+                if session is not None:
+                    session.finish(cancelled=True)
+                raise
+            except Exception as exc:
+                self._append_warning(build_id, f"Document manifest used {metadata_label.replace(' ', '-')} fallback: {exc}")
+                result = DocumentManifestModel(
+                    title=metadata.get("title") or None,
+                    document_author=metadata.get("author") or None,
+                    notes=f"LLM manifest unavailable; values are limited to embedded {metadata_label}.",
+                ).model_dump(mode="json")
             if session is not None:
-                session.finish(cancelled=True)
-            raise
-        except Exception as exc:
-            self._append_warning(build_id, f"Document manifest used {metadata_label.replace(' ', '-')} fallback: {exc}")
-            result = DocumentManifestModel(
-                title=metadata.get("title") or None,
-                document_author=metadata.get("author") or None,
-                notes=f"LLM manifest unavailable; values are limited to embedded {metadata_label}.",
-            ).model_dump(mode="json")
-        if session is not None:
-            session.finish()
-            self._record_document_manifest_pipeline(build_id, session)
+                session.finish()
+                self._record_document_manifest_pipeline(build_id, session)
+            # Publish the raw machine proposal only on success — the embedded-metadata
+            # fallback is never a layer (§4.5). A publication failure degrades to a
+            # visible skip inside the client; it never fails the build.
+            if model_succeeded and layer_key is not None:
+                self._stage_cache_client(build_id).publish("document_manifest", [PublishEntry(
+                    layer_key=layer_key,
+                    stage="document_manifest",
+                    model_identity=_manifest_layer_identity(request),
+                    meta={"response_schema": _DOCUMENT_MANIFEST_SCHEMA},
+                    payload=json.dumps(result, ensure_ascii=False, sort_keys=True).encode("utf-8"),
+                )])
         # Embedded source metadata is a deterministic source assertion. A model
         # may enrich missing bibliography, but must not replace an author
         # explicitly declared by the source file.

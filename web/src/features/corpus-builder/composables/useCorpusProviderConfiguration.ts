@@ -104,6 +104,14 @@ export function useCorpusProviderConfiguration(currentBuild: Ref<CorpusBuild | n
   const llmTouchupDuringEnrichment = ref(false);
   const noiseUnusableThreshold = ref(45);
   const llmAssessTextNoise = ref(false);
+  /**
+   * Whether this build may reuse results an earlier build of the same source
+   * already computed ("reuse") or must run every stage fresh ("scratch"). The
+   * backend defaults to "reuse"; the choice is persisted verbatim into the
+   * build request and remembered as a browser draft like the other setup
+   * choices.
+   */
+  const stageCachePolicy = ref<"reuse" | "scratch">("reuse");
 
   function directProfilePayload(profileId: string): Record<string, unknown> | null {
     const config = getProviderRequestConfigForUi(profileId, {
@@ -246,6 +254,7 @@ export function useCorpusProviderConfiguration(currentBuild: Ref<CorpusBuild | n
       payload.noise_unusable_threshold = noiseUnusableThreshold.value;
       payload.llm_assess_text_noise = llmAssessTextNoise.value;
       payload.text_cleanup_rules = [...TEXT_CLEANUP_RULES];
+      payload.stage_cache_policy = stageCachePolicy.value;
       if (
         selectedReviewProviderId.value &&
         selectedReviewProviderId.value !== selectedProviderId.value
@@ -284,6 +293,7 @@ export function useCorpusProviderConfiguration(currentBuild: Ref<CorpusBuild | n
       noise_unusable_threshold: noiseUnusableThreshold.value,
       llm_assess_text_noise: llmAssessTextNoise.value,
       text_cleanup_rules: [...TEXT_CLEANUP_RULES],
+      stage_cache_policy: stageCachePolicy.value,
     };
     if (manualModel.value.trim()) payload.model = manualModel.value.trim();
     if (manualBaseUrl.value.trim()) payload.base_url = manualBaseUrl.value.trim();
@@ -470,6 +480,8 @@ export function useCorpusProviderConfiguration(currentBuild: Ref<CorpusBuild | n
     if (typeof request.auto_clean_text === "boolean") autoCleanText.value = request.auto_clean_text;
     if (typeof request.llm_touchup_during_enrichment === "boolean")
       llmTouchupDuringEnrichment.value = request.llm_touchup_during_enrichment;
+    if (request.stage_cache_policy === "reuse" || request.stage_cache_policy === "scratch")
+      stageCachePolicy.value = request.stage_cache_policy;
   }
 
   return {
@@ -502,6 +514,7 @@ export function useCorpusProviderConfiguration(currentBuild: Ref<CorpusBuild | n
     llmTouchupDuringEnrichment,
     noiseUnusableThreshold,
     llmAssessTextNoise,
+    stageCachePolicy,
     selectedProfileModel,
     effectiveGeneration,
     contextSafe,

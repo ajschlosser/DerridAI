@@ -48,6 +48,7 @@ interface CorpusBuilderDraftsOptions {
   llmTouchupDuringEnrichment: Ref<boolean>;
   noiseUnusableThreshold: Ref<number>;
   llmAssessTextNoise: Ref<boolean>;
+  stageCachePolicy: Ref<"reuse" | "scratch">;
   getUser: () => BrowserStorageUser;
 }
 
@@ -133,6 +134,8 @@ export function useCorpusBuilderDrafts(options: CorpusBuilderDraftsOptions) {
         );
       if (typeof draft.llmAssessTextNoise === "boolean")
         options.llmAssessTextNoise.value = draft.llmAssessTextNoise;
+      if (draft.stageCachePolicy === "reuse" || draft.stageCachePolicy === "scratch")
+        options.stageCachePolicy.value = draft.stageCachePolicy;
     } catch {
       /* ignore stale browser drafts */
     }
@@ -167,6 +170,7 @@ export function useCorpusBuilderDrafts(options: CorpusBuilderDraftsOptions) {
           llmTouchupDuringEnrichment: options.llmTouchupDuringEnrichment.value,
           noiseUnusableThreshold: options.noiseUnusableThreshold.value,
           llmAssessTextNoise: options.llmAssessTextNoise.value,
+          stageCachePolicy: options.stageCachePolicy.value,
         }),
       );
     } catch {

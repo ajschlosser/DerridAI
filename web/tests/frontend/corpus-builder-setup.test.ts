@@ -73,6 +73,40 @@ describe("Corpus Builder setup and launch controls", () => {
     expect(wrapper.get(".build-action").attributes("disabled")).toBeDefined();
   });
 
+  it("offers the build-reuse choice next to the Build action and reports selections", async () => {
+    const wrapper = mount(CorpusBuildReadiness, {
+      props: { sourceFilename: "book.pdf", canStart: true, contextSafe: true },
+    });
+    const group = wrapper.get(".reuse-policy");
+    expect(group.attributes("role")).toBe("radiogroup");
+    expect(group.attributes("aria-label")).toBe("Earlier builds of this source");
+    expect(group.text()).toContain("Reuse matching results from earlier builds of this source");
+    expect(group.text()).toContain("Recompute everything");
+
+    // Both options belong to one native radio group: arrow-key navigation and a
+    // single visible selection follow the platform radiogroup behavior.
+    const radios = group.findAll('input[type="radio"]');
+    expect(radios).toHaveLength(2);
+    expect(radios.map((radio) => radio.attributes("name"))).toEqual([
+      "pdf-corpus-build-reuse-policy",
+      "pdf-corpus-build-reuse-policy",
+    ]);
+    const checked = (index: number) => (radios[index].element as HTMLInputElement).checked;
+    expect(checked(0)).toBe(true); // "reuse" is the default
+    expect(checked(1)).toBe(false);
+
+    await radios[1].setValue();
+    const emitted = lastEmission(wrapper, "update:stageCachePolicy");
+    expect(emitted).toEqual(["scratch"]);
+
+    // The choice is the parent's draft; a prop change re-renders the selection.
+    await wrapper.setProps({ stageCachePolicy: "scratch" });
+    expect(checked(1)).toBe(true);
+
+    await wrapper.setProps({ busy: true });
+    expect(radios.every((radio) => radio.attributes("disabled") !== undefined)).toBe(true);
+  });
+
   it("keeps the Build plan as one visible preflight and opens the section behind each summary", async () => {
     const wrapper = mount(CorpusBuildReadiness, {
       props: {

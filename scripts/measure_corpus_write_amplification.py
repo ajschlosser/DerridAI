@@ -897,6 +897,11 @@ def run_build(
         "trace": {**_trace_summary(repo, build_id), "journal_writes": journal_counter.summary()},
         "di_checkpoint": _di_checkpoint_size(repo, build_id),
         "persisted_sizes": _persisted_sizes(build_path.parent),
+        # The build's bounded stage-cache visibility block (hits/misses/bypassed/
+        # published per stage): how much of this build's work the cross-build
+        # cache served versus recomputed. Absent when the build never touched
+        # the cache.
+        "stage_cache_summary": final_build.get("stage_cache"),
         "warnings_count": len(final_build.get("warnings") or []),
         "warnings_sample": [str(w) for w in (final_build.get("warnings") or [])[:5]],
     }
@@ -1066,11 +1071,18 @@ def main() -> None:
                     "repeat-second", repo, second_build,
                     max_workers=args.max_workers, provider=second_provider,
                 )
+                cache_dir = repo.root / "stage_cache"
+                cache_files = (
+                    {path.name: path.stat().st_size for path in cache_dir.iterdir() if path.is_file()}
+                    if cache_dir.exists()
+                    else {}
+                )
                 report["scenarios"]["repeat"] = {
                     "note": (
-                        "Two sequential builds on the same asset in one root. Today nothing is "
-                        "shared across builds, so the second build's calls and writes are the "
-                        "work a cross-build cache would avoid (break-even numerator, plan §14)."
+                        "Two sequential builds on the same asset in one root. The first build "
+                        "populates the cross-build stage cache; the second build's provider "
+                        "summary is the work the cache avoided (break-even numerator, plan "
+                        "§14), and cache_store is the retained storage the cache added."
                     ),
                     "first_build": {
                         "record_count": first["record_count"],
@@ -1079,6 +1091,12 @@ def main() -> None:
                         "json_writes_total": first["persistence"]["json_writes_total"],
                         "json_bytes_total": first["persistence"]["json_bytes_total"],
                         "elapsed_seconds": first["elapsed_seconds"],
+                        "stage_cache_summary": first["stage_cache_summary"],
+                    },
+                    "cache_store": {
+                        "directory": str(cache_dir),
+                        "files": cache_files,
+                        "total_bytes": sum(cache_files.values()),
                     },
                     "second_build": second,
                 }

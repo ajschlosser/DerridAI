@@ -1158,3 +1158,54 @@ def test_clearing_the_stage_cache_reports_the_count_and_keeps_builds(client, see
         assert (pdf_corpus_repository.root / "builds" / BUILD_ID).exists()
     finally:
         shutil.rmtree(cache_dir, ignore_errors=True)
+
+
+@pytest.mark.integration
+def test_clearing_the_stage_cache_rejects_unauthorized_callers_without_mutating_it(monkeypatch):
+    """The manual clear is admin-only, and rejected callers cannot touch the store.
+
+    The endpoint relies on the authentication middleware plus the route
+    policy's default-deny for non-admin surfaces; this pins that contract for
+    the stage-cache clear itself and proves rejected requests leave the
+    disposable layer store exactly as they found it.
+    """
+    from app.corpus import stage_cache as sc
+
+    monkeypatch.setattr(
+        auth_store, "user_for_session", lambda token: SESSION_USERS.get(token or "")
+    )
+    monkeypatch.setattr(admin_router, "_background_jobs_active", lambda: False)
+
+    cache_dir = pdf_corpus_repository.root / "stage_cache"
+    store = sc.get_stage_store(pdf_corpus_repository.root)
+    try:
+        store.publish_batch(
+            [
+                sc.PublishEntry(
+                    layer_key="layer-authz",
+                    stage="boundary",
+                    model_identity=sc.ModelIdentity(strength=sc.IDENTITY_TAG, value="model-x"),
+                    meta={},
+                    payload=b"disposable",
+                )
+            ]
+        )
+
+        anonymous = TestClient(main.app)
+        assert anonymous.delete("/api/admin/corpus-stage-cache").status_code == 401
+
+        researcher = TestClient(main.app)
+        researcher.cookies.set(SESSION_COOKIE, RESEARCHER_COOKIE)
+        assert researcher.delete("/api/admin/corpus-stage-cache").status_code == 403
+
+        # Neither rejected caller deleted anything.
+        assert store.stats() == {"count": 1, "bytes": len(b"disposable")}
+
+        admin = TestClient(main.app)
+        admin.cookies.set(SESSION_COOKIE, ADMIN_COOKIE)
+        response = admin.delete("/api/admin/corpus-stage-cache")
+        assert response.status_code == 200
+        assert response.json() == {"ok": True, "deleted": 1}
+        assert store.stats() == {"count": 0, "bytes": 0}
+    finally:
+        shutil.rmtree(cache_dir, ignore_errors=True)

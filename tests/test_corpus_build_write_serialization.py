@@ -377,3 +377,61 @@ def test_settle_does_not_clobber_a_concurrent_record_checkpoint(
     # increments the projection revision (the clean flip adds 0), so +1 is the
     # bound one save_records contributes.
     assert int((stored.get("records_projection") or {}).get("revision") or 0) >= before + 1
+
+
+def test_effectiveness_write_does_not_clobber_a_concurrent_record_checkpoint(
+    construction_env, monkeypatch
+) -> None:
+    """Effectiveness telemetry holds the repository lock under the manager lock.
+
+    The per-provider-call effectiveness writer used to hold only the manager lock
+    across its whole-file read-modify-write. A repository-only Record checkpoint
+    could therefore commit inside that window and have its ``records_projection``
+    state reverted by the stale build snapshot. The real manager method and the
+    real repository update are driven here; the checkpoint is started at the
+    effectiveness writer's save boundary. With the double lock it must wait, so
+    the projection state and the effectiveness counters both survive.
+    """
+    repo, build_id, manager = construction_env
+    record = repo.load_records(build_id)[0]
+    before = int((repo.get_build(build_id).get("records_projection") or {}).get("revision") or 0)
+    original_save = repo.save_build
+    state: dict = {"fired": False, "thread": None, "done": threading.Event()}
+
+    def guarded_save(build):
+        if "llm_family_effectiveness" in build and not state["fired"]:
+            state["fired"] = True
+
+            def checkpoint() -> None:
+                try:
+                    repo.update_record(build_id, record)
+                finally:
+                    state["done"].set()
+
+            state["thread"] = threading.Thread(target=checkpoint, daemon=True)
+            state["thread"].start()
+            # Bounded scheduling wait, not a correctness threshold: pre-fix the
+            # repository-only checkpoint completes inside the unlocked window;
+            # post-fix it waits for the effectiveness writer's repository lock.
+            state["done"].wait(timeout=0.5)
+        return original_save(build)
+
+    monkeypatch.setattr(repo, "save_build", guarded_save)
+
+    manager._record_family_effectiveness(
+        build_id,
+        "indexing",
+        {"metadata": {"title": "A title"}},
+        elapsed_ms=12,
+        provider_profile_id="profile",
+        provider="ollama",
+        model="model",
+    )
+
+    assert state["fired"], "the effectiveness write never executed"
+    state["thread"].join(timeout=10)
+    stored = repo.get_build(build_id)
+    assert stored["llm_family_effectiveness"]["indexing"]["calls"] == 1
+    # The checkpoint's dirty flip and revision bump must not be reverted.
+    assert stored["records_projection"]["dirty"] is True
+    assert int(stored["records_projection"]["revision"]) >= before + 1

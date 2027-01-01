@@ -1131,3 +1131,100 @@ def test_initial_scheduler_recovers_only_due_failed_family(prepared, monkeypatch
         recovered["metadata_execution_ledger"]["indexing"]["sentinel"]
         == "keep-indexing"
     )
+
+
+@pytest.mark.parametrize(
+    ("operation", "outcome"),
+    [
+        ("retry", "success"),
+        ("retry", "failure"),
+        ("retry", "cancelled"),
+        ("rerun", "success"),
+        ("rerun", "failure"),
+        ("rerun", "cancelled"),
+    ],
+)
+def test_terminal_summary_write_does_not_clobber_a_concurrent_record_checkpoint(
+    prepared, monkeypatch, operation, outcome
+) -> None:
+    """Retry/rerun terminal saves serialize against repository-only checkpoints.
+
+    The terminal writer re-reads build.json, folds telemetry, applies its owned
+    fields, and saves the whole file. A repository-only Record checkpoint can
+    commit between that read and the save unless the terminal critical section
+    also holds the repository lock. This drives the real workers and forces the
+    checkpoint into the terminal save boundary; the projection revision bump
+    must survive alongside the terminal operation state.
+    """
+    repo, bid, manager = prepared
+    manager._update(
+        bid,
+        status="running",
+        stage="metadata_retry" if operation == "retry" else "metadata_enrichment_rerun",
+    )
+    target_state = {
+        ("retry", "success"): "completed",
+        ("retry", "failure"): "failed",
+        ("retry", "cancelled"): "failed",
+        ("rerun", "success"): "completed",
+        ("rerun", "failure"): "failed",
+        ("rerun", "cancelled"): "cancelled",
+    }[(operation, outcome)]
+    monkeypatch.setattr(manager, "_share_generalizable_learning", lambda _: None)
+    if operation == "rerun":
+        monkeypatch.setattr(manager, "_run_enrichment_pass", lambda *args, **kwargs: {})
+    if outcome == "failure":
+        def fail_validation(_build_id):
+            raise RuntimeError("terminal checkpoint failure")
+        monkeypatch.setattr(manager, "_reconcile_and_validate", fail_validation)
+    if outcome == "cancelled":
+        manager._cancel.add(bid)
+
+    record = repo.get_record(bid, "r1")
+    record["reviewer_note"] = "Concurrent terminal-window checkpoint"
+    original_save = repo.save_build
+    state: dict = {"fired": False, "before": 0, "thread": None, "done": threading.Event()}
+
+    def guarded_save(build):
+        operation_state = build.get("metadata_operation")
+        if (
+            not state["fired"]
+            and isinstance(operation_state, dict)
+            and operation_state.get("state") == target_state
+        ):
+            state["fired"] = True
+            state["before"] = int(
+                (repo.get_build(bid).get("records_projection") or {}).get("revision") or 0
+            )
+
+            def checkpoint() -> None:
+                try:
+                    repo.update_record(bid, record)
+                finally:
+                    state["done"].set()
+
+            state["thread"] = threading.Thread(target=checkpoint, daemon=True)
+            state["thread"].start()
+            # Bounded scheduling wait: pre-fix the repository-only checkpoint
+            # completes inside the terminal window; post-fix it waits for the
+            # terminal writer's repository lock.
+            state["done"].wait(timeout=0.5)
+        return original_save(build)
+
+    monkeypatch.setattr(repo, "save_build", guarded_save)
+    if operation == "retry":
+        manager._retry_metadata_worker(bid, {}, "retry-test", [], {})
+    else:
+        manager._metadata_enrichment_rerun_worker(bid, {}, "rerun-test", "all", [], 1)
+
+    assert state["fired"], "the terminal write never executed"
+    state["thread"].join(timeout=10)
+    stored = repo.get_build(bid)
+    persisted_operation = stored.get("metadata_operation") or {}
+    assert persisted_operation.get("state") == target_state
+    assert repo.get_record(bid, "r1")["reviewer_note"] == "Concurrent terminal-window checkpoint"
+    assert int((stored.get("records_projection") or {}).get("revision") or 0) >= state["before"] + 1
+    if outcome == "failure":
+        assert "terminal checkpoint failure" in str(persisted_operation.get("error"))
+    if operation == "retry" and outcome == "cancelled":
+        assert "cancelled" in str(persisted_operation.get("error")).lower()

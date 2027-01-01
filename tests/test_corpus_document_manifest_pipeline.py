@@ -148,9 +148,9 @@ def _unresolvable(monkeypatch):
     monkeypatch.setattr(manager_module.pipeline_manager, "resolve", broken)
 
 
-def _analyse(manager, request, build_id):
+def _analyse(manager, request, build_id, *, allow_cache_read: bool = True):
     blocks = [{"block_id": f"b{i}", "page": 1, "type": "paragraph", "text": SOURCE} for i in range(3)]
-    return manager._document_manifest(ASSET, blocks, request, build_id)
+    return manager._document_manifest(ASSET, blocks, request, build_id, allow_cache_read=allow_cache_read)
 
 
 def _fallback_warnings(manager, build_id) -> list[str]:
@@ -214,7 +214,11 @@ def test_each_analysis_is_one_trace_with_its_identity_beside_the_manifest(monkey
     _provider(monkeypatch, {"primary-model": [MANIFEST, MANIFEST]})
     build_id = _build(manager)
     first = _analyse(manager, REQUEST, build_id)
-    _analyse(manager, REQUEST, build_id)  # a reviewer's "analyse again" makes the same call
+    # A reviewer's "analyse again" is an independent re-evaluation: it bypasses the
+    # cross-build layer read (§4.5) and makes the same call, so each analysis is its
+    # own trace. (A reuse-eligible repeat build would instead hit the layer and skip
+    # the call — covered by the manifest-layer suite.)
+    _analyse(manager, REQUEST, build_id, allow_cache_read=False)
 
     assert [trace.feature for trace in traces] == [DOCUMENT_MANIFEST_FEATURE] * 2
     assert traces[0].stages[0].parameters["response_contracts"] == ["derridai_document_manifest"]

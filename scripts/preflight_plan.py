@@ -41,6 +41,13 @@ class PreflightPlan:
     publication: bool = False
     generated: bool = False
     legacy: bool = False
+    # The browser suites serve the static Storybook and production-build
+    # artifacts. An artifact left over from an earlier run may be stale, so a
+    # selected browser suite must never consume it blindly: these flags say
+    # when the artifact a selected suite needs was NOT produced by a build
+    # gate earlier in this same preflight, and must be built now instead.
+    prereq_storybook: bool = False
+    prereq_app: bool = False
 
 
 FORMAT_SUFFIXES = (
@@ -275,6 +282,16 @@ def build_plan(paths: list[str]) -> PreflightPlan:
             or path.startswith("scripts/export_")
         ):
             plan.generated = True
+
+    # Pair every selected browser suite with the build that produces the
+    # artifact it serves. The composed e2e suite serves the static Storybook
+    # and the production build; the accessibility sweep serves Storybook; the
+    # legacy suite serves the production build. When the matching build gate
+    # is not part of this plan, the artifact must be built before the suite
+    # runs: an artifact left by an earlier run may predate the current source,
+    # and existence alone cannot establish that.
+    plan.prereq_storybook = (plan.e2e or plan.a11y) and not plan.storybook
+    plan.prereq_app = (plan.e2e or plan.legacy) and not plan.frontend_build
 
     return plan
 

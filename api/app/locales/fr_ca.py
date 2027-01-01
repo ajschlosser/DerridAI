@@ -3360,6 +3360,16 @@ FR_CA: dict[str, str] = {'loading.loading': "Chargement…",
  'pdf_corpus.recheck_prompt': 'Contrôle qualité : saisissez à nouveau votre valeur sans revenir en arrière. Votre réponse précédente s’affiche après l’enregistrement.',
  'pdf_corpus.recheck_same': 'Vous avez donné la même réponse qu’auparavant.',
  'pdf_corpus.recheck_changed': 'Votre réponse précédente était : {value}. La nouvelle est conservée.',
+ 'pdf_corpus.reuse_policy_title': 'Constructions précédentes de cette source',
+ 'pdf_corpus.reuse_policy_help': 'Choisissez si cette construction peut réutiliser les résultats qu’une construction '
+                                 'précédente de la même source a déjà calculés, ou toujours repartir de zéro.',
+ 'pdf_corpus.reuse_policy_reuse': 'Réutiliser les résultats correspondants des constructions précédentes de cette source',
+ 'pdf_corpus.reuse_policy_reuse_help': 'Le travail dont les entrées n’ont pas changé réutilise les résultats qu’une '
+                                       'construction précédente a déjà calculés. Chaque résultat réutilisé est '
+                                       'revalidé avant usage.',
+ 'pdf_corpus.reuse_policy_scratch': 'Tout recalculer',
+ 'pdf_corpus.reuse_policy_scratch_help': 'Ignorer les résultats des constructions précédentes et tout recalculer '
+                                         'pour cette construction.',
  'pdf_corpus.enrich_metrics.self_consistency': 'Le réviseur a redonné la même réponse',
  'pdf_corpus.enrich_metrics.inter_annotator': 'Deux réviseurs d’accord (le second à l’aveugle)',
  'pdf_corpus.bulk_metadata_help_v482': 'Donnez une valeur à un champ pour l’appliquer à chaque enregistrement visé. Les champs laissés vides ne sont pas modifiés.',

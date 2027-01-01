@@ -40,6 +40,7 @@ import pytest
 from app.corpus import corpus_build_manager as cbm
 from app.corpus import corpus_builder as cb
 from app.corpus import corpus_segmentation_execution as cse
+from app.corpus.stage_cache import get_stage_store
 from app.pipelines import manager as manager_module
 from app.pipelines import store as store_module
 from app.pipelines.defaults import built_in_pipeline
@@ -315,7 +316,7 @@ def test_pipeline_change_invalidates_cached_decisions(monkeypatch, manager, trac
     assert quiet_calls == []
 
 
-def test_checkpoint_entries_without_pipeline_provenance_are_reasked(monkeypatch, manager, traces):
+def test_missing_checkpoint_provenance_is_answered_from_the_layer_instead(monkeypatch, manager, traces):
     build_id = _build(manager)
     _stub(monkeypatch, {"primary-model": [SPLIT_B5]})
     _run_pass(manager, monkeypatch, build_id)
@@ -331,10 +332,34 @@ def test_checkpoint_entries_without_pipeline_provenance_are_reasked(monkeypatch,
     assert quiet_calls == []
 
     # ...but an entry whose pipeline provenance is missing cannot be proven to belong to this
-    # pipeline, and is conservatively re-asked.
+    # pipeline through the checkpoint. The cross-build layer can: its key binds the pipeline
+    # certification, so a published row IS provenance. The transition is answered from the
+    # layer without a model call, and the layer hit does not write back into the build-local
+    # checkpoint.
     state = manager.repo.load_checkpoint(build_id, "local_boundary_state", {})
     del state["decisions"]["b5"]["pipeline"]
     manager.repo.save_checkpoint(build_id, "local_boundary_state", state)
+    layer_calls = _stub(monkeypatch, {"primary-model": []})
+    boundaries = _run_pass(manager, monkeypatch, build_id)
+    assert layer_calls == []
+    sources = {str(b.get("after_block_id")): b.get("source") for b in boundaries}
+    assert sources.get("b5") == "cross_build_layer_classifier"
+    state = manager.repo.load_checkpoint(build_id, "local_boundary_state", {})
+    assert "pipeline" not in state["decisions"]["b5"]
+
+
+def test_checkpoint_entries_without_pipeline_provenance_are_reasked(monkeypatch, manager, traces):
+    build_id = _build(manager)
+    _stub(monkeypatch, {"primary-model": [SPLIT_B5]})
+    _run_pass(manager, monkeypatch, build_id)
+
+    state = manager.repo.load_checkpoint(build_id, "local_boundary_state", {})
+    del state["decisions"]["b5"]["pipeline"]
+    manager.repo.save_checkpoint(build_id, "local_boundary_state", state)
+    # Empty the layer store too (retention or a restore can leave exactly this state): with
+    # no published row, no source can prove the cached answer belongs to this pipeline, and
+    # the transition is conservatively re-asked.
+    get_stage_store(manager.repo.root).clear()
     retry_calls = _stub(monkeypatch, {"primary-model": [SPLIT_B5]})
     _run_pass(manager, monkeypatch, build_id)
     assert len(retry_calls) == 1

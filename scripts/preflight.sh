@@ -64,7 +64,7 @@ PLAN=$(printf '%s\n' "$CHANGED" | "$PY" scripts/preflight_plan.py --format shell
 }
 eval "$PLAN"
 
-say "plan: backend=$BACKEND frontend=$FRONTEND unit=$FRONTEND_UNIT build=$FRONTEND_BUILD sdk=$SDK storybook=$STORYBOOK e2e=$E2E a11y=$A11Y legacy=$LEGACY contract=$CONTRACT publication=$PUBLICATION"
+say "plan: backend=$BACKEND frontend=$FRONTEND unit=$FRONTEND_UNIT build=$FRONTEND_BUILD sdk=$SDK storybook=$STORYBOOK e2e=$E2E a11y=$A11Y legacy=$LEGACY contract=$CONTRACT publication=$PUBLICATION prereq_sb=$PREREQ_STORYBOOK prereq_app=$PREREQ_APP"
 
 # 1. Freshness: CI tests the merge with master, so a stale branch is tested against a tree
 #    the author never ran.
@@ -186,14 +186,22 @@ fi
 
 if [ "$E2E" = true ] || [ "$LEGACY" = true ] || [ "$A11Y" = true ]; then
   browsers="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
-  if ! ls -d "$browsers"/chromium-* >/dev/null 2>&1; then
-    say "Playwright Chromium is missing from $browsers; run: cd web && npx playwright install chromium"
+  if ! command -v node >/dev/null 2>&1; then
+    say "node is missing; the browser suites need it (see CONTRIBUTING.md)"
+    fail=1
+  elif ! node scripts/check_playwright_browser.js >/dev/null; then
+    say "Playwright Chromium is not usable under $browsers; run: cd web && npx playwright install chromium"
     fail=1
   else
-    if { [ "$E2E" = true ] || [ "$A11Y" = true ]; } && [ ! -f web/storybook-static/index.json ]; then
+    # The suites serve the static artifacts, and a build gate that ran earlier
+    # in this preflight already produced a current one. When the plan did not
+    # pair a selected suite with its build gate, build the artifact now instead
+    # of consuming whatever an earlier run left behind: existence proves
+    # nothing about freshness.
+    if [ "$PREREQ_STORYBOOK" = true ]; then
       web_gate "Storybook build (browser-suite prerequisite)" npm run build-storybook
     fi
-    if { [ "$E2E" = true ] || [ "$LEGACY" = true ]; } && [ ! -f web/dist/index.html ]; then
+    if [ "$PREREQ_APP" = true ]; then
       web_gate "production app build (browser-suite prerequisite)" npm run build:app:ci
     fi
     [ "$LEGACY" = true ] && web_gate "legacy DOM characterization" npm run test:e2e:legacy

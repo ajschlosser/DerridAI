@@ -197,6 +197,7 @@ const {
   llmTouchupDuringEnrichment,
   noiseUnusableThreshold,
   llmAssessTextNoise,
+  stageCachePolicy,
   selectedProfileModel,
   effectiveGeneration,
   contextSafe,
@@ -486,6 +487,7 @@ const { restoreBuilderDraft, persistBuilderDraft, metadataDraftKey, textDraftKey
     llmTouchupDuringEnrichment,
     noiseUnusableThreshold,
     llmAssessTextNoise,
+    stageCachePolicy,
     getUser: () => auth.user,
   });
 const syntheticRecordPagesAvailable = computed(() => {
@@ -2993,6 +2995,8 @@ defineExpose({
               :busy="busy === 'build'"
               :issues="setupIssues"
               :schema-label="setupSections[2].summary"
+              :stage-cache-policy="stageCachePolicy"
+              @update:stage-cache-policy="stageCachePolicy = $event"
               @build="startBuild"
               @edit-section="openSetupSection"
             />

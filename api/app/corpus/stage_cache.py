@@ -29,8 +29,10 @@ Design authorities (docs/CORPUS_BUILDER_CACHE_AND_WRITE_AMPLIFICATION_PLAN.md):
 - §4.2 storage: one SQLite file (``stage_cache/layers-v1.sqlite3``) inside the
   corpus tree, WAL mode with a busy timeout. Publication is
   create-if-absent in one transaction (first-valid-publisher-wins); every read
-  verifies the payload digest; a corrupt row is a safe miss and is deleted on
-  sight so a later publisher can replace it.
+  verifies the row's full integrity (payload digest, declared size, metadata
+  shape, model identity); a corrupt row is a safe miss and is removed on sight
+  — compare-before-delete, so a replacement published between the reader's
+  snapshot and the removal survives — letting a later publisher replace it.
 - §4.5 reuse semantics: a cache hit skips the model call, never the validation.
   Failures, unavailable results, and partial results are never published —
   that discipline belongs to the publishing stage; the store publishes what it
@@ -73,7 +75,7 @@ import json
 import logging
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -119,10 +121,57 @@ MISS_REASON_CORRUPT = "corrupt_payload"
 MISS_REASON_STORE_UNAVAILABLE = "store_unavailable"
 MISS_REASON_MODEL_IDENTITY = "model_identity_mismatch"
 MISS_REASON_CACHE_ERROR = "cache_error"
+MISS_REASON_STAGE_MISMATCH = "stage_mismatch"
 BYPASS_REASON_SCRATCH = "scratch_policy"
 
 POLICY_REUSE = "reuse"
 POLICY_SCRATCH = "scratch"
+
+# Layer key derivation (§4.1). The key is the SHA-256 of canonical JSON over
+# the stage's computation-input identity — every dimension whose change must
+# produce a miss. Bumping LAYER_KEY_VERSION changes every derived key (a
+# guaranteed miss, never a reinterpretation), which is the intended semantics
+# for a key-derivation change.
+LAYER_KEY_VERSION = 1
+
+# Failure-warning aggregation (§4.8 + plan §7 W1): a persistently failing
+# store must not emit one unique warning per consultation — that would turn
+# cache failure into build.json write amplification, one persistent rewrite
+# per failed lookup. Warnings aggregate by (stage, failure class): the first
+# failure of a class warns immediately so genuine failures stay visible; an
+# updated aggregate then re-emits every FAILURE_WARNING_INTERVAL failures,
+# carrying the exact running total and at most FAILURE_WARNING_SAMPLES
+# representative key digests (never raw keys). Exact per-class counts live
+# in the summary block.
+FAILURE_WARNING_SAMPLES = 3
+FAILURE_WARNING_INTERVAL = 100
+
+
+def _checked_identity(
+    strength: Any, value: Any, digest: Any
+) -> tuple[str, str, str | None]:
+    """Validate the identity fields shared by the row parser and the key builder.
+
+    Raises ValueError on anything malformed: an unknown strength is a future
+    format inside a v1 store (§4.12: a format change ships as a new store
+    version, never reinterpreted here), a missing value makes the claim
+    vacuous, and a digest-strength identity without its digest is
+    self-contradictory. Unknown EXTRA fields are tolerated so additive
+    extensions never invalidate a row.
+    """
+    if not isinstance(strength, str) or strength not in {
+        IDENTITY_DIGEST,
+        IDENTITY_LABEL,
+        IDENTITY_TAG,
+    }:
+        raise ValueError(f"Unknown model identity strength: {strength!r}")
+    if not isinstance(value, str) or not value:
+        raise ValueError("A model identity needs a non-empty value.")
+    if digest is not None and (not isinstance(digest, str) or not digest):
+        raise ValueError("A model identity digest must be a non-empty string.")
+    if strength == IDENTITY_DIGEST and digest is None:
+        raise ValueError("A digest-strength model identity must carry its digest.")
+    return strength, value, digest
 
 
 @dataclass(frozen=True)
@@ -148,23 +197,24 @@ class ModelIdentity:
 
     @classmethod
     def from_json(cls, raw: str) -> ModelIdentity:
+        """Parse a stored identity strictly (§4.4).
+
+        A row whose identity cannot be parsed or validated is corrupt and its
+        reader must treat the row as a safe miss. The previous silent
+        downgrade to a bare tag claim was unsafe: a layer published under a
+        known digest, corrupted into an unparseable identity, would reuse as
+        an unverifiable tag match instead of missing.
+        """
         try:
             parsed = json.loads(raw)
-        except (TypeError, ValueError):
-            # A row whose identity cannot be parsed carries no verifiable
-            # identity; the strongest honest statement is a bare tag claim.
-            return cls(strength=IDENTITY_TAG, value="")
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Model identity is not valid JSON.") from exc
         if not isinstance(parsed, dict):
-            return cls(strength=IDENTITY_TAG, value="")
-        strength = str(parsed.get("strength") or IDENTITY_TAG)
-        if strength not in {IDENTITY_DIGEST, IDENTITY_LABEL, IDENTITY_TAG}:
-            strength = IDENTITY_TAG
-        digest = parsed.get("digest")
-        return cls(
-            strength=strength,
-            value=str(parsed.get("value") or ""),
-            digest=str(digest) if digest else None,
+            raise ValueError("Model identity is not a JSON object.")
+        strength, value, digest = _checked_identity(
+            parsed.get("strength"), parsed.get("value"), parsed.get("digest")
         )
+        return cls(strength=strength, value=value, digest=digest)
 
 
 def evaluate_identity_strength(
@@ -210,6 +260,166 @@ def evaluate_identity_strength(
     return IDENTITY_STRENGTH_TAG_ONLY
 
 
+def tag_model_identity(
+    provider: str,
+    base_url: str | None,
+    model: str,
+    *,
+    provider_profile_id: str = "",
+    model_version: str = "",
+) -> ModelIdentity:
+    """The tag-level model identity a build can establish for a stage call (§4.4).
+
+    Binds the §4.4 rule-1 chain the caller can always establish: provider, base
+    URL, the resolved model tag, the provider profile id, and the operator's
+    model-version label when set — canonically joined, empty parts omitted. The
+    values must be the RESOLVED ones (the model the call would actually use),
+    not raw request spellings, so two configurations that resolve to the same
+    model share a key.
+
+    Digest discovery (§4.4 rule 2) is not landed: every layer publishes
+    tag-only and consults evaluate against tag-level identity, so a reuse
+    carries the recorded limitation instead of implying stronger
+    reproducibility (§4.4 rule 3). No credentials belong here or in any part
+    of the joined value.
+    """
+    value = "::".join(
+        part
+        for part in (
+            str(provider or "").strip(),
+            str(base_url or "").strip(),
+            str(model or "").strip(),
+            str(provider_profile_id or "").strip(),
+            str(model_version or "").strip(),
+        )
+        if part
+    )
+    if not value:
+        raise ValueError("A tag-level model identity needs at least a provider or a model.")
+    return ModelIdentity(strength=IDENTITY_TAG, value=value)
+
+
+@dataclass(frozen=True)
+class LayerKeyRequest:
+    """One layer's computation-input identity (plan §4.1, §4.3).
+
+    The request carries only inputs to the stage computation: dimensions
+    whose change must make reuse impossible. Destination state — record ids,
+    record revisions, reviewer decisions, and any topology that embeds
+    either — and volatile or incidental values — timestamps, build ids,
+    batch composition, application version — must never appear here. They
+    either describe the destination the install gate validates (§4.6) or
+    would fragment sharing without changing what was computed.
+
+    ``inputs`` is the stage's input fingerprint: per §4.3 it binds content
+    digests and revisions of the scope the stage consumes (per-boundary text
+    digests, a per-document text digest, per-record block ids and text
+    digest), never the destination row's identity. Pass bounded facts —
+    digests and structured configuration — never raw corpora: key derivation
+    must stay O(scope), never O(corpus), with no whole-corpus hashing or
+    quadratic fingerprinting.
+
+    Stage-specific responsibilities before I6 enables production consumers
+    (what each stage must bind in ``inputs``, per §4.3):
+
+    - Boundary decisions: prompt version, both blocks' ids/text/language,
+      manifest context, the profile's effective boundary dimensions and
+      profile id/version, the candidate signals, the response schema and
+      response-model identity, the stage limits and the full generation
+      dump, and pipeline certification. Batch composition, sibling
+      transitions, and the confidence threshold are deliberate
+      non-dependencies (§4.3).
+    - Document Intelligence: the document text digest, per-record locator
+      digests excluding record ids, ``DOCUMENT_INTELLIGENCE_VERSION``,
+      profile, provider, ``{include_events, language}``, and the installed
+      language-pack identity/version. The document-context epoch is a
+      within-build staleness signal, never a key input.
+    - NLP annotations: asset id, block ids, text digest and length,
+      language, engine identity, and schema fingerprint.
+    - Metadata families: contract version, family, the full prompt text,
+      the response schema and schema name, max tokens, the per-role
+      provider blocks, timeout, pipeline certification, and the source
+      block minus record-scoped fields (``record_id`` and
+      ``record_revision`` are destination state). The materialized-family
+      fingerprint is an install-time verification input, never a key input.
+
+    The builder enforces only the dimensions every stage shares: a stage
+    identity, at least one contract version, a non-empty input fingerprint,
+    and a well-formed model identity when the stage is model-computed.
+    """
+
+    stage: str
+    contract_versions: Mapping[str, str]
+    inputs: Mapping[str, Any]
+    model_identity: ModelIdentity | None = None
+    pipeline: Mapping[str, str] | None = None
+    configuration: Mapping[str, Any] | None = None
+
+
+def build_layer_key(request: LayerKeyRequest) -> str:
+    """Derive one layer's content-addressed key (plan §4.1).
+
+    Canonical JSON (sorted keys, compact separators) over the key derivation
+    version, the store format version, the stage identity and contract
+    versions, the pipeline certification, the registered stage configuration,
+    the model identity, and the stage's input fingerprint. Two computations
+    with the same identity dimensions derive the same key regardless of
+    mapping order; a change in any dimension derives a different key, so a
+    changed content revision is a guaranteed miss, never a reuse.
+    """
+    if not isinstance(request.stage, str) or not request.stage:
+        raise ValueError("A layer key needs a stage identity.")
+    contract_versions = dict(request.contract_versions or {})
+    if not contract_versions:
+        raise ValueError(
+            f"Stage {request.stage!r} must declare its contract versions (plan §4.1)."
+        )
+    for name, version in contract_versions.items():
+        if not name or not isinstance(version, str) or not version:
+            raise ValueError(
+                f"Stage {request.stage!r} contract versions must be named and non-empty."
+            )
+    inputs = dict(request.inputs or {})
+    if not inputs:
+        raise ValueError(
+            f"Stage {request.stage!r} must bind a non-empty input fingerprint (plan §4.3)."
+        )
+    if request.model_identity is not None:
+        _checked_identity(
+            request.model_identity.strength,
+            request.model_identity.value,
+            request.model_identity.digest,
+        )
+    pipeline = dict(request.pipeline) if request.pipeline else None
+    if pipeline is not None:
+        for name, value in pipeline.items():
+            if not name or not isinstance(value, str) or not value:
+                raise ValueError(
+                    f"Stage {request.stage!r} pipeline certification must be named and non-empty."
+                )
+    configuration = dict(request.configuration) if request.configuration else None
+    canonical: dict[str, Any] = {
+        "key_version": LAYER_KEY_VERSION,
+        "store_format": STORE_SCHEMA_VERSION,
+        "stage": request.stage,
+        "contract_versions": contract_versions,
+        "inputs": inputs,
+        "model_identity": None,
+        "pipeline": pipeline,
+        "configuration": configuration,
+    }
+    if request.model_identity is not None:
+        canonical["model_identity"] = {
+            "strength": request.model_identity.strength,
+            "value": request.model_identity.value,
+            "digest": request.model_identity.digest,
+        }
+    payload = json.dumps(
+        canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":")
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 @dataclass(frozen=True)
 class PublishEntry:
     """One layer publication request. The store derives size and digest itself."""
@@ -224,12 +434,19 @@ class PublishEntry:
 
 @dataclass(frozen=True)
 class PublishResult:
-    """What happened to one publication attempt (first-valid-publisher-wins, §4.11)."""
+    """What happened to one publication attempt (first-valid-publisher-wins, §4.11).
+
+    ``published_at`` is the effective publication time of the row that now
+    holds the key: the winner's insert time, or the retained row's creation
+    time for a loser. Callers account origins with it so the same origin
+    build never appears twice with approximate timestamps.
+    """
 
     layer_key: str
     published: bool
     retained_origin_build_id: str | None = None
     retained_created_at: str | None = None
+    published_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -329,6 +546,15 @@ class _ForeignFormatStoreError(StageCacheError):
     """The store file carries a format version this code must not reinterpret (§4.12)."""
 
 
+class _CorruptRowError(ValueError):
+    """A stored row violates its integrity contract (§4.2): never installable.
+
+    Distinct from a transient store failure (``sqlite3.Error``): corruption
+    is a property of the row this reader saw, so the row is removed for a
+    later publisher, while a transient failure must preserve it.
+    """
+
+
 class StageCacheStore:
     """The SQLite layer store for one corpus tree.
 
@@ -376,8 +602,19 @@ class StageCacheStore:
     @staticmethod
     def _initialize(connection: sqlite3.Connection) -> None:
         # Journal mode is persistent on the database file; set it only at the
-        # initialization boundary, mirroring the record store.
-        connection.execute("PRAGMA journal_mode=WAL")
+        # initialization boundary, mirroring the record store. The pragma does
+        # not queue on the busy handler the way ordinary statements do: a
+        # concurrent initializer holding the write lock makes it fail
+        # immediately with SQLITE_BUSY. That single failure is safe to
+        # tolerate — the journal mode is a persistent file property the
+        # concurrent initializer will set, and this connection's own
+        # statements are atomic and queue correctly under busy_timeout
+        # regardless of the mode in effect. Any other error propagates.
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY:
+                raise
         connection.execute(
             """
             CREATE TABLE IF NOT EXISTS stage_layers (
@@ -428,6 +665,16 @@ class StageCacheStore:
         for entry in entries:
             if not entry.layer_key or not entry.stage:
                 raise ValueError("A layer publication needs a layer key and a stage.")
+            if not entry.payload:
+                # An empty payload is never a validated stage result (§4.5):
+                # failures, unavailable results, and partial results are not
+                # publishable. Reject the whole batch before any row is
+                # written, so a stage pass stays atomic. A stage that
+                # legitimately needs an empty result must define a
+                # serialized representation for it first.
+                raise ValueError(
+                    f"A layer publication for stage {entry.stage} needs a non-empty payload."
+                )
             try:
                 meta_json = json.dumps(
                     entry.meta,
@@ -472,7 +719,11 @@ class StageCacheStore:
                         )
                         if cursor.rowcount:
                             results.append(
-                                PublishResult(layer_key=entry.layer_key, published=True)
+                                PublishResult(
+                                    layer_key=entry.layer_key,
+                                    published=True,
+                                    published_at=now,
+                                )
                             )
                         else:
                             retained = connection.execute(
@@ -489,6 +740,7 @@ class StageCacheStore:
                                     retained_created_at=str(retained[0])
                                     if retained
                                     else None,
+                                    published_at=str(retained[0]) if retained else None,
                                 )
                             )
         except sqlite3.Error as exc:
@@ -498,11 +750,17 @@ class StageCacheStore:
         return results
 
     def read(self, layer_key: str) -> ReadOutcome:
-        """Fetch one layer, verifying its payload digest (§4.2 integrity).
+        """Fetch one layer, verifying the row's full integrity (§4.2).
 
-        A digest mismatch is a safe miss: the row is deleted on sight so a later
-        publisher can replace it, and a corrupt first publication can never
-        poison a key. Reads never touch ``last_accessed`` — access accounting is
+        Every declared field is checked against what it describes: the
+        payload digest, the declared size, the metadata shape, and the model
+        identity. A row failing any check is a safe miss (``MISS_REASON_CORRUPT``):
+        the corrupt row is removed so a later publisher can replace it — a
+        corrupt first publication can never permanently poison a key — and a
+        corrupt identity is never silently downgraded into a weaker claim
+        that could match and reuse. Removal is compare-before-delete, so a
+        replacement published between this reader's snapshot and the removal
+        survives. Reads never touch ``last_accessed`` — access accounting is
         batched through the client ledger (§6), never per hit.
         """
         try:
@@ -515,28 +773,12 @@ class StageCacheStore:
                 ).fetchone()
                 if row is None:
                     return ReadOutcome(row=None, reason=MISS_REASON_MISSING)
-                payload = bytes(row[9])
-                if hashlib.sha256(payload).hexdigest() != str(row[5]):
-                    connection.execute(
-                        "DELETE FROM stage_layers WHERE layer_key = ?", (layer_key,)
-                    )
-                    connection.commit()
+                try:
+                    parsed = self._parse_row(row)
+                except _CorruptRowError:
+                    self._remove_corrupt_row(connection, row)
                     return ReadOutcome(row=None, reason=MISS_REASON_CORRUPT)
-                return ReadOutcome(
-                    row=LayerRow(
-                        layer_key=str(row[0]),
-                        stage=str(row[1]),
-                        created_at=str(row[2]),
-                        last_accessed=str(row[3]),
-                        size_bytes=int(row[4]),
-                        payload_sha256=str(row[5]),
-                        origin_build_id=str(row[6]) if row[6] else None,
-                        model_identity=ModelIdentity.from_json(str(row[7])),
-                        meta=json.loads(str(row[8])),
-                        payload=payload,
-                    ),
-                    reason=None,
-                )
+                return ReadOutcome(row=parsed, reason=None)
         except _StoreAbsentError:
             # A cold store has no layers: an ordinary miss, never a warned failure.
             return ReadOutcome(row=None, reason=MISS_REASON_MISSING)
@@ -544,6 +786,66 @@ class StageCacheStore:
             raise StageCacheError(
                 f"stage cache read failed: {type(exc).__name__}"
             ) from exc
+
+    @staticmethod
+    def _parse_row(row: tuple) -> LayerRow:
+        """Validate every declared field of a stored row; raise on corruption."""
+        try:
+            payload = bytes(row[9])
+        except (TypeError, ValueError) as exc:
+            raise _CorruptRowError("payload is not a byte string") from exc
+        declared_digest = str(row[5])
+        if hashlib.sha256(payload).hexdigest() != declared_digest:
+            raise _CorruptRowError("payload does not match its declared digest")
+        try:
+            size_bytes = int(row[4])
+        except (TypeError, ValueError) as exc:
+            raise _CorruptRowError("declared size is not an integer") from exc
+        if size_bytes != len(payload):
+            raise _CorruptRowError("declared size does not match the payload length")
+        try:
+            meta = json.loads(str(row[8]))
+        except (TypeError, ValueError) as exc:
+            raise _CorruptRowError("metadata is not valid JSON") from exc
+        if not isinstance(meta, dict):
+            raise _CorruptRowError("metadata is not a JSON object")
+        try:
+            identity = ModelIdentity.from_json(str(row[7]))
+        except (TypeError, ValueError) as exc:
+            raise _CorruptRowError("model identity is malformed") from exc
+        return LayerRow(
+            layer_key=str(row[0]),
+            stage=str(row[1]),
+            created_at=str(row[2]),
+            last_accessed=str(row[3]),
+            size_bytes=size_bytes,
+            payload_sha256=declared_digest,
+            origin_build_id=str(row[6]) if row[6] else None,
+            model_identity=identity,
+            meta=meta,
+            payload=payload,
+        )
+
+    @staticmethod
+    def _remove_corrupt_row(
+        connection: sqlite3.Connection, row: tuple
+    ) -> None:
+        """Delete the exact corrupt row this reader saw (compare-before-delete).
+
+        An unconditional ``DELETE WHERE layer_key`` would race the
+        replacement: retention could evict the corrupt row and a publisher
+        could install a valid one between this reader's snapshot and the
+        delete, and the unconditional delete would destroy the valid row —
+        re-poisoning the key it exists to free. Comparing the corrupt row's
+        full declared signature makes the delete a no-op against any
+        replacement.
+        """
+        connection.execute(
+            "DELETE FROM stage_layers WHERE layer_key = ? AND created_at = ? "
+            "AND size_bytes = ? AND payload_sha256 = ? AND payload = ?",
+            (row[0], row[2], row[4], row[5], row[9]),
+        )
+        connection.commit()
 
     def listing(self) -> list[LayerListing]:
         """The payload-free view of every row (retention and storage reporting)."""
@@ -731,6 +1033,18 @@ class _StageCounters:
     identity_strengths: dict[str, int] = field(default_factory=dict)
 
 
+@dataclass
+class _FailureWarningState:
+    """One (stage, failure class) aggregate for the bounded warning channel.
+
+    ``count`` is the exact failure total; ``samples`` are at most
+    FAILURE_WARNING_SAMPLES representative key digests (never raw keys).
+    """
+
+    count: int = 0
+    samples: list[str] = field(default_factory=list)
+
+
 class StageCacheClient:
     """The per-build view of the store that stage runners will consult.
 
@@ -760,6 +1074,11 @@ class StageCacheClient:
         self._warn = warn
         self._lock = threading.Lock()
         self._stages: dict[str, _StageCounters] = {}
+        # (stage, failure class) -> aggregate for the bounded warning channel
+        # (§4.8 + plan §7 W1): consult-path failures aggregate so a persistent
+        # store failure cannot emit one unique warning — and trigger one
+        # build.json rewrite — per consultation.
+        self._failure_warnings: dict[tuple[str, str], _FailureWarningState] = {}
 
     @property
     def build_id(self) -> str:
@@ -781,6 +1100,40 @@ class StageCacheClient:
         except Exception as exc:  # noqa: BLE001 - a broken warning sink must not fail the build (§4.8)
             logger.warning("Stage cache warning sink failed: %s", type(exc).__name__)
 
+    def _warn_failure(
+        self,
+        stage: str,
+        failure_class: str,
+        detail: str,
+        key_digest: str | None = None,
+    ) -> None:
+        """Aggregate one operational failure into the bounded warning channel.
+
+        The first failure of a (stage, failure class) pair warns immediately,
+        so a genuine failure is visible the moment it happens; afterwards an
+        updated aggregate re-emits every FAILURE_WARNING_INTERVAL failures,
+        carrying the exact running total and at most FAILURE_WARNING_SAMPLES
+        representative key digests. The caller must hold no lock: state
+        mutates under the client lock and the sink is called outside it.
+        """
+        with self._lock:
+            state = self._failure_warnings.setdefault(
+                (stage, failure_class), _FailureWarningState()
+            )
+            state.count += 1
+            if key_digest is not None and len(state.samples) < FAILURE_WARNING_SAMPLES:
+                sample = key_digest[:12]
+                if sample not in state.samples:
+                    state.samples.append(sample)
+            due = state.count == 1 or state.count % FAILURE_WARNING_INTERVAL == 0
+            if not due:
+                return
+            message = f"stage cache {stage} {failure_class}: {state.count} total"
+            if state.samples:
+                message += f" (representative keys: {', '.join(state.samples)})"
+            message += f"; latest: {detail}"
+        self._warn_bounded(message)
+
     def consult(
         self,
         stage: str,
@@ -792,9 +1145,12 @@ class StageCacheClient:
 
         A scratch build bypasses the read entirely (decision 2) — the bypass is
         counted separately from misses so the ledger never presents a policy
-        choice as a cache failure. A digest mismatch against the current build
-        identity is a guaranteed miss (§4.4 rule 3); any other operational
-        failure degrades to a miss with a warning (§4.8).
+        choice as a cache failure. A layer key is stage-scoped (§4.1): a row
+        published under a different stage is a caller contract violation, a
+        visible validation miss that leaves the other stage's entry intact. A
+        digest mismatch against the current build identity is a guaranteed
+        miss (§4.4 rule 3); any other operational failure degrades to a miss
+        with a bounded, aggregated warning (§4.8, plan §7 W1).
         """
         counters = self._counters(stage)
         key_digest = hashlib.sha256(layer_key.encode("utf-8")).hexdigest()
@@ -812,9 +1168,10 @@ class StageCacheClient:
                 counters.invalidations[MISS_REASON_CACHE_ERROR] = (
                     counters.invalidations.get(MISS_REASON_CACHE_ERROR, 0) + 1
                 )
-            self._warn_bounded(
-                f"stage cache {stage} lookup failed ({key_digest[:12]}): {exc}"
-            )
+            # Aggregated, not per-key: a persistent failure warns once per
+            # class and re-emits on a bounded cadence, never one unique
+            # message (and one build.json rewrite) per consultation (§7 W1).
+            self._warn_failure(stage, type(exc).__name__, str(exc), key_digest)
             return ConsultResult(
                 hit=False, reason=MISS_REASON_CACHE_ERROR, key_digest=key_digest
             )
@@ -828,6 +1185,27 @@ class StageCacheClient:
                 self._remember_key(counters, key_digest)
             return ConsultResult(hit=False, reason=reason, key_digest=key_digest)
         row = outcome.row
+        if row.stage != stage:
+            # A layer key is stage-scoped (§4.1): the same key consulted under
+            # another stage is a caller contract violation, never a hit. The
+            # other stage's entry stays intact; the consultation degrades to
+            # a visible validation miss carrying no provenance from the layer.
+            with self._lock:
+                counters.misses += 1
+                counters.invalidations[MISS_REASON_STAGE_MISMATCH] = (
+                    counters.invalidations.get(MISS_REASON_STAGE_MISMATCH, 0) + 1
+                )
+                self._remember_key(counters, key_digest)
+            self._warn_failure(
+                stage,
+                MISS_REASON_STAGE_MISMATCH,
+                f"consulted a layer published under stage {row.stage}; "
+                "the layer was not used and remains intact",
+                key_digest,
+            )
+            return ConsultResult(
+                hit=False, reason=MISS_REASON_STAGE_MISMATCH, key_digest=key_digest
+            )
         strength = evaluate_identity_strength(row.model_identity, current_identity)
         if strength == IDENTITY_MISMATCH:
             with self._lock:
@@ -891,19 +1269,23 @@ class StageCacheClient:
             counters.publication_skipped += sum(
                 1 for result in results if not result.published
             )
-            for entry, result in zip(entries, results, strict=True):
+            # Account from the STAMPED entries: a default-stamped publication
+            # belongs to this build's identity even though the caller passed
+            # no origin, and the result's effective publication time keeps
+            # the origin deduplicated across the publish and consult paths.
+            for stamped_entry, result in zip(stamped, results, strict=True):
                 self._remember_key(
                     counters,
-                    hashlib.sha256(entry.layer_key.encode("utf-8")).hexdigest(),
+                    hashlib.sha256(stamped_entry.layer_key.encode("utf-8")).hexdigest(),
                 )
                 origin = (
-                    entry.origin_build_id
+                    stamped_entry.origin_build_id
                     if result.published
                     else result.retained_origin_build_id
                 )
                 if origin:
                     self._remember_origin(
-                        counters, origin, result.retained_created_at or iso_now()
+                        counters, origin, result.published_at or iso_now()
                     )
         return results
 
@@ -925,8 +1307,26 @@ class StageCacheClient:
         These are operational fields: they belong to build.json and never to
         Records or publication payloads (PUB-ID-004). Key digests and origins
         are capped so a long build cannot grow the summary without bound.
+        ``failure_warnings`` is the terminal summary of the bounded warning
+        channel: exact per-class failure totals with bounded representative
+        key digests, so aggregating warnings never hides how often a class
+        failed.
         """
         with self._lock:
+            failure_warnings = {
+                stage: [
+                    {
+                        "failure_class": failure_class,
+                        "count": state.count,
+                        "representative_keys": list(state.samples),
+                    }
+                    for (stage_key, failure_class), state in sorted(
+                        self._failure_warnings.items()
+                    )
+                    if stage_key == stage
+                ]
+                for stage in self._stages
+            }
             stages = {
                 stage: {
                     "hits": counters.hits,
@@ -938,6 +1338,7 @@ class StageCacheClient:
                     "layer_key_digests": list(counters.key_digests),
                     "origins": [dict(origin) for origin in counters.origins],
                     "identity_strengths": dict(counters.identity_strengths),
+                    "failure_warnings": failure_warnings[stage],
                 }
                 for stage, counters in sorted(self._stages.items())
             }

@@ -423,6 +423,15 @@ def test_merge_publishes_a_live_record_counter(prepared, monkeypatch):
     rather than on every tick, so the test flushes before reading the disk.
     """
     repo, bid, manager = prepared
+    # Pin the shared flush timer off. This test drives the manual flush and
+    # asserts it lands the counters; the deadline timer (buffer due one flush
+    # interval after storage) is a competing flush source, so under heavy
+    # parallel-suite load it can fire first, pop the buffer, and leave the
+    # manual flush with nothing to land (returning False). Pinning the timer
+    # off makes the manual flush the only writer, which is what this test's
+    # claim is about. Same isolation the telemetry-lifecycle manual-flush
+    # tests use.
+    monkeypatch.setattr(manager, "_ensure_telemetry_timer_locked", lambda: None)
     base = repo.load_records(bid)
     seen = []
     total = None

@@ -491,3 +491,66 @@ def test_write_count_bound_for_a_bufferable_phase(manager, running_build, monkey
     manager._update(build_id, stage="finalizing_review")
     assert len(writes) == 2
     assert writes[1]["stage"] == "finalizing_review"
+
+
+# --- F12: warning dedup must not rewrite build.json per duplicate consultation ----------------
+
+
+def test_duplicate_warning_does_not_rewrite_the_build(manager, running_build) -> None:
+    """A repeated identical warning is already durable and visible: zero extra writes.
+
+    Why: the cache client's warning channel fires per consultation (§4.8).
+    _append_warning deduped the message list but still called save_build on
+    every invocation, so a persistently failing store cost one full locked
+    build.json rewrite per duplicate consultation. The duplicate check must
+    skip the write, not just the append.
+    """
+    build_id, writes = running_build
+    manager._append_warning(build_id, "stage cache lookup failed")
+    assert len(writes) == 1
+    for _ in range(25):
+        manager._append_warning(build_id, "stage cache lookup failed")
+    # Duplicates carry no new information and nothing buffered: no writes.
+    assert len(writes) == 1
+    stored = manager.repo.get_build(build_id)
+    assert stored["warnings"] == ["stage cache lookup failed"]
+
+
+def test_duplicate_warning_with_buffered_telemetry_still_folds_it(manager, running_build) -> None:
+    """The duplicate optimization must never lose pending telemetry: one write, both effects."""
+    build_id, writes = running_build
+    manager._append_warning(build_id, "storage was busy")
+    manager._update(build_id, progress=0.5)
+    manager._increment_metric(build_id, "calls", 2)
+    # The duplicate message itself adds nothing, but the buffered telemetry
+    # must still land in this synchronous-class write.
+    manager._append_warning(build_id, "storage was busy")
+    assert len(writes) == 2
+    assert writes[-1]["progress"] == 0.5
+    assert writes[-1]["llm_metrics"]["calls"] == 2
+    assert writes[-1]["warnings"] == ["storage was busy"]
+
+
+def test_distinct_warnings_still_append_and_write(manager, running_build) -> None:
+    """Genuine distinct failures stay visible: each new message is appended and written."""
+    build_id, writes = running_build
+    manager._append_warning(build_id, "first failure")
+    manager._append_warning(build_id, "second failure")
+    manager._append_warning(build_id, "first failure")  # duplicate again
+    assert len(writes) == 2
+    stored = manager.repo.get_build(build_id)
+    assert stored["warnings"] == ["first failure", "second failure"]
+
+
+def test_duplicate_warning_storm_is_write_bounded(manager, running_build) -> None:
+    """Thousands of duplicate consultations cost zero build.json writes (the F12 bound)."""
+    build_id, writes = running_build
+    manager._append_warning(build_id, "recurring cache failure")
+    assert len(writes) == 1
+    for _ in range(2_000):
+        manager._append_warning(build_id, "recurring cache failure")
+    assert len(writes) == 1
+    # A genuinely new warning after the storm still writes exactly once.
+    manager._append_warning(build_id, "a new failure")
+    assert len(writes) == 2
+    assert manager.repo.get_build(build_id)["warnings"] == ["recurring cache failure", "a new failure"]

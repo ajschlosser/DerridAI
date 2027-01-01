@@ -729,6 +729,22 @@ async def _restore_full_backup(backup: UploadFile) -> dict[str, Any]:
                 pdf_available = True
             if corpus_in_archive:
                 touched.append("corpus")
+                # Seal the write state BEFORE the tree is replaced (F19): the
+                # seal blocks on the manager lock, so an in-flight telemetry
+                # flush finishes against the still-present old tree first;
+                # derived state describing the dying tree is dropped and the
+                # generation moves forward, so buffers stamped against the old
+                # tree are refused rather than landing on a restored build
+                # carrying the same ID. The guarantee has one narrow residual
+                # window: a worker admitted through the 409 guard's
+                # check-then-seal gap can create a buffer AFTER the seal,
+                # stamped with the new generation, whose flush may land
+                # operational telemetry (progress/counters — never canonical
+                # state or publication payloads) on the restored build if it
+                # fires between replacement completion and the invalidation
+                # bump below. Closing it fully would require gating build
+                # admission for the duration of the replacement.
+                pdf_corpus_builds.seal_corpus_write_state()
                 if live_corpus_dir.exists():
                     shutil.rmtree(live_corpus_dir, ignore_errors=True)
                 shutil.copytree(corpus_backup_dir, live_corpus_dir)
@@ -794,9 +810,14 @@ async def _restore_full_backup(backup: UploadFile) -> dict[str, Any]:
             )
             if "corpus" in touched:
                 def _undo_corpus() -> None:
+                    # The rollback replaces the tree again: seal before the
+                    # replacement and invalidate after, exactly as the restore
+                    # path does (generation bumps are idempotent).
+                    pdf_corpus_builds.seal_corpus_write_state()
                     shutil.rmtree(live_corpus_dir, ignore_errors=True)
                     if corpus_live_existed:
                         shutil.copytree(corpus_rollback_dir, live_corpus_dir)
+                    pdf_corpus_builds.invalidate_corpus_write_state()
 
                 _attempt("pdf-corpus", _undo_corpus)
             if "pdf" in touched:
@@ -924,6 +945,14 @@ def nuke(response: Response) -> dict[str, Any]:
             ),
         )
     try:
+        # Seal the write state before anything is deleted (F19). The 409
+        # background-jobs guard above does NOT cover the daemon telemetry
+        # flush timer, so the seal — which blocks on the manager lock, letting
+        # an in-flight flush finish against the still-present tree — plus the
+        # generation bump are what keep pre-reset telemetry off the rebuilt
+        # state. The reset/invalidation hooks below complete the cleanup once
+        # the tree is gone.
+        pdf_corpus_builds.seal_corpus_write_state()
         # Drop live job maps first so the SQLite checkpoint thread cannot rewrite
         # history after the durable stores are emptied.
         cleared_jobs = (

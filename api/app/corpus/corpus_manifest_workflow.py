@@ -73,6 +73,7 @@ from .corpus_record_restructure import (
     record_source_unit_ids,
     source_unit_root_block_ids,
 )
+from .corpus_review_actions import _serialize_record_mutation
 from .corpus_segmentation import (
     _apply_manifest_metadata,
     _normalize_text,
@@ -198,7 +199,7 @@ class ManifestWorkflowMixin:
         def _chat_json(self, request: dict[str, Any], prompt: str, *, response_model: type[BaseModel], max_tokens: int = ..., schema_name: str = ..., attempts: int = ..., build_id: str = ...) -> dict[str, Any]: ...
         def _schema_for(self, build_id: str) -> MetadataSchema: ...
         def _schema_of_build(self, build: dict[str, Any]) -> MetadataSchema: ...
-        def _document_manifest(self, asset: dict[str, Any], blocks: list[dict[str, Any]], request: dict[str, Any], build_id: str) -> dict[str, Any]: ...
+        def _document_manifest(self, asset: dict[str, Any], blocks: list[dict[str, Any]], request: dict[str, Any], build_id: str, *, allow_cache_read: bool = True) -> dict[str, Any]: ...
         def _catalog_enrich_manifest(self, manifest: dict[str, Any], request: dict[str, Any], build_id: str) -> dict[str, Any]: ...
         def _write_start_page_to_layout(self, asset_id: str, start_page: Any) -> None: ...
         def _rewrite_and_validate(self, build_id: str, records: list[dict[str, Any]], *, persist_records: bool = True) -> dict[str, Any]: ...
@@ -1191,7 +1192,10 @@ CURRENT REVIEWED RECORD TEXT:
         asset = self.repo.get_asset(str(build.get("asset_id") or ""))
         blocks = self.repo.load_blocks(str(build.get("asset_id") or ""))
         active_request = self._interactive_llm_request(build_id, request or None)
-        fresh = self._document_manifest(asset, blocks, active_request, build_id)
+        # An explicit re-evaluation: bypass the cross-build layer read so the
+        # reviewer gets a freshly executed judgement (§4.5). A successful fresh
+        # proposal still publishes for ordinary repeated builds.
+        fresh = self._document_manifest(asset, blocks, active_request, build_id, allow_cache_read=False)
         if bool(active_request.get("auto_enrich_work_metadata", True)):
             fresh = self._catalog_enrich_manifest(fresh, active_request, build_id)
         current = dict(build.get("manifest") or {})
@@ -1205,9 +1209,11 @@ CURRENT REVIEWED RECORD TEXT:
         return {"build": self.patch_manifest(build_id, filled), "filled": sorted(filled)}
 
 
+    @_serialize_record_mutation
     def patch_manifest(self, build_id: str, changes: dict[str, Any], expected_revision: int | None = None) -> dict[str, Any]:
         # Serialized with enrichment's own record writes: this rewrites every record's inherited fields, and a
         # pass merging results at the same moment must not have its results overwritten by a stale copy.
+        # The manager lock also serializes this method's build.json rewrite against every other writer.
         build = self.repo.get_build(build_id)
         if build.get("status") in {"queued", "running"}:
             stage = str(build.get("stage") or "")

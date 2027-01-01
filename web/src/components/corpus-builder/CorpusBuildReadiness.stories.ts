@@ -82,6 +82,13 @@ export const NeedsAttention: Story = {
 };
 export const ConcurrentBuild: Story = { args: { activeBuildCount: 2 } };
 
+/** The build-reuse choice beside the Build action, with "Recompute everything" selected. */
+export const RecomputeEverything: Story = {
+  args: {
+    stageCachePolicy: "scratch",
+  },
+};
+
 export const FrenchLengthStress: Story = {
   parameters: { locale: "fr-CA" },
   args: {

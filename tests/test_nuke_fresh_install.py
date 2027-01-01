@@ -276,6 +276,9 @@ def test_nuke_route_clears_session_and_reports_bootstrap(monkeypatch, tmp_path: 
         def active_count(self) -> int:
             return 0
 
+        def seal_corpus_write_state(self) -> None:
+            self.sealed = True
+
         def reset_in_memory_state(self) -> None:
             self.reset = True
 
@@ -327,6 +330,10 @@ def test_nuke_route_clears_session_and_reports_bootstrap(monkeypatch, tmp_path: 
     # counters and fingerprint memos describing pre-NUKE content must be
     # dropped too (the same guard the restore path applies).
     assert builds.invalidated is True
+    # The seal runs BEFORE the tree is replaced: the manager's daemon flush
+    # timer is not covered by the 409 background-jobs guard, so anything
+    # still buffered against the dying tree must be dropped, not flushed.
+    assert builds.sealed is True
     cookie = response.headers.get("set-cookie", "")
     assert "derridai_session=" in cookie
     assert "Max-Age=0" in cookie or "max-age=0" in cookie.lower()
