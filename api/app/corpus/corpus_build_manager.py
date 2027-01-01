@@ -717,6 +717,26 @@ def _nlp_layer_payload(
         return None
     if str(parsed.get("schema_fingerprint") or "") != _schema_fingerprint(schema):
         return None
+    if str(parsed.get("status") or "") == "ok":
+        # Mirror the engine/pack identity checks ``annotations_current`` applies
+        # to stored candidates (§4.6 defensive validation): the payload must
+        # describe the CURRENT engine and model pack. The key binds the same
+        # identity, so a genuine hit implies agreement; this re-check catches a
+        # payload whose stamp diverged from its key (a publisher bug or
+        # tampering) and never installs it. A ``skipped`` payload has empty
+        # text — no model output to go stale — so its identity fields are not
+        # compared, exactly as ``annotations_current`` returns early for it.
+        if str(parsed.get("engine") or "") != "spacy":
+            return None
+        if str(parsed.get("engine_version") or "") != _engine_version():
+            return None
+        if parsed.get("semantic_identity_version") != SEMANTIC_IDENTITY_VERSION:
+            return None
+        model = _model_name(_nlp_effective_language(record, language)) or ""
+        if str(parsed.get("model") or "") != model:
+            return None
+        if str(parsed.get("model_version") or "") != _model_version(model):
+            return None
     return parsed
 
 
@@ -1246,6 +1266,12 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                         "document_intelligence_version": str(DOCUMENT_INTELLIGENCE_VERSION),
                         "profile": str(analysis.get("profile") or ""),
                         "language": str(configuration.get("language") or ""),
+                        # The engine/pack identity the key bound, recorded at publish:
+                        # the row then discloses which engine and language pack
+                        # produced the analysis without recomputing the key inputs.
+                        # (The BookNLP worker signal is a bool — a documented
+                        # judgment call, external review F5.)
+                        "engine_identity": _di_engine_identity(language),
                     },
                     payload=_di_layer_payload_bytes(analysis),
                 )])
