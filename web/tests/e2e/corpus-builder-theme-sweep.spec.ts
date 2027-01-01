@@ -18,6 +18,7 @@
 
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { applyAndWaitForTheme } from "./a11yTheme";
 
 // Full scans remain the merge-to-master/release gate. Ordinary PRs use a deterministic,
 // breadth-preserving sample because the composed workflow suite already scans interactive states.
@@ -80,10 +81,7 @@ for (const scheme of ["light", "dark"] as const) {
 
       for (const id of ids) {
         await page.goto(`${baseURL}/iframe.html?id=${id}&viewMode=story`);
-        await page.evaluate((s) => {
-          document.documentElement.dataset.colorScheme = s;
-        }, scheme);
-        await page.waitForTimeout(250);
+        await applyAndWaitForTheme(page, scheme);
         const { violations } = await scan(page);
         if (violations.length) {
           failures[id] = violations.map((v) => ({

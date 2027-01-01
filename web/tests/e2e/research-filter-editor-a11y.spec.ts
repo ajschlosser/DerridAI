@@ -18,6 +18,7 @@
 
 import { expect, test, type Page } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { applyAndWaitForTheme } from "./a11yTheme";
 
 // The Research filter editor in every state, in light and dark, against WCAG 2.0 to 2.2 A and AA.
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -47,11 +48,8 @@ for (const scheme of ["light", "dark"] as const) {
     test(`${id} is WCAG 2.2 AA clean in ${scheme} mode`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: scheme, reducedMotion: "reduce" });
       await page.goto(`/iframe.html?id=${id}&viewMode=story`);
-      await page.evaluate((s) => {
-        document.documentElement.dataset.colorScheme = s;
-      }, scheme);
+      await applyAndWaitForTheme(page, scheme);
       await expect(page.locator(".research-filter-editor")).toBeVisible();
-      await page.waitForTimeout(600);
       const { violations } = await scan(page);
       expect(violations, JSON.stringify(violations, null, 2)).toEqual([]);
     });
