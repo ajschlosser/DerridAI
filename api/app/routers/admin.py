@@ -733,8 +733,17 @@ async def _restore_full_backup(backup: UploadFile) -> dict[str, Any]:
                 # seal blocks on the manager lock, so an in-flight telemetry
                 # flush finishes against the still-present old tree first;
                 # derived state describing the dying tree is dropped and the
-                # generation moves forward, so pre-replacement telemetry can
-                # never land on a restored build carrying the same ID.
+                # generation moves forward, so buffers stamped against the old
+                # tree are refused rather than landing on a restored build
+                # carrying the same ID. The guarantee has one narrow residual
+                # window: a worker admitted through the 409 guard's
+                # check-then-seal gap can create a buffer AFTER the seal,
+                # stamped with the new generation, whose flush may land
+                # operational telemetry (progress/counters — never canonical
+                # state or publication payloads) on the restored build if it
+                # fires between replacement completion and the invalidation
+                # bump below. Closing it fully would require gating build
+                # admission for the duration of the replacement.
                 pdf_corpus_builds.seal_corpus_write_state()
                 if live_corpus_dir.exists():
                     shutil.rmtree(live_corpus_dir, ignore_errors=True)

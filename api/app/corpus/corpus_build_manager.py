@@ -328,9 +328,11 @@ _BUFFERABLE_BUILD_FIELDS = frozenset({
 # accepted drop still applies.
 _TERMINAL_BUILD_STATUSES = frozenset({"cancelled", "failed", "interrupted"})
 
-# While bufferable-only updates accumulate, a manager-owned periodic timer flushes
-# them at this cadence. The frontend re-fetches at >=700 ms intervals plus a 30 s
-# reconcile, so a ~2 s progress cadence is invisible to reviewers (plan §7 W1).
+# While bufferable-only updates accumulate, the manager-owned flush timer lands
+# them: each buffer's deadline is one interval after its first store, and the
+# timer waits for the earliest pending deadline (F17), so nothing pending waits
+# longer than this cadence. The frontend re-fetches at >=700 ms intervals plus a
+# 30 s reconcile, so a ~2 s progress cadence is invisible to reviewers (plan §7 W1).
 _TELEMETRY_FLUSH_INTERVAL_SECONDS = 2.0
 
 
@@ -499,10 +501,14 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # llm_metrics deltas wait here between flushes instead of rewriting build.json
         # on every tick. Entries live under the manager lock, are discarded at terminal
         # state and on build discard, and never cross builds. "since" is the monotonic
-        # time of the first buffered store, which bounds the periodic flush cadence.
+        # time of the first buffered store; it starts the buffer's deadline (since +
+        # one interval), which is what the shared flush timer schedules against (F17).
         # "generation" is the write-state generation the buffer was buffered against
-        # (F19): a flush refuses buffers whose generation is stale, so pre-replacement
-        # telemetry can never land on a restored same-ID build.
+        # (F19): a flush refuses buffers whose generation is stale, so telemetry
+        # buffered before a tree replacement does not land on a restored same-ID
+        # build. A buffer created AFTER the seal by a worker that outran the 409
+        # guard carries the new generation instead; that residual window holds
+        # operational telemetry only and is documented at the restore site.
         self._telemetry_buffers: dict[str, dict[str, Any]] = {}
         self._telemetry_flush_interval = _TELEMETRY_FLUSH_INTERVAL_SECONDS
         self._telemetry_timer: threading.Thread | None = None
@@ -515,8 +521,12 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # administrative seal and the invalidation hooks before/after a corpus
         # tree replacement. Telemetry buffers are stamped with it at creation
         # and the flush re-validates it under the repository locks before
-        # committing, so an in-flight flush can never land old-tree telemetry
-        # on a restored build that happens to carry the same ID.
+        # committing, so an in-flight flush cannot land telemetry buffered
+        # before the replacement on a restored build that carries the same ID.
+        # The check is stamp-based, not worker-provenance-based: a buffer
+        # created after the seal carries the new generation, so a flush
+        # landing between replacement completion and the post-replacement
+        # invalidation bump can still apply it (operational telemetry only).
         self._write_state_generation = 0
         # Per-build Corpus Builder stage-cache clients (§4.9): created lazily the
         # first time a build touches the cache machinery, closed at the build's
@@ -1683,8 +1693,13 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         and post-terminal counter drops are the plan's accepted policy.
 
         Generation boundary (F19): a buffer stamped against a replaced corpus
-        tree is dropped without writing, so pre-replacement telemetry can
-        never land on a restored build that happens to carry the same ID.
+        tree is dropped without writing, so telemetry buffered before the
+        replacement does not land on a restored build that happens to carry
+        the same ID. The check is stamp-based: a buffer created after the
+        seal by a worker that outran the 409 guard carries the new generation
+        and can land within the window between replacement completion and
+        the post-replacement invalidation bump — operational telemetry
+        (progress/counters) only, never canonical state.
         """
         with self._lock, self.repo._lock:
             entry = self._telemetry_buffers.get(build_id)

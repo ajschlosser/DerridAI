@@ -521,6 +521,11 @@ class RetentionService:
                     "default applies. It reports sizes without an age dimension."
                 )
             return store.builtin_default, note
+        # A store with allowed_modes but NO builtin_default would receive an
+        # inherited rule here without the mode check the other paths apply.
+        # Unreachable at present (the only mode-restricted store carries a
+        # built-in default); revisit if a restricted store without a default
+        # ever appears.
         return policy.default, None
 
     def active_store_ids(self) -> set[str]:
