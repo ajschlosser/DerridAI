@@ -469,11 +469,11 @@ def test_di_layer_ledger_reports_origin(monkeypatch, manager):
 def test_di_publish_records_the_origin_engine_identity(monkeypatch, manager):
     """§4.3 provenance: the published layer records the identity its key bound.
 
-    The DI key binds the language-pack identity — engine version, model, model
-    version, and the BookNLP worker signal (a bool: a documented judgment call,
-    external review F5). The row records the same identity at publish, so an
-    inspector can see which engine and pack produced a reused analysis without
-    recomputing the key inputs.
+    The DI key binds the route-aware engine identity — the bound route plus
+    the worker endpoint digest (BookNLP) or the local engine identity
+    (external review F2). The row records the same identity at publish, so
+    an inspector can see which route and engine produced a reused analysis
+    without recomputing the key inputs.
     """
     _stub_di(monkeypatch)
     _stub_nlp(monkeypatch)
@@ -485,10 +485,178 @@ def test_di_publish_records_the_origin_engine_identity(monkeypatch, manager):
     key = cbm._di_layer_key(loaded, REQUEST, MANIFEST)
     row = get_stage_store(manager.repo.root).read(key).row
     assert row is not None
-    assert row.meta["engine_identity"] == cbm._di_engine_identity("en")
+    assert row.meta["engine_identity"] == cbm._di_bound_engine_identity(
+        "en", cbm._di_selected_provider(REQUEST)
+    )
 
 
-def test_di_contract_bump_is_a_guaranteed_miss(monkeypatch, manager):
+def _booknlp_worker_identity(version: str = "1.0.8", digest: str = "a" * 64) -> dict:
+    """A worker's reported /health identity: version plus model-artifact digests."""
+    return {
+        "version": version,
+        "model_artifacts": [{"role": "entity", "name": "entity.model", "sha256": digest}],
+    }
+
+
+def test_booknlp_route_reuse_requires_a_matching_worker_identity(monkeypatch, manager):
+    """F2: a BookNLP-route layer is reused only when the worker still matches.
+
+    The key binds the route and the worker endpoint digest; the install gate
+    verifies the analysis's recorded revision against what the configured
+    worker reports right now (external review F2). An unchanged identity
+    reuses; the same endpoint serving a different pack revision is a visible
+    miss — the analysis recomputes, the replacement row serves later builds,
+    and the stale row never installs.
+    """
+    monkeypatch.setenv("DOCUMENT_NLP_BASE_URL", "http://booknlp-worker.test")
+    _stub_nlp(monkeypatch)
+    health = _booknlp_worker_identity()
+    monkeypatch.setattr(cbm, "booknlp_health_identity", lambda url: dict(health))
+
+    di_calls: list[int] = []
+
+    def fake_di(records, **kwargs):
+        di_calls.append(1)
+        analysis = _di_analysis(records, **kwargs)
+        analysis.update(
+            provider="booknlp",
+            provider_version=health["version"],
+            model_artifacts=health["model_artifacts"],
+        )
+        return analysis
+
+    monkeypatch.setattr(cbm, "analyze_document", fake_di)
+
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+    manager._close_stage_cache(first)
+    assert len(di_calls) == 1
+
+    # The same worker identity: the second build reuses the layer.
+    second = _new_build(manager, _rebind_records(records, suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    manager._close_stage_cache(second)
+    assert len(di_calls) == 1, "an unchanged worker identity must reuse the layer"
+    checkpoint = manager.repo.load_checkpoint(second, "document_intelligence", {})
+    assert checkpoint.get("provider") == "booknlp"
+
+    # The same endpoint now serves a different pack revision.
+    health["version"] = "1.0.9"
+    third = _new_build(manager, _rebind_records(records, suffix="c"))
+    _run(manager, third, manager.repo.load_records(third))
+    manager._close_stage_cache(third)
+    assert len(di_calls) == 2, (
+        "a worker revision change behind the same endpoint must not reuse the old analysis"
+    )
+    checkpoint = manager.repo.load_checkpoint(third, "document_intelligence", {})
+    assert checkpoint.get("provider_version") == "1.0.9"
+
+    # The replacement row (recorded under the current revision) serves later builds.
+    fourth = _new_build(manager, _rebind_records(records, suffix="d"))
+    _run(manager, fourth, manager.repo.load_records(fourth))
+    manager._close_stage_cache(fourth)
+    assert len(di_calls) == 2, "the recomputed analysis should have replaced the stale row"
+
+
+def test_worker_endpoint_change_is_a_guaranteed_miss(monkeypatch, manager):
+    """F2: replacing the worker's endpoint changes the key (external review F2).
+
+    The endpoint is administrator configuration, not a stable engine fact:
+    pointing the language at a different worker URL must miss, never reuse
+    the former endpoint's analysis.
+    """
+    monkeypatch.setenv("DOCUMENT_NLP_BASE_URL", "http://worker-one.test")
+    _stub_nlp(monkeypatch)
+    monkeypatch.setattr(cbm, "booknlp_health_identity", lambda url: _booknlp_worker_identity())
+    di_calls: list[int] = []
+
+    def fake_di(records, **kwargs):
+        di_calls.append(1)
+        analysis = _di_analysis(records, **kwargs)
+        analysis.update(
+            provider="booknlp",
+            provider_version="1.0.8",
+            model_artifacts=_booknlp_worker_identity()["model_artifacts"],
+        )
+        return analysis
+
+    monkeypatch.setattr(cbm, "analyze_document", fake_di)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+    manager._close_stage_cache(first)
+
+    # The language is rerouted to a different worker.
+    monkeypatch.setenv("DOCUMENT_NLP_BASE_URL", "http://worker-two.test")
+    second = _new_build(manager, _rebind_records(records, suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    manager._close_stage_cache(second)
+    assert len(di_calls) == 2, "a changed worker endpoint must not reuse the old layer"
+
+
+def test_fallback_analysis_never_enters_the_preferred_routes_layer(monkeypatch, manager):
+    """F2: a temporary fallback stays out of the BookNLP-route cache.
+
+    With the worker configured but the analysis running through the local
+    spaCy fallback, the result must not publish under the preferred route's
+    key — a later build would reuse it as if the worker had produced it
+    (external review F2). The fallback stays visible in the consuming build
+    (checkpoint and warning, CORE-ID-014); when the worker route resumes,
+    its own analysis publishes and is reused.
+    """
+    monkeypatch.setenv("DOCUMENT_NLP_BASE_URL", "http://booknlp-worker.test")
+    _stub_nlp(monkeypatch)
+    monkeypatch.setattr(cbm, "booknlp_health_identity", lambda url: None)
+    di_calls: list[int] = []
+
+    def fallback_di(records, **kwargs):
+        di_calls.append(1)
+        analysis = _di_analysis(records, **kwargs)
+        analysis.update(
+            provider="spacy",  # the worker was unavailable; the fallback ran
+            warnings=[*(analysis.get("warnings") or []), "BookNLP unavailable: worker down"],
+        )
+        return analysis
+
+    monkeypatch.setattr(cbm, "analyze_document", fallback_di)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+    manager._close_stage_cache(first)
+    assert len(di_calls) == 1
+    checkpoint = manager.repo.load_checkpoint(first, "document_intelligence", {})
+    assert checkpoint.get("provider") == "spacy", "the fallback must stay visible in the build"
+    assert any("BookNLP unavailable" in str(w) for w in checkpoint.get("warnings") or [])
+    key = cbm._di_layer_key(manager.repo.load_records(first), REQUEST, MANIFEST)
+    assert get_stage_store(manager.repo.root).read(key).row is None, (
+        "a fallback analysis must not enter the preferred route's layer"
+    )
+
+    # The worker route resumes: its own analysis publishes and is reused.
+    monkeypatch.setattr(
+        cbm, "booknlp_health_identity", lambda url: _booknlp_worker_identity()
+    )
+
+    def recovered_di(records, **kwargs):
+        di_calls.append(1)
+        analysis = _di_analysis(records, **kwargs)
+        analysis.update(
+            provider="booknlp",
+            provider_version="1.0.8",
+            model_artifacts=_booknlp_worker_identity()["model_artifacts"],
+        )
+        return analysis
+
+    monkeypatch.setattr(cbm, "analyze_document", recovered_di)
+    second = _new_build(manager, _rebind_records(records, suffix="b"))
+    _run(manager, second, manager.repo.load_records(second))
+    manager._close_stage_cache(second)
+    assert len(di_calls) == 2, "the fallback was never reusable: the route recomputed"
+    third = _new_build(manager, _rebind_records(records, suffix="c"))
+    _run(manager, third, manager.repo.load_records(third))
+    manager._close_stage_cache(third)
+    assert len(di_calls) == 2, "the worker's own analysis is now reused"
     """§8 row 14 / DoD: a DI contract bump is a miss for the DI stage only."""
     _stub_di(monkeypatch)
     _stub_nlp(monkeypatch)

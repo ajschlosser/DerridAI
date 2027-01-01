@@ -64,6 +64,7 @@ from ..document_intelligence import (
     DEFAULT_DOCUMENT_NLP_PROVIDER,
     DOCUMENT_INTELLIGENCE_VERSION,
     analyze_document,
+    booknlp_health_identity,
     booknlp_url_for,
     document_text_for_records,
     project_annotations_to_records,
@@ -765,27 +766,65 @@ def _di_locator_digest(records: list[dict[str, Any]]) -> str:
     ).hexdigest()
 
 
-def _di_engine_identity(language: str) -> dict[str, Any]:
-    """The installed language-pack identity the DI analysis runs through (§4.3).
+def _di_route_code(language: str) -> str:
+    """The language code the DI routing decision works with.
 
-    Judgment call: a coarse but stable digest of the engine that would process
-    the document — the spaCy library version and the language's spaCy model
-    name/version, plus whether a BookNLP worker is configured for the language.
-    It captures engine/pack changes (a spaCy upgrade, a model swap, a BookNLP
-    worker installed or removed) without replicating ``analyze_document``'s
-    internal routing, which may diverge in edge cases; the bound identity is the
-    language-pack claim §4.3 asks for, not a routing prediction.
+    Mirrors ``analyze_document``: the installed language code when there is
+    one, otherwise a bare two/three-letter tag (a worker may serve a language
+    no local spaCy model covers).
     """
     code = language_code(language) or ""
-    model = _model_name(code) or ""
     tag = str(language or "").strip().lower().replace("_", "-").split("-")[0]
-    route_code = code or (tag if len(tag) in (2, 3) and tag.isalpha() else "")
+    return code or (tag if len(tag) in (2, 3) and tag.isalpha() else "")
+
+
+def _di_route(language: str, selected_provider: str) -> str:
+    """The engine route the DI analysis runs through for this configuration (§4.3).
+
+    Mirrors ``analyze_document``'s routing decision exactly: an explicit
+    BookNLP request or the default auto routing uses the BookNLP worker when
+    one is configured for the language; everything else runs through the
+    local spaCy engine. The route is part of the bound identity: a fallback
+    analysis must never reuse — or be reused under — the preferred route's
+    layer (external review F2).
+    """
+    route_code = _di_route_code(language)
+    if selected_provider in {"auto", "booknlp"} and route_code and booknlp_url_for(route_code):
+        return "booknlp"
+    return "spacy"
+
+
+def _di_bound_engine_identity(language: str, selected_provider: str) -> dict[str, Any]:
+    """The engine identity the DI key binds (§4.3, external review F2).
+
+    The BookNLP route binds the resolved worker endpoint as a digest: the key
+    must change when the endpoint changes (worker replacement), and the
+    worker's own revision is not guessed into the key — it is verified at
+    install against what the configured worker reports right now, so a
+    version change behind the same endpoint is a visible miss, never a stale
+    install. The spaCy route binds the local engine identity (library
+    version, resolved model pack, and its version). The bound route itself
+    is part of the identity.
+    """
+    route = _di_route(language, selected_provider)
+    if route == "booknlp":
+        url = booknlp_url_for(_di_route_code(language))
+        return {
+            "route": "booknlp",
+            "worker_endpoint": hashlib.sha256(url.encode("utf-8")).hexdigest(),
+        }
+    model = _model_name(_di_route_code(language)) or ""
     return {
+        "route": "spacy",
         "engine_version": _engine_version(),
         "model": model,
         "model_version": _model_version(model),
-        "booknlp_worker_configured": bool(route_code and booknlp_url_for(route_code)),
     }
+
+
+def _di_selected_provider(request: dict[str, Any]) -> str:
+    """The effective document-NLP provider selection for a build request."""
+    return str(request.get("document_nlp_provider") or DEFAULT_DOCUMENT_NLP_PROVIDER)
 
 
 def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manifest: dict[str, Any]) -> str:
@@ -793,13 +832,15 @@ def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manife
 
     Binds the document text digest, the collective per-Record locator digest,
     ``DOCUMENT_INTELLIGENCE_VERSION``, the profile, the selected provider, the
-    ``{include_events, language}`` configuration, and the language-pack identity.
-    The document-context epoch is a build-local staleness signal and is never a
-    key input. Asset identity is deliberately not a key input either: keys are
-    content-addressed by the text/locator digests, so identical bytes still hit
-    (matrix row 2). The analysis's document identity is build-local destination
-    state (§4.7) — it never rides in the payload or layer meta, and the install
-    gate re-stamps it from the consuming build.
+    ``{include_events, language}`` configuration, and the route-aware engine
+    identity (external review F2: the bound route plus the worker endpoint
+    digest or the local pack identity). The document-context epoch is a
+    build-local staleness signal and is never a key input. Asset identity is
+    deliberately not a key input either: keys are content-addressed by the
+    text/locator digests, so identical bytes still hit (matrix row 2). The
+    analysis's document identity is build-local destination state (§4.7) — it
+    never rides in the payload or layer meta, and the install gate re-stamps
+    it from the consuming build.
     """
     text, _spans = document_text_for_records(records)
     language = str(manifest.get("language") or "")
@@ -811,12 +852,12 @@ def _di_layer_key(records: list[dict[str, Any]], request: dict[str, Any], manife
                 "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 "locators": _di_locator_digest(records),
                 "profile": str(request.get("document_intelligence_profile") or "scholarly"),
-                "selected_provider": str(request.get("document_nlp_provider") or DEFAULT_DOCUMENT_NLP_PROVIDER),
+                "selected_provider": _di_selected_provider(request),
                 "configuration": {
                     "include_events": bool(request.get("document_nlp_include_events")),
                     "language": language,
                 },
-                "language_pack": _di_engine_identity(language),
+                "language_pack": _di_bound_engine_identity(language, _di_selected_provider(request)),
             },
             model_identity=None,
             pipeline=None,
@@ -883,6 +924,62 @@ def _di_layer_payload_bytes(analysis: dict[str, Any]) -> bytes:
         key: value for key, value in analysis.items() if key not in _DI_NON_CACHEABLE_FIELDS
     }
     return json.dumps(cacheable, ensure_ascii=False, sort_keys=True).encode("utf-8")
+
+
+def _artifact_digests(artifacts: list[Any]) -> list[tuple[str, str, str]]:
+    """The comparable identity of a model-artifact manifest: role, name, and the bytes' digest."""
+    return sorted(
+        (
+            str(item.get("role") or ""),
+            str(item.get("name") or ""),
+            str(item.get("sha256") or ""),
+        )
+        for item in artifacts
+        if isinstance(item, dict)
+    )
+
+
+def _di_layer_identity_matches(analysis: dict[str, Any], language: str, selected_provider: str) -> bool:
+    """Install-gate identity verification of a consulted DI payload (§4.3, external review F2).
+
+    The payload records the engine that actually produced it: the route
+    (``provider``), the engine revision (``provider_version``), and for
+    BookNLP the model-artifact manifest the analysis ran through. The gate
+    verifies all of them against the current configuration and worker:
+
+    - The recorded route must be the route the key binds. A spaCy fallback
+      answer under a BookNLP-route key is a misattribution, never an install.
+    - For the BookNLP route, the worker answering right now must report the
+      same version and artifact digests the analysis recorded. A worker
+      replaced behind the same endpoint, or one that no longer answers, is a
+      visible miss: the analysis is recomputed, never installed under a
+      stale identity claim. The probe costs one short HTTP GET per hit —
+      proportionate to the whole-document analysis the hit replaces.
+    - A skipped analysis ran no engine; it carries no identity to verify.
+
+    The spaCy route's local engine identity is bound by the key itself
+    (library version, resolved pack, and pack version), so no payload
+    comparison is added: the payload's model naming differs from the key's,
+    and the key change on any pack swap is the guarantee.
+    """
+    executed = str(analysis.get("provider") or "")
+    if not executed:
+        return True  # Skipped: no engine ran, nothing to misattribute.
+    bound_route = _di_route(language, selected_provider)
+    if executed != bound_route:
+        return False
+    if bound_route != "booknlp":
+        return True
+    health = booknlp_health_identity(booknlp_url_for(_di_route_code(language)))
+    if health is None:
+        return False  # The worker cannot establish its identity right now.
+    if str(analysis.get("provider_version") or "") != str(health.get("version") or ""):
+        return False
+    payload_artifacts = analysis.get("model_artifacts")
+    health_artifacts = health.get("model_artifacts")
+    if not isinstance(payload_artifacts, list) or not isinstance(health_artifacts, list):
+        return False
+    return _artifact_digests(payload_artifacts) == _artifact_digests(health_artifacts)
 
 
 def _di_layer_model_identity(language: str) -> ModelIdentity:
@@ -1225,6 +1322,13 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                         context_epoch,
                         current_source_document_id,
                     )
+                    if analysis is not None and not _di_layer_identity_matches(
+                        analysis, language, _di_selected_provider(request)
+                    ):
+                        # The payload's recorded engine identity no longer
+                        # matches the configured route and worker (external
+                        # review F2): a visible miss, never a stale install.
+                        analysis = None
                     if analysis is not None:
                         # The payload passed the install gate: the origin
                         # joins the ledger at acceptance (external review F5).
@@ -1261,10 +1365,23 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # ok/skipped result that is not stale. The install gate re-derives record_spans
             # from the consuming build's Records, so the cached payload carries only the
             # document-level findings (§4.7 destination-state exclusion).
+            #
+            # A temporary fallback stays out of the preferred route's cache
+            # (external review F2): when the configured route is BookNLP but
+            # the analysis ran through the local spaCy engine, publishing it
+            # under the BookNLP-route key would misattribute the answer — a
+            # later build would reuse it as if the worker had produced it.
+            # A skipped analysis ran no engine and carries no route claim.
+            executed_provider = str(analysis.get("provider") or "")
+            route_matches = (
+                not executed_provider
+                or executed_provider == _di_route(language, _di_selected_provider(request))
+            )
             if (
                 not di_from_layer
                 and str(analysis.get("status") or "") in {"ok", "skipped"}
                 and not analysis.get("stale")
+                and route_matches
             ):
                 configuration = analysis.get("configuration") if isinstance(analysis.get("configuration"), dict) else {}
                 self._stage_cache_client(build_id).publish("document_intelligence", [PublishEntry(
@@ -1275,12 +1392,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                         "document_intelligence_version": str(DOCUMENT_INTELLIGENCE_VERSION),
                         "profile": str(analysis.get("profile") or ""),
                         "language": str(configuration.get("language") or ""),
-                        # The engine/pack identity the key bound, recorded at publish:
-                        # the row then discloses which engine and language pack
-                        # produced the analysis without recomputing the key inputs.
-                        # (The BookNLP worker signal is a bool — a documented
-                        # judgment call, external review F5.)
-                        "engine_identity": _di_engine_identity(language),
+                        # The route-aware engine identity the key bound,
+                        # recorded at publish: the row then discloses which
+                        # route and engine produced the analysis without
+                        # recomputing the key inputs (external review F2 —
+                        # the route plus the worker endpoint digest or the
+                        # local pack identity).
+                        "engine_identity": _di_bound_engine_identity(
+                            language, _di_selected_provider(request)
+                        ),
                     },
                     payload=_di_layer_payload_bytes(analysis),
                 )])

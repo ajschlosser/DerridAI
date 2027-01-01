@@ -191,6 +191,38 @@ def _call_booknlp(
     return parsed
 
 
+BOOKNLP_HEALTH_TIMEOUT_SECONDS = 10
+
+
+def booknlp_health_identity(base_url: str) -> dict[str, Any] | None:
+    """The worker's reported identity from ``/health``, or ``None`` when it cannot be established.
+
+    The cross-build DI layer reuses a BookNLP analysis only when the worker
+    that answers right now is the worker that produced it: this reads the
+    configured worker's current version and model-artifact manifest so the
+    install gate can compare them against what the cached analysis recorded
+    (external review F2). Any failure — the worker does not answer, answers
+    with a non-object or identity-less body, times out — returns ``None``:
+    an unestablishable identity is a visible miss, never a silent reuse.
+    The probe is deliberately short: it guards a cache hit, not a build's
+    whole-document analysis.
+    """
+    parsed_base = urlparse(base_url)
+    if parsed_base.scheme not in {"http", "https"} or not parsed_base.hostname:
+        return None
+    url = base_url.rstrip("/") + "/health"
+    request = urllib.request.Request(url, method="GET")  # noqa: S310 - scheme/host validated above
+    try:
+        with urllib.request.urlopen(request, timeout=BOOKNLP_HEALTH_TIMEOUT_SECONDS) as response:  # noqa: S310
+            body = response.read(1_000_000)
+        parsed = json.loads(body.decode("utf-8"))
+    except (OSError, ValueError, urllib.error.URLError, json.JSONDecodeError):
+        return None
+    if not isinstance(parsed, dict) or not str(parsed.get("version") or "").strip():
+        return None
+    return parsed
+
+
 def _spacy_document_annotations(text: str, language: str) -> dict[str, Any]:
     """Fallback whole-document NER.
 
