@@ -1559,6 +1559,11 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                             # (§4.9) and the within-build dependency fingerprint, so a
                             # later pass in THIS build can reuse the materialized
                             # result without consulting the layer again.
+                            # The payload passed the install gate: the origin joins
+                            # the ledger at acceptance (external review F5).
+                            consulted_client.record_install_acceptance(
+                                "metadata_family", consulted
+                            )
                             stage_status[task_name] = "complete"
                             stage_ledger[task_name] = {
                                 **ledger_context,
@@ -1583,10 +1588,19 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                                 # Origin production provenance, disclosed from
                                 # the row itself: it survives the origin
                                 # build's deletion and describes how the
-                                # published answer was produced.
+                                # published answer was produced. The answering
+                                # role and the safe provider/model identifier
+                                # name WHO answered — separately from the
+                                # consumer configuration above, because a
+                                # review-first pipeline makes the escalation
+                                # flag alone ambiguous (external review F5).
                                 "origin_recovery_kind": consulted.meta.get("origin_recovery_kind"),
                                 "origin_recovery_calls": consulted.meta.get("origin_recovery_calls"),
                                 "origin_escalated": consulted.meta.get("origin_escalated"),
+                                "origin_answered_by_role": consulted.meta.get("origin_answered_by_role"),
+                                "origin_answered_by_stage": consulted.meta.get("origin_answered_by_stage"),
+                                "origin_provider": consulted.meta.get("origin_provider"),
+                                "origin_model": consulted.meta.get("origin_model"),
                             }
                             stage_results.append((task_name, cached, None))
                             if stage_callback:
@@ -1729,10 +1743,22 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                         completed_recovery_attempts,
                         recovery_inflight_attempt,
                     )
-                # The final run's stage path decides escalation provenance: the
-                # entry stage alone answered the task; a fallback step means the
-                # review/escalation role produced the result being published.
-                escalated_answer = len(session.identity().get("stages") or []) > 1
+                # The final run's stage path decides answer provenance: the
+                # last step is the role that answered the published task, and
+                # a path longer than one step means a second stage was needed.
+                # The escalation flag alone is ambiguous — a review-first
+                # pipeline lets the fallback be the primary role — so the
+                # answering role and the safe provider/model identifier ride
+                # along, separate from the consumer's own configuration
+                # (external review F5).
+                final_path = session.identity().get("stages") or []
+                escalated_answer = len(final_path) > 1
+                answering_step = final_path[-1] if final_path else {}
+                answering_role = str(answering_step.get("provider_role") or "")
+                answering_stage = str(answering_step.get("stage_id") or "")
+                origin_provider, origin_model = _provider_roles(active_request).get(
+                    answering_role, ("", "")
+                )
                 stage_ledger[task_name] = {
                     **ledger_context,
                     "pipeline": session.identity(),
@@ -1782,6 +1808,10 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                                 "origin_recovery_kind": recovery_kind,
                                 "origin_recovery_calls": recovery_calls,
                                 "origin_escalated": escalated_answer,
+                                "origin_answered_by_role": answering_role,
+                                "origin_answered_by_stage": answering_stage,
+                                "origin_provider": origin_provider,
+                                "origin_model": origin_model,
                             },
                             payload=json.dumps(
                                 result, ensure_ascii=False, sort_keys=True

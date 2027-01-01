@@ -309,6 +309,78 @@ def test_recording_a_rejection_for_a_miss_changes_nothing(tmp_path):
     assert summary["invalidation_reasons"] == {"missing": 1}  # no rejection added
 
 
+def test_origin_is_recorded_at_acceptance_never_at_consultation(tmp_path):
+    """F5: the origin ledger discloses the layers the build actually used.
+
+    Consultation used to record the origin before installation, so a
+    rejected hit left an origin entry standing with zero accepted hits —
+    the ledger claimed a reuse that never happened, and a later flush by
+    key could even attribute the rejected row's access to its replacement.
+    The origin is now recorded at install acceptance: a rejected consult
+    leaves no trace, and an accepted one discloses the origin.
+    """
+    store = _store(tmp_path)
+    client = _client(store)
+
+    store.publish_batch([_entry("k-origin-rejected", payload=b'{"unusable": true}')])
+    consulted = client.consult("boundary", "k-origin-rejected")
+    assert consulted.hit
+    client.record_install_rejection("boundary", "k-origin-rejected", consulted)
+
+    summary = client.summary()["stages"]["boundary"]
+    assert summary["hits"] == 0
+    assert summary["origins"] == [], (
+        "a rejected consult left an origin entry with no accepted hit"
+    )
+
+    # An accepted consultation records its origin at acceptance.
+    store.publish_batch([_entry("k-origin-accepted", payload=b'{"valid": true}')])
+    accepted = client.consult("boundary", "k-origin-accepted")
+    assert accepted.hit
+    client.record_install_acceptance("boundary", accepted)
+    summary = client.summary()["stages"]["boundary"]
+    assert [origin["build_id"] for origin in summary["origins"]] == ["build-a"]
+
+
+def test_access_flush_never_attributed_to_a_replacement_row(tmp_path):
+    """F5: the access ledger is scoped to the row the consultation observed.
+
+    The rejected row's pending access used to flush by layer key alone, so
+    a valid replacement published in the meantime absorbed an access it
+    never saw — its LRU bookkeeping described a reuse that never happened.
+    The ledger now carries the observed row's creation time and the flush
+    compares it; a genuine accepted access still reaches its own row.
+    """
+    store = _store(tmp_path)
+    client = _client(store)
+    store.publish_batch([_entry("k-access-scope", payload=b'{"bad": true}')])
+
+    consulted = client.consult("boundary", "k-access-scope")
+    assert consulted.hit
+    client.record_install_rejection("boundary", "k-access-scope", consulted)
+    # The invalidation removed the observed row; a valid publisher replaced it.
+    store.publish_batch([_entry("k-access-scope", payload=b'{"valid": true}')])
+
+    def row_state():
+        with sqlite3.connect(store.database_path) as connection:
+            return connection.execute(
+                "SELECT last_accessed FROM stage_layers WHERE layer_key = ?",
+                ("k-access-scope",),
+            ).fetchone()
+
+    before = row_state()[0]
+    client.flush_access()
+    assert row_state()[0] == before, (
+        "the replacement row absorbed the rejected row's pending access"
+    )
+
+    # The positive control: an accepted access still reaches its own row.
+    accepted = client.consult("boundary", "k-access-scope")
+    assert accepted.hit
+    client.flush_access()
+    assert row_state()[0] != before, "an accepted access never reached its observed row"
+
+
 def test_merge_stage_cache_summaries_accumulates_a_later_runs_counters():
     """§4.9: a build's block describes TOTAL participation across its runs.
 

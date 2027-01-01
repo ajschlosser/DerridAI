@@ -806,3 +806,121 @@ def test_publish_records_escalation_provenance(monkeypatch, manager, traces):
     assert row.meta["origin_escalated"] is True
     assert row.meta["origin_recovery_kind"] is None
     assert row.meta["origin_recovery_calls"] == 0
+
+
+def test_publish_records_the_answering_role_for_a_direct_answer(monkeypatch, manager, traces):
+    """F5: the origin identity names the role that answered.
+
+    A direct primary answer discloses the primary role and the safe provider/
+    model identifier — carried separately from the consumer configuration a
+    reusing build's ledger context already holds.
+    """
+    record = _record()
+    _stub(monkeypatch, {"primary-model": [REPLY]})
+    first = _build(manager)
+    _run(manager, record, REQUEST, _tasks("discourse"), first)
+    manager._close_stage_cache(first)
+    row = get_stage_store(manager.repo.root).read(_family_key(record, REQUEST)).row
+    assert row is not None
+    assert row.meta["origin_escalated"] is False
+    assert row.meta["origin_answered_by_role"] == "primary"
+    assert row.meta["origin_provider"] == "ollama"
+    assert row.meta["origin_model"] == "primary-model"
+
+
+def test_publish_records_the_answering_role_for_an_escalated_answer(monkeypatch, manager, traces):
+    """F5: an escalated answer discloses the review role that produced it."""
+    record = _record()
+    review_request = {**REQUEST, "_review_provider": {"provider": "ollama", "model": "review-model"}}
+    _stub(monkeypatch, {
+        "primary-model": [RuntimeError("the primary provider exploded")],
+        "review-model": [REPLY],
+    })
+    first = _build(manager)
+    _run(manager, record, review_request, _tasks("discourse"), first)
+    manager._close_stage_cache(first)
+    row = get_stage_store(manager.repo.root).read(_family_key(record, review_request)).row
+    assert row is not None
+    assert row.meta["origin_escalated"] is True
+    assert row.meta["origin_answered_by_role"] == "review"
+    assert row.meta["origin_provider"] == "ollama"
+    assert row.meta["origin_model"] == "review-model"
+
+
+def test_review_first_pipeline_discloses_the_answering_role(monkeypatch, manager, traces):
+    """F5: a review-first pipeline's direct answer names the review role.
+
+    The pipeline compile rule only requires the two roles to differ, so a
+    review-first configuration is legal: one step answers, the escalation
+    flag stays False, yet the answer came from the review role. The flag
+    alone cannot identify the responder; the role field can (external
+    review F5).
+    """
+    record = _record()
+    review_request = {**REQUEST, "_review_provider": {"provider": "ollama", "model": "review-model"}}
+    source = built_in_pipeline("corpus.metadata_enrichment.current", 2)
+    pipeline = source.model_copy(deep=True)
+    role_swap = {"primary": "review", "review": "primary"}
+    for stage in pipeline.stages:
+        stage.config = {
+            **stage.config,
+            "provider_role": role_swap[str(stage.config.get("provider_role") or "")],
+        }
+    pipeline = pipeline.model_copy(update={
+        "pipeline_id": "corpus.metadata_enrichment.review-first", "built_in": False,
+    })
+    monkeypatch.setattr(
+        manager_module.pipeline_manager,
+        "resolve",
+        lambda _feature: {
+            "pipeline": pipeline.model_dump(mode="json"),
+            "pipeline_hash": pipeline_hash(pipeline),
+        },
+    )
+    first = _build(manager)
+    calls = _stub(monkeypatch, {"review-model": [REPLY]})
+    _run(manager, record, review_request, _tasks("discourse"), first)
+    assert [call["model"] for call in calls] == ["review-model"]  # the entry role answered
+    manager._close_stage_cache(first)
+    row = get_stage_store(manager.repo.root).read(_family_key(record, review_request)).row
+    assert row is not None
+    assert row.meta["origin_escalated"] is False  # one step answered...
+    assert row.meta["origin_answered_by_role"] == "review"  # ...but it was the review role
+    assert row.meta["origin_provider"] == "ollama"
+    assert row.meta["origin_model"] == "review-model"
+
+
+def test_reuse_after_origin_deletion_discloses_the_answering_identity(monkeypatch, manager, traces):
+    """F5: the origin identity survives the origin build's deletion.
+
+    A later build reuses the row after the origin's workspace is gone: the
+    reuse ledger entry still names the role and the safe provider/model
+    identifier that produced the published answer — disclosed from the row
+    itself — and keeps them separate from the consumer's own configuration.
+    """
+    record = _record()
+    review_request = {**REQUEST, "_review_provider": {"provider": "ollama", "model": "review-model"}}
+    _stub(monkeypatch, {
+        "primary-model": [RuntimeError("the primary provider exploded")],
+        "review-model": [REPLY],
+    })
+    first = _build(manager)
+    _run(manager, record, review_request, _tasks("discourse"), first)
+    manager._close_stage_cache(first)
+    manager.repo.delete_build_files(first)
+
+    second = _build(manager)
+    quiet = _stub(monkeypatch, {})
+    reused = _record("r2")
+    _run(manager, reused, review_request, _tasks("discourse"), second)
+    assert quiet == []  # the layer served the family; no provider call at all
+    entry = reused["metadata_execution_ledger"]["discourse"]
+    assert entry["reuse_origin_build_id"] == first
+    assert entry["origin_escalated"] is True
+    assert entry["origin_answered_by_role"] == "review"
+    assert entry["origin_provider"] == "ollama"
+    assert entry["origin_model"] == "review-model"
+    # The ledger context still describes the consumer's configuration —
+    # the origin identity is carried separately (external review F5).
+    assert entry["provider"] == "ollama"
+    assert entry["model"] == "primary-model"

@@ -1145,6 +1145,10 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     else None
                 )
                 if cached is not None:
+                    # The payload passed the install gate: this build really
+                    # reused the layer, so the origin joins the ledger
+                    # (external review F5).
+                    nlp_layer_client.record_install_acceptance("nlp_annotations", consulted)
                     record["nlp_candidates"] = cached
                     annotation_results.append(cached)
                 else:
@@ -1221,6 +1225,10 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                         context_epoch,
                         current_source_document_id,
                     )
+                    if analysis is not None:
+                        # The payload passed the install gate: the origin
+                        # joins the ledger at acceptance (external review F5).
+                        di_client.record_install_acceptance("document_intelligence", consulted)
                     if analysis is None:
                         di_client.record_install_rejection("document_intelligence", di_layer_key, consulted)
                         self._append_warning(
@@ -3058,6 +3066,9 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             if consulted.hit:
                 cached = _manifest_layer_payload(consulted.payload or b"")
                 if cached is not None:
+                    # The payload passed the install gate: the origin joins
+                    # the ledger at acceptance (external review F5).
+                    manifest_client.record_install_acceptance("document_manifest", consulted)
                     result = cached
                 else:
                     manifest_client.record_install_rejection("document_manifest", layer_key, consulted)

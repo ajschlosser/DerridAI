@@ -685,7 +685,7 @@ class StageCacheStore:
         self._lock = threading.Lock()
         # build_id -> {layer_key -> last-accessed timestamp}, flushed in batches
         # at stage boundaries and on build end (§6 approximate LRU).
-        self._access_ledger: dict[str, dict[str, str]] = {}
+        self._access_ledger: dict[str, dict[str, tuple[str, str | None]]] = {}
 
     @property
     def directory(self) -> Path:
@@ -1095,12 +1095,23 @@ class StageCacheStore:
             ) from exc
 
     def record_access(
-        self, build_id: str, layer_key: str, *, accessed_at: str | None = None
+        self,
+        build_id: str,
+        layer_key: str,
+        *,
+        accessed_at: str | None = None,
+        row_created_at: str | None = None,
     ) -> None:
-        """Note one access in the in-memory ledger. No store write happens here (§6)."""
+        """Note one access in the in-memory ledger. No store write happens here (§6).
+
+        ``row_created_at`` scopes the access to the observed row: the ledger
+        records which publication the consultation saw, so a flush cannot
+        attribute the access to a different row that replaced it in the
+        meantime (external review F5).
+        """
         with self._lock:
             self._access_ledger.setdefault(build_id, {})[layer_key] = (
-                accessed_at or iso_now()
+                accessed_at or iso_now(), row_created_at
             )
 
     def flush_access(self, build_id: str) -> int:
@@ -1108,7 +1119,10 @@ class StageCacheStore:
 
         A flush whose target row was concurrently evicted is a silent 0-row
         no-op: the access is lost, so the row may be evicted despite recent
-        access. That is the accepted consequence of approximate LRU, not a
+        access. A row-scoped access whose row was replaced (its creation time
+        moved) is a 0-row no-op for the same reason — the replacement is a
+        different publication and must not absorb an access it never saw.
+        Both are the accepted consequence of approximate LRU, not a
         correctness issue (§6).
         """
         with self._lock:
@@ -1121,11 +1135,18 @@ class StageCacheStore:
         try:
             with self._connect() as connection:
                 with connection:
-                    for layer_key, accessed_at in pending.items():
-                        cursor = connection.execute(
-                            "UPDATE stage_layers SET last_accessed = ? WHERE layer_key = ?",
-                            (accessed_at, layer_key),
-                        )
+                    for layer_key, (accessed_at, row_created_at) in pending.items():
+                        if row_created_at:
+                            cursor = connection.execute(
+                                "UPDATE stage_layers SET last_accessed = ? "
+                                "WHERE layer_key = ? AND created_at = ?",
+                                (accessed_at, layer_key, row_created_at),
+                            )
+                        else:
+                            cursor = connection.execute(
+                                "UPDATE stage_layers SET last_accessed = ? WHERE layer_key = ?",
+                                (accessed_at, layer_key),
+                            )
                         updated += cursor.rowcount
         except sqlite3.Error as exc:
             raise StageCacheError(
@@ -1369,15 +1390,19 @@ class StageCacheClient:
             return ConsultResult(
                 hit=False, reason=MISS_REASON_MODEL_IDENTITY, key_digest=key_digest
             )
-        self._store.record_access(self._build_id, layer_key)
+        # The access is scoped to the observed row (its creation time), so a
+        # replacement row cannot absorb it at flush (external review F5). The
+        # origin is NOT recorded here: a consulted hit whose payload the
+        # install gate rejects was never reused, and the origin list must
+        # disclose builds whose layers the build actually used. Acceptance
+        # recording rides ``record_install_acceptance`` at each consult site.
+        self._store.record_access(self._build_id, layer_key, row_created_at=row.created_at)
         with self._lock:
             counters.hits += 1
             counters.identity_strengths[strength] = (
                 counters.identity_strengths.get(strength, 0) + 1
             )
             self._remember_key(counters, key_digest)
-            if row.origin_build_id:
-                self._remember_origin(counters, row.origin_build_id, row.created_at)
         return ConsultResult(
             hit=True,
             payload=row.payload,
@@ -1425,6 +1450,24 @@ class StageCacheClient:
             )
         except StageCacheError as exc:
             self._warn_failure(stage, "invalidation", str(exc), consulted.key_digest)
+
+    def record_install_acceptance(self, stage: str, consulted: ConsultResult) -> None:
+        """Record a consulted hit whose payload passed the install gate.
+
+        The origin ledger discloses the builds whose layers this build
+        actually used, so the origin is recorded at acceptance — not at
+        consultation, where the payload's fate is still unknown (external
+        review F5). A miss, or a hit with no origin, records nothing; this
+        never raises and never changes the hit/miss counts (they were
+        decided at consultation and at rejection).
+        """
+        if not consulted.hit or not consulted.origin_build_id or not consulted.published_at:
+            return
+        counters = self._counters(stage)
+        with self._lock:
+            self._remember_origin(
+                counters, consulted.origin_build_id, consulted.published_at
+            )
 
     def publish(self, stage: str, entries: list[PublishEntry]) -> list[PublishResult]:
         """Publish one stage pass's validated results (first-valid-publisher-wins).

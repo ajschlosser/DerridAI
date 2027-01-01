@@ -413,6 +413,9 @@ class BuildSegmentationExecutionMixin:
                 f"validation; the transition was re-asked (key digest {(result.key_digest or '')[:12]}).",
             )
             return None
+        # The payload passed the install gate: the origin joins the ledger at
+        # acceptance (external review F5).
+        client.record_install_acceptance("boundary", result)
         return pair
 
 
