@@ -281,6 +281,7 @@ from .stage_cache import (
     StageCacheClient,
     build_layer_key,
     get_stage_store,
+    merge_stage_cache_summaries,
     tag_model_identity,
 )
 
@@ -2497,6 +2498,12 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         are unaffected. The block is operational telemetry — it never enters
         Records or publication payloads (PUB-ID-004).
 
+        The fold is cumulative: a build can participate in the cache across
+        more than one run (resume, hands-free mode, metadata reruns each close
+        at their terminal boundary), and the block describes the build's TOTAL
+        participation — a later run's summary merges into the earlier one
+        instead of replacing it (external review F9).
+
         The close never raises (F07): it runs while unwinding the terminal
         write, where an optional cache-telemetry failure — or a build deleted
         while its client was still alive — must not surface as a failed or
@@ -2509,7 +2516,8 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             return
         try:
             client.flush_access()
-            self._update(build_id, stage_cache=client.summary())
+            existing = self.repo.get_build(build_id).get("stage_cache")
+            self._update(build_id, stage_cache=merge_stage_cache_summaries(existing, client.summary()))
         except Exception:
             logger.warning(
                 "stage-cache close for build %s failed; the build state stands",

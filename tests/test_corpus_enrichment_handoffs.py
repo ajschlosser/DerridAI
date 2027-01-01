@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from app.corpus import corpus_builder as cb
 from app.corpus import corpus_enrichment_reruns as reruns
+from app.corpus import stage_cache as sc
 from app.corpus.corpus_pipeline import BuildScope
 from app.field_assertions import (
     create_human_assertion,
@@ -1228,3 +1229,64 @@ def test_terminal_summary_write_does_not_clobber_a_concurrent_record_checkpoint(
         assert "terminal checkpoint failure" in str(persisted_operation.get("error"))
     if operation == "retry" and outcome == "cancelled":
         assert "cancelled" in str(persisted_operation.get("error")).lower()
+
+
+def _f9_probe_entry():
+    """A valid layer entry whose publication moves the build's stage-cache counters."""
+    return sc.PublishEntry(
+        layer_key="f9-release-probe",
+        stage="metadata_family",
+        model_identity=sc.tag_model_identity("metadata-family", None, "f9-probe"),
+        meta={},
+        payload=b"{}",
+    )
+
+
+def test_rerun_worker_releases_its_stage_cache_client(prepared, monkeypatch):
+    """F9: a post-build rerun chain re-registers the build's stage-cache client.
+
+    The main build closed its client at the terminal boundary; the chain's
+    pass machinery touches the cache again (the family layer publish does
+    exactly this). The chain's own terminal boundary must fold the
+    participation into the build's cumulative block and release the client,
+    so the registry holds only in-flight builds.
+    """
+    repo, bid, manager = prepared
+
+    def pass_with_cache_activity(*args, **kwargs):
+        manager._stage_cache_client(bid).publish("metadata_family", [_f9_probe_entry()])
+        return {}
+
+    monkeypatch.setattr(manager, "_run_enrichment_pass", pass_with_cache_activity)
+    monkeypatch.setattr(manager, "_share_generalizable_learning", lambda _: None)
+
+    manager._metadata_enrichment_rerun_worker(bid, {}, "f9-rerun", "all", [], 1)
+
+    assert bid not in manager._stage_cache_clients, "the rerun chain leaked its stage-cache client"
+    block = repo.get_build(bid).get("stage_cache") or {}
+    published = (block.get("stages", {}).get("metadata_family", {}) or {}).get("published")
+    assert published == 1, "the rerun's cache participation was never folded"
+
+
+def test_retry_worker_releases_its_stage_cache_client(prepared, monkeypatch):
+    """F9: the same release boundary covers the metadata retry worker.
+
+    A retry over real targets enriches each record (the family machinery
+    publishes through the stage cache); the worker's terminal boundary must
+    fold and release even when the retry runs over a build the main pass
+    already closed.
+    """
+    repo, bid, manager = prepared
+
+    def enrich_with_cache_activity(record, *args, **kwargs):
+        manager._stage_cache_client(bid).publish("metadata_family", [_f9_probe_entry()])
+        return dict(record)
+
+    monkeypatch.setattr(manager, "_enrich_record", enrich_with_cache_activity)
+
+    manager._retry_metadata_worker(bid, {}, "f9-retry", [0], {"r1": ["speaker"]})
+
+    assert bid not in manager._stage_cache_clients, "the retry worker leaked its stage-cache client"
+    block = repo.get_build(bid).get("stage_cache") or {}
+    published = (block.get("stages", {}).get("metadata_family", {}) or {}).get("published")
+    assert published == 1, "the retry's cache participation was never folded"

@@ -701,3 +701,46 @@ def test_nlp_install_gate_rejection_recomputes_and_replaces(monkeypatch, manager
     assert block["published"] == 1  # the recomputed candidates replaced the row
     warnings = " ".join(str(w) for w in manager.repo.get_build(second).get("warnings") or [])
     assert "install-gate" in warnings
+
+
+def test_close_folds_cumulatively_across_runs_and_releases_the_client(monkeypatch, manager):
+    """F9: a build's stage_cache block describes TOTAL participation across its runs.
+
+    Phase 1 publishes and closes. Phase 2 re-registers the client (as a
+    resume, hands-free run, or rerun would after the terminal close),
+    consults the published layer, publishes a probe, and closes again: the
+    second fold merges into the first block instead of replacing it, and
+    the registry ends holding no client for the finished build.
+    """
+    _stub_di(monkeypatch)
+    _stub_nlp(monkeypatch)
+    records = [ready_record("r1", "b1"), ready_record("r2", "b2")]
+    first = _new_build(manager, records)
+    _run(manager, first, manager.repo.load_records(first))
+    manager._close_stage_cache(first)
+    block1 = _stage_block(manager, first, "document_intelligence")
+    assert block1 is not None and block1["published"] == 1
+    nlp1 = _stage_block(manager, first, "nlp_annotations")
+    assert nlp1 is not None and nlp1["published"] == 2
+
+    # Phase 2: a later run re-registers, consults, and publishes a probe.
+    client = manager._stage_cache_client(first)
+    listing = get_stage_store(manager.repo.root).listing()
+    di_row = next(row for row in listing if row.stage == "document_intelligence")
+    assert client.consult("document_intelligence", di_row.layer_key).hit
+    client.publish("nlp_annotations", [sc.PublishEntry(
+        layer_key="f9-merge-probe",
+        stage="nlp_annotations",
+        model_identity=cbm._nlp_layer_model_identity("en"),
+        meta={},
+        payload=b"{}",
+    )])
+    manager._close_stage_cache(first)
+
+    assert first not in manager._stage_cache_clients  # the registry is released
+    block2 = manager.repo.get_build(first).get("stage_cache", {})
+    di2 = block2["stages"]["document_intelligence"]
+    assert di2["hits"] == 1  # the phase-2 consult folded in
+    assert di2["published"] == 1  # phase 1's publication survived the merge
+    nlp2 = block2["stages"]["nlp_annotations"]
+    assert nlp2["published"] == 3  # phase 1's two + the phase-2 probe

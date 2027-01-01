@@ -428,3 +428,27 @@ def test_rerun_without_concurrency_still_applies_the_full_result(tmp_path: Path,
     assert updated["metadata_stage_status"]["indexing"] == "complete"
     assert updated["text"] == "Derrida discusses hospitality."
     assert updated["record_revision"] == 2, "the applied rerun moves the record revision"
+
+
+def test_rerun_metadata_releases_its_stage_cache_client(tmp_path: Path, monkeypatch):
+    """F9: a single-record rerun on a finished build re-registers the stage-cache client.
+
+    The family execution publishes the fresh proposal through the build's
+    client; after the build's terminal close dropped it, this call's terminal
+    boundary must fold the participation into the build's cumulative block
+    and release the client, so the registry holds only in-flight builds.
+    """
+    repo, build = install_review_build(tmp_path, {"text": "Derrida discusses hospitality."})
+    build_id = build["build_id"]
+    manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
+
+    def fake(_request, prompt, *, response_model, max_tokens, schema_name, build_id="", **_kwargs):
+        return _stub_metadata()
+
+    monkeypatch.setattr(manager, "_chat_json", fake)
+    manager.rerun_metadata(build_id, "r1", {"provider": "ollama", "model": "test", "families": ["discourse"]})
+
+    assert build_id not in manager._stage_cache_clients, "the rerun leaked its stage-cache client"
+    block = repo.get_build(build_id).get("stage_cache") or {}
+    published = (block.get("stages", {}).get("metadata_family", {}) or {}).get("published")
+    assert published == 1, "the rerun's cache participation was never folded"

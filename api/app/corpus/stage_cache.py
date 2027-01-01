@@ -538,6 +538,117 @@ def reuse_disclosure(result: ConsultResult) -> dict[str, Any]:
     return disclosure
 
 
+def merge_stage_cache_summaries(existing: Any, incoming: dict[str, Any]) -> dict[str, Any]:
+    """Fold one run's summary into the build's previously folded summary (§4.9).
+
+    A build can participate in the stage cache across more than one run: a
+    resumed build, hands-free mode, and metadata reruns each close at their
+    terminal boundary. The build's ``stage_cache`` block describes the build's
+    TOTAL participation, so a later close merges into the earlier block instead
+    of replacing it: counters and per-class aggregates sum, and bounded lists
+    concatenate with deduplication under the same caps the client enforces.
+    A missing or malformed earlier block degrades to the incoming summary —
+    the block is disposable telemetry, never reinterpreted or migrated.
+    """
+    if not isinstance(existing, dict):
+        return incoming
+    old_stages = existing.get("stages") if isinstance(existing.get("stages"), dict) else {}
+    new_stages = incoming.get("stages") if isinstance(incoming.get("stages"), dict) else {}
+    merged_stages: dict[str, Any] = {}
+    for stage in sorted(set(old_stages) | set(new_stages)):
+        old = old_stages.get(stage)
+        new = new_stages.get(stage)
+        old = old if isinstance(old, dict) else {}
+        new = new if isinstance(new, dict) else {}
+        merged_stages[stage] = {
+            **{
+                counter: _count_value(old.get(counter)) + _count_value(new.get(counter))
+                for counter in ("hits", "misses", "bypassed", "published", "publication_skipped")
+            },
+            "invalidation_reasons": _merge_count_mapping(
+                old.get("invalidation_reasons"), new.get("invalidation_reasons")
+            ),
+            "identity_strengths": _merge_count_mapping(
+                old.get("identity_strengths"), new.get("identity_strengths")
+            ),
+            "layer_key_digests": _merge_bounded(
+                old.get("layer_key_digests"), new.get("layer_key_digests"), MAX_REPORTED_KEYS
+            ),
+            "origins": _merge_bounded(old.get("origins"), new.get("origins"), MAX_REPORTED_ORIGINS),
+            "failure_warnings": _merge_failure_warnings(
+                old.get("failure_warnings"), new.get("failure_warnings")
+            ),
+        }
+    return {"policy": incoming.get("policy"), "stages": merged_stages}
+
+
+def _count_value(value: Any) -> int:
+    """One counter value from a folded block; anything malformed counts as zero."""
+    return value if isinstance(value, int) else 0
+
+
+def _merge_count_mapping(old: Any, new: Any) -> dict[str, int]:
+    """Sum two per-key count mappings (invalidation reasons, identity strengths)."""
+    merged: dict[str, int] = {}
+    for mapping in (old, new):
+        if not isinstance(mapping, dict):
+            continue
+        for key, value in mapping.items():
+            if isinstance(key, str):
+                merged[key] = merged.get(key, 0) + (value if isinstance(value, int) else 0)
+    return merged
+
+
+def _merge_bounded(old: Any, new: Any, cap: int) -> list[Any]:
+    """Concatenate two bounded lists, deduplicating and keeping the newest entries.
+
+    The client keeps the most recent ``cap`` entries (oldest dropped on
+    overflow); a merge keeps the same window across both runs — oldest first,
+    duplicates removed, the tail beyond the cap dropped.
+    """
+    merged: list[Any] = []
+    for values in (old, new):
+        if not isinstance(values, list):
+            continue
+        for value in values:
+            if value not in merged:
+                merged.append(value)
+    return merged[-cap:] if cap > 0 else merged
+
+
+def _merge_failure_warnings(old: Any, new: Any) -> list[dict[str, Any]]:
+    """Sum two runs' failure-warning aggregates by failure class.
+
+    The channel aggregates exact counts per class with a bounded set of
+    representative key digests; the merge keeps that shape — counts sum, the
+    representative sets union under the client's sample cap, classes sorted.
+    """
+    merged: dict[str, dict[str, Any]] = {}
+    for warnings in (old, new):
+        if not isinstance(warnings, list):
+            continue
+        for entry in warnings:
+            if not isinstance(entry, dict):
+                continue
+            failure_class = str(entry.get("failure_class") or "")
+            if not failure_class:
+                continue
+            aggregate = merged.setdefault(
+                failure_class,
+                {"failure_class": failure_class, "count": 0, "representative_keys": []},
+            )
+            aggregate["count"] += _count_value(entry.get("count"))
+            keys = entry.get("representative_keys")
+            if isinstance(keys, list):
+                for key in keys:
+                    if (
+                        key not in aggregate["representative_keys"]
+                        and len(aggregate["representative_keys"]) < FAILURE_WARNING_SAMPLES
+                    ):
+                        aggregate["representative_keys"].append(key)
+    return [merged[failure_class] for failure_class in sorted(merged)]
+
+
 class StageCacheError(RuntimeError):
     """An operational cache failure. Callers degrade to a miss; builds never fail on it."""
 

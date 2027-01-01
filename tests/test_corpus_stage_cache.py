@@ -309,6 +309,85 @@ def test_recording_a_rejection_for_a_miss_changes_nothing(tmp_path):
     assert summary["invalidation_reasons"] == {"missing": 1}  # no rejection added
 
 
+def test_merge_stage_cache_summaries_accumulates_a_later_runs_counters():
+    """§4.9: a build's block describes TOTAL participation across its runs.
+
+    A resumed build, hands-free mode, or a metadata rerun closes at its
+    terminal boundary; the later summary merges into the earlier one —
+    counters and per-class aggregates sum, bounded lists deduplicate under
+    the store's caps with the most recent entries surviving, and a new
+    stage joins the union.
+    """
+    existing = {
+        "policy": "reuse",
+        "stages": {
+            "boundary": {
+                "hits": 3, "misses": 1, "bypassed": 0, "published": 2, "publication_skipped": 0,
+                "invalidation_reasons": {"missing": 1},
+                "layer_key_digests": ["a" * 16, "b" * 16],
+                "origins": [{"build_id": "b1", "published_at": "t1"}],
+                "identity_strengths": {"digest": 3},
+                "failure_warnings": [
+                    {"failure_class": "StoreUnavailable", "count": 2, "representative_keys": ["k1"]}
+                ],
+            },
+        },
+    }
+    incoming = {
+        "policy": "reuse",
+        "stages": {
+            "boundary": {
+                "hits": 1, "misses": 0, "bypassed": 0, "published": 1, "publication_skipped": 0,
+                "invalidation_reasons": {"install_gate_rejected": 1},
+                "layer_key_digests": ["b" * 16, "c" * 16],
+                "origins": [
+                    {"build_id": "b1", "published_at": "t1"}, {"build_id": "b2", "published_at": "t2"},
+                ],
+                "identity_strengths": {"label": 1},
+                "failure_warnings": [
+                    {"failure_class": "StoreUnavailable", "count": 1, "representative_keys": ["k1", "k2"]}
+                ],
+            },
+            "nlp_annotations": {
+                "hits": 0, "misses": 2, "bypassed": 0, "published": 2, "publication_skipped": 0,
+                "invalidation_reasons": {}, "layer_key_digests": [], "origins": [],
+                "identity_strengths": {}, "failure_warnings": [],
+            },
+        },
+    }
+    merged = sc.merge_stage_cache_summaries(existing, incoming)
+    boundary = merged["stages"]["boundary"]
+    assert boundary["hits"] == 4 and boundary["misses"] == 1 and boundary["published"] == 3
+    assert boundary["invalidation_reasons"] == {"missing": 1, "install_gate_rejected": 1}
+    assert boundary["identity_strengths"] == {"digest": 3, "label": 1}
+    assert boundary["layer_key_digests"] == ["a" * 16, "b" * 16, "c" * 16]
+    assert boundary["origins"] == [
+        {"build_id": "b1", "published_at": "t1"}, {"build_id": "b2", "published_at": "t2"},
+    ]
+    assert boundary["failure_warnings"] == [
+        {"failure_class": "StoreUnavailable", "count": 3, "representative_keys": ["k1", "k2"]}
+    ]
+    assert merged["stages"]["nlp_annotations"]["misses"] == 2  # a new stage joins
+
+
+def test_merge_stage_cache_summaries_bounds_the_merged_lists():
+    """The merged bounded lists keep the store's cap, most recent entries last."""
+    existing = {"stages": {"boundary": {"layer_key_digests": [f"{i:016x}" for i in range(30)], "origins": []}}}
+    incoming = {"stages": {"boundary": {"layer_key_digests": [f"{i:016x}" for i in range(20, 40)], "origins": []}}}
+    merged = sc.merge_stage_cache_summaries(existing, incoming)["stages"]["boundary"]
+    assert len(merged["layer_key_digests"]) == sc.MAX_REPORTED_KEYS
+    assert merged["layer_key_digests"][-1] == f"{39:016x}"
+
+
+def test_merge_stage_cache_summaries_degrades_a_missing_or_malformed_earlier_block():
+    """Disposable telemetry: the fold never fails on a malformed earlier block."""
+    incoming = {"policy": "reuse", "stages": {"boundary": {"hits": 1}}}
+    assert sc.merge_stage_cache_summaries(None, incoming) == incoming
+    merged = sc.merge_stage_cache_summaries({"stages": "not-a-dict"}, incoming)
+    assert merged["stages"]["boundary"]["hits"] == 1
+    assert merged["stages"]["boundary"]["misses"] == 0  # the shape is completed, not grafted
+
+
 def test_a_scratch_build_bypasses_reads_and_still_publishes(tmp_path):
     """Scratch means 'recompute my results now': no reads for the build's lifetime, publication unchanged (decision 2)."""
     store = _store(tmp_path)

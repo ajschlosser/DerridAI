@@ -190,6 +190,7 @@ class EnrichmentRerunsMixin:
         def _cancelled(self, build_id: str) -> bool: ...
         def _update(self, build_id: str, **changes: Any) -> dict[str, Any]: ...
         def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool: ...
+        def _close_stage_cache(self, build_id: str) -> None: ...
         def _rewrite_and_validate(self, build_id: str, records: list[dict[str, Any]], *, persist_records: bool = True) -> dict[str, Any]: ...
         def _reconcile_and_validate(self, build_id: str) -> dict[str, Any]: ...
         def _bounded_review_delta(self, build_id: str, mutate: Callable[[list[dict[str, Any]]], None]) -> dict[str, Any]: ...
@@ -420,6 +421,13 @@ class EnrichmentRerunsMixin:
                 build["warnings"] = warnings[-200:]
                 self._refresh_workflow_fields(build)
                 self.repo.save_build(build)
+        finally:
+            # The retry run's stage-cache participation ends here (§4.9):
+            # flush its access ledger, fold its counters into the build's
+            # cumulative block, and release the client so the registry holds
+            # only in-flight builds (external review F9). The close never
+            # raises; a failed terminal write above still gets its release.
+            self._close_stage_cache(build_id)
 
 
     def rerun_metadata_enrichment(self, build_id: str, request: dict[str, Any]) -> dict[str, Any]:
@@ -1044,6 +1052,13 @@ class EnrichmentRerunsMixin:
                 build.update({"metadata_operation": op, "status": "awaiting_review", "stage": "review", "cancel_requested": False})
                 self._cancel.discard(build_id)
                 self.repo.save_build(build)
+        finally:
+            # The rerun chain's stage-cache participation ends here (§4.9):
+            # flush its access ledger, fold its counters into the build's
+            # cumulative block, and release the client so the registry holds
+            # only in-flight builds (external review F9). The close never
+            # raises; a failed terminal write above still gets its release.
+            self._close_stage_cache(build_id)
 
 
     def _defer_rerun_to_active_work(
@@ -1164,42 +1179,50 @@ class EnrichmentRerunsMixin:
         # only the rerun's own delta, so only that record is committed. It runs
         # WITHOUT the manager lock so concurrent family workers can take it and
         # unrelated manager operations can proceed while the provider waits.
-        self._enrich_record(
-            target,
-            build.get("manifest") or {},
-            rerun_request,
-            previous_text=str(records[index - 1].get("text") or "") if index > 0 else "",
-            next_text=str(records[index + 1].get("text") or "") if index + 1 < len(records) else "",
-            build_id=build_id,
-        )
+        # The rerun's stage-cache participation ends here too (§4.9): whatever
+        # the outcome — applied, deferred, or raised — the client this call may
+        # have re-registered after the build's earlier close is folded and
+        # released (external review F9). The pre-provider defer path above did
+        # not touch the cache and stays outside this boundary.
+        try:
+            self._enrich_record(
+                target,
+                build.get("manifest") or {},
+                rerun_request,
+                previous_text=str(records[index - 1].get("text") or "") if index > 0 else "",
+                next_text=str(records[index + 1].get("text") or "") if index + 1 < len(records) else "",
+                build_id=build_id,
+            )
 
-        stale_source = False
-        applied: dict[str, Any] = {}
+            stale_source = False
+            applied: dict[str, Any] = {}
 
-        def apply_rerun(rows: list[dict[str, Any]]) -> None:
-            nonlocal stale_source
-            row = next((candidate for candidate in rows if candidate.get("record_id") == record_id), None)
-            if row is None:
-                raise KeyError(record_id)
-            if _rerun_result_stale(row, pristine):
-                # The record's documentary identity or text changed while the
-                # provider call was in flight: this result describes the older
-                # state and must not be applied. Defer below instead.
-                stale_source = True
-                return
-            merged = _merge_rerun_result(row, target, pristine, families, schema)
-            if merged != row:
-                # Content moved, so the revision moves with it: any worker
-                # snapshot taken earlier now fails the source-match guard
-                # instead of merging stale state over this result.
-                merged["record_revision"] = int(row.get("record_revision") or 1) + 1
-            row.clear()
-            row.update(merged)
-            applied.clear()
-            applied.update(row)
+            def apply_rerun(rows: list[dict[str, Any]]) -> None:
+                nonlocal stale_source
+                row = next((candidate for candidate in rows if candidate.get("record_id") == record_id), None)
+                if row is None:
+                    raise KeyError(record_id)
+                if _rerun_result_stale(row, pristine):
+                    # The record's documentary identity or text changed while the
+                    # provider call was in flight: this result describes the older
+                    # state and must not be applied. Defer below instead.
+                    stale_source = True
+                    return
+                merged = _merge_rerun_result(row, target, pristine, families, schema)
+                if merged != row:
+                    # Content moved, so the revision moves with it: any worker
+                    # snapshot taken earlier now fails the source-match guard
+                    # instead of merging stale state over this result.
+                    merged["record_revision"] = int(row.get("record_revision") or 1) + 1
+                row.clear()
+                row.update(merged)
+                applied.clear()
+                applied.update(row)
 
-        self._bounded_review_delta(build_id, apply_rerun)
-        if stale_source:
-            return self._defer_rerun_to_active_work(build_id, record_id, pristine)
-        note_record_metadata(build_id, record_id, "record_completed")
-        return applied or target
+            self._bounded_review_delta(build_id, apply_rerun)
+            if stale_source:
+                return self._defer_rerun_to_active_work(build_id, record_id, pristine)
+            note_record_metadata(build_id, record_id, "record_completed")
+            return applied or target
+        finally:
+            self._close_stage_cache(build_id)
