@@ -261,7 +261,7 @@ from .corpus_text_cleanup import (
     TEXT_CLEANUP_RULES,
     apply_automatic_text_cleanup,
 )
-from .stage_cache import POLICY_REUSE, StageCacheClient, get_stage_store
+from .stage_cache import POLICY_REUSE, POLICY_SCRATCH, StageCacheClient, get_stage_store
 
 PUBLICATION_SCHEMA_VERSION = "derridai-corpus-jsonl-v1"
 logger = logging.getLogger(__name__)
@@ -312,7 +312,21 @@ _BUFFERABLE_BUILD_FIELDS = frozenset({
 # discards the buffer: terminal states win, and metric increments from attempts
 # completing after the terminal write are an explicitly accepted drop (plan §7
 # W1 post-terminal counter policy).
-_TERMINAL_BUILD_STATUSES = frozenset({"cancelled", "failed", "interrupted", "awaiting_review"})
+#
+# awaiting_review is deliberately NOT in this set: it ends the automated run,
+# but the review phase is interactive work with a live provider — boundary
+# adjudication, reviewer-evidence suggestions, and other review-phase calls
+# run model calls attributed to the build while the status is awaiting_review.
+# Before telemetry buffering existed, every increment persisted regardless of
+# status; treating awaiting_review as terminal-for-flush made those
+# review-phase calls systematically invisible. Restoring them keeps the
+# pre-buffering contract without resurrecting anything: a flush writes only
+# the folded telemetry fields (status/stage are never written by _update with
+# empty changes, and the cancelling guard only fires for queued/running), so
+# no late flush can move the build out of its review state. Increments from
+# genuinely terminated runs carry cancelled/failed/interrupted, where the
+# accepted drop still applies.
+_TERMINAL_BUILD_STATUSES = frozenset({"cancelled", "failed", "interrupted"})
 
 # While bufferable-only updates accumulate, a manager-owned periodic timer flushes
 # them at this cadence. The frontend re-fetches at >=700 ms intervals plus a 30 s
@@ -338,6 +352,39 @@ class SemanticProjectionUnavailable(RuntimeError):
         self.build_id = build_id
         self.scope_type = scope_type
         self.scope_id = scope_id
+
+
+def _effective_stage_cache_policy(build: dict[str, Any]) -> tuple[str, bool]:
+    """Resolve a build's stage-cache policy from its persisted state (plan §5, §4.11).
+
+    Precedence is deterministic and documented: the canonical persisted
+    location is ``build["request"]["stage_cache_policy"]`` — where
+    ``ManifestWorkflowMixin.create`` persists the validated public request,
+    and therefore where every production creation path (the API router and
+    the headless runner) writes it. The legacy top-level
+    ``build["stage_cache_policy"]`` is honored only as a backward-compatible
+    fallback for externally produced or legacy artifacts; no production
+    writer ever used the top-level key. The first location holding a valid
+    policy wins.
+
+    Returns ``(effective_policy, invalid_persisted_value)``. A missing policy
+    defaults to the product default ("reuse", decision 1) without marking
+    anything invalid. A persisted-but-invalid value with no valid value
+    anywhere is build corruption: it is reported so the caller can warn and
+    degrade to the default rather than failing the build (§4.8 — cache
+    machinery failures never fail the build, and ``StageCacheClient`` would
+    otherwise raise on an unknown policy).
+    """
+    request = build.get("request") if isinstance(build.get("request"), dict) else {}
+    invalid = False
+    for candidate in (request.get("stage_cache_policy"), build.get("stage_cache_policy")):
+        if candidate is None:
+            continue
+        policy = str(candidate)
+        if policy in (POLICY_REUSE, POLICY_SCRATCH):
+            return policy, False
+        invalid = True
+    return POLICY_REUSE, invalid
 
 
 def metric_stage_of(schema_name: str) -> str:
@@ -453,10 +500,24 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         # on every tick. Entries live under the manager lock, are discarded at terminal
         # state and on build discard, and never cross builds. "since" is the monotonic
         # time of the first buffered store, which bounds the periodic flush cadence.
+        # "generation" is the write-state generation the buffer was buffered against
+        # (F19): a flush refuses buffers whose generation is stale, so pre-replacement
+        # telemetry can never land on a restored same-ID build.
         self._telemetry_buffers: dict[str, dict[str, Any]] = {}
         self._telemetry_flush_interval = _TELEMETRY_FLUSH_INTERVAL_SECONDS
         self._telemetry_timer: threading.Thread | None = None
         self._telemetry_timer_stop = threading.Event()
+        # Builds whose telemetry flush is currently failing (F16): the first
+        # failure of an episode produces one visible diagnostic; repeats stay
+        # quiet until a successful flush ends the episode.
+        self._telemetry_flush_warning_builds: set[str] = set()
+        # Write-state generation (F19): bumped under the manager lock by the
+        # administrative seal and the invalidation hooks before/after a corpus
+        # tree replacement. Telemetry buffers are stamped with it at creation
+        # and the flush re-validates it under the repository locks before
+        # committing, so an in-flight flush can never land old-tree telemetry
+        # on a restored build that happens to carry the same ID.
+        self._write_state_generation = 0
         # Per-build Corpus Builder stage-cache clients (§4.9): created lazily the
         # first time a build touches the cache machinery, closed at the build's
         # terminal boundary (access flush + the bounded summary fold into
@@ -1423,7 +1484,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             return False  # every key was a no-op: keep the existing write behavior
         entry: dict[str, Any] = self._telemetry_buffers.get(build_id)
         if entry is None:
-            entry = {"fields": {}, "metrics": {}, "since": time.monotonic()}
+            # Stamp the current write-state generation (F19). Merges keep the
+            # original stamp, so a buffer buffered against a replaced tree is
+            # refused by the flush's generation check instead of landing on
+            # the replacement.
+            entry = {
+                "fields": {},
+                "metrics": {},
+                "since": time.monotonic(),
+                "generation": self._write_state_generation,
+            }
             self._telemetry_buffers[build_id] = entry
         for key, value in buffered.items():
             if key == "progress":
@@ -1446,20 +1516,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         self._ensure_telemetry_timer_locked()
         return True
 
-    def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool:
-        """Apply and clear this build's buffered telemetry into `build`, in memory.
+    def _apply_telemetry_entry(self, entry: dict[str, Any], build: dict[str, Any]) -> None:
+        """Apply a buffer entry's fields and metric deltas to `build`, in memory.
 
-        Takes the manager lock itself (safe to call from writers that already
-        hold it: the lock is reentrant). The caller owns `build` — freshly read
-        under the double lock — and decides whether to write it. Field values
-        are last-write-wins; llm_metrics deltas merge additively into the
-        on-disk counters, so concurrent increments never lose each other.
-        Returns whether anything was folded.
+        Field values are last-write-wins; llm_metrics deltas merge additively
+        into the on-disk counters, so concurrent increments never lose each
+        other. The caller decides what to do with `build` (and whether the
+        entry itself stays buffered — the flush applies without popping so a
+        failed commit cannot lose the telemetry).
         """
-        with self._lock:
-            entry = self._telemetry_buffers.pop(build_id, None)
-        if not entry:
-            return False
         for key, value in (entry.get("fields") or {}).items():
             if key == "progress":
                 build["progress"] = max(0.0, min(1.0, float(value)))
@@ -1471,12 +1536,79 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             for key, delta in metrics_delta.items():
                 metrics[key] = int(metrics.get(key) or 0) + int(delta)
             build["llm_metrics"] = metrics
+
+    def _fold_telemetry_buffer(self, build_id: str, build: dict[str, Any]) -> bool:
+        """Apply and clear this build's buffered telemetry into `build`, in memory.
+
+        Takes the manager lock itself (safe to call from writers that already
+        hold it: the lock is reentrant). The caller owns `build` — freshly read
+        under the double lock — and decides whether to write it. Returns whether
+        anything was folded. Consuming the buffer ends any flush-failure
+        episode: the folded values are about to ride a durable write, so the
+        warning marker is cleared with them.
+        """
+        with self._lock:
+            entry = self._telemetry_buffers.pop(build_id, None)
+            self._telemetry_flush_warning_builds.discard(build_id)
+        if not entry:
+            return False
+        self._apply_telemetry_entry(entry, build)
         return True
 
     def _discard_telemetry_buffer(self, build_id: str) -> None:
         """Drop a build's pending telemetry (build end and build discard)."""
         with self._lock:
             self._telemetry_buffers.pop(build_id, None)
+            self._telemetry_flush_warning_builds.discard(build_id)
+
+    def _defer_telemetry_buffer(self, build_id: str, entry: dict[str, Any], *, block: bool) -> None:
+        """Push a pending buffer's deadline out one interval after a failed attempt.
+
+        A persistently failing store must not spin: the shared timer schedules
+        against the earliest deadline, and pushing `since` out moves that
+        deadline a full interval away, so the retry rides the timer cadence
+        instead of a busy loop. With ``block``, a direct flush call is also
+        refused until the deadline passes — the deferral is explicit, not just
+        a deadline computation. The first failure of an episode produces one
+        visible diagnostic; repeats stay quiet until a flush succeeds.
+        """
+        entry["since"] = time.monotonic()
+        if block:
+            entry["deferred"] = True
+        if build_id not in self._telemetry_flush_warning_builds:
+            self._telemetry_flush_warning_builds.add(build_id)
+            logger.warning(
+                "telemetry flush for build %s failed; the buffered telemetry is "
+                "retained and the retry is deferred one interval",
+                build_id,
+            )
+
+    def _telemetry_committed_locked(self, build_id: str, entry: dict[str, Any], build: dict[str, Any]) -> bool:
+        """Whether the folded telemetry reached the file despite a failed write call.
+
+        ``save_build`` can fail before writing (nothing landed) or after (the
+        durable commit happened; a post-write side effect raised). The flush
+        holds the repository lock across the write, so the file is either
+        exactly the committed snapshot or its predecessor: re-read and compare
+        the folded fields. A readback that cannot complete is treated as
+        "not committed" — retaining the buffer is the safer side of the
+        trade-off, because losing at most one interval of telemetry is the
+        plan's accepted bound while a blind replay of additive deltas would
+        double-count.
+        """
+        try:
+            reloaded = self.repo.get_build(build_id)
+        except Exception:
+            return False
+        for key in entry.get("fields") or {}:
+            if reloaded.get(key) != build.get(key):
+                return False
+        reloaded_metrics = reloaded.get("llm_metrics") or {}
+        folded_metrics = build.get("llm_metrics") or {}
+        for key in entry.get("metrics") or {}:
+            if int(reloaded_metrics.get(key) or 0) != int(folded_metrics.get(key) or 0):
+                return False
+        return True
 
     def _flush_telemetry_buffer(self, build_id: str) -> bool:
         """Land a build's buffered telemetry in one durable write.
@@ -1484,23 +1616,84 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         Re-reads from disk under the manager+repository double lock — a design
         requirement, not an option: a flush holding a stale snapshot would lose
         records_projection or acknowledgment writes that landed since the buffer
-        was stored. A missing build drops the buffer; a terminal status discards
-        it, because terminal states win and post-terminal counter drops are the
-        plan's accepted policy.
+        was stored.
+
+        Failure behavior (F16): the buffer is popped only after its durable
+        persistence is verified. A write that fails before committing keeps the
+        buffer and defers its deadline one interval; a failure after the
+        durable commit drops the buffer instead of replaying the additive
+        deltas into a double count (the read-back decides which happened). A
+        transient build-read error keeps the buffer for a later tick; a
+        genuinely missing build drops it quietly (the existing explicit
+        policy). A terminal status discards the buffer: terminal states win,
+        and post-terminal counter drops are the plan's accepted policy.
+
+        Generation boundary (F19): a buffer stamped against a replaced corpus
+        tree is dropped without writing, so pre-replacement telemetry can
+        never land on a restored build that happens to carry the same ID.
         """
         with self._lock, self.repo._lock:
+            entry = self._telemetry_buffers.get(build_id)
+            if not entry:
+                return False
+            if int(entry.get("generation") or 0) != self._write_state_generation:
+                # Buffered against a tree that no longer exists (F19).
+                self._telemetry_buffers.pop(build_id, None)
+                self._telemetry_flush_warning_builds.discard(build_id)
+                return False
+            if entry.get("deferred"):
+                # A deferred retry is not due yet: the deadline (since + one
+                # interval) keeps a failing store from being retried in a
+                # tight loop by direct callers.
+                if time.monotonic() - float(entry.get("since") or 0.0) < self._telemetry_flush_interval:
+                    return False
             try:
                 build = self.repo.get_build(build_id)
-            except Exception:
+            except KeyError:
+                # A genuinely missing build is a deletion, not a transient
+                # failure: drop the buffer quietly.
                 self._telemetry_buffers.pop(build_id, None)
+                self._telemetry_flush_warning_builds.discard(build_id)
                 return False
-            if not self._telemetry_buffers.get(build_id):
+            except Exception:
+                # A transient read error is not a deletion. Keep the buffer
+                # for a later tick; push the deadline out so the shared timer
+                # retries at its cadence instead of spinning on an always-due
+                # entry.
+                self._defer_telemetry_buffer(build_id, entry, block=False)
                 return False
             if str(build.get("status") or "") in _TERMINAL_BUILD_STATUSES:
                 self._telemetry_buffers.pop(build_id, None)
+                self._telemetry_flush_warning_builds.discard(build_id)
                 return False
-            self._fold_telemetry_buffer(build_id, build)
-            self._commit_build_change_locked(build_id, build, {})
+            # Apply WITHOUT popping (F16): the buffer must survive a failed
+            # commit. The entry object stays in the map untouched, so new
+            # increments keep merging into it.
+            self._apply_telemetry_entry(entry, build)
+            try:
+                self._commit_build_change_locked(build_id, build, {})
+            except Exception:
+                if self._telemetry_committed_locked(build_id, entry, build):
+                    # Post-commit failure: the durable write landed. Dropping
+                    # the buffer now is what keeps a blind retry from
+                    # double-counting the additive deltas; the diagnostic
+                    # stays visible.
+                    self._telemetry_buffers.pop(build_id, None)
+                    self._telemetry_flush_warning_builds.discard(build_id)
+                    logger.warning(
+                        "telemetry flush for build %s failed after its durable "
+                        "commit; the buffer was dropped rather than replayed "
+                        "(a retry could double-count metrics)",
+                        build_id,
+                        exc_info=True,
+                    )
+                    return True
+                # Pre-commit failure: nothing durable landed. Keep the buffer
+                # and defer the retry one interval.
+                self._defer_telemetry_buffer(build_id, entry, block=True)
+                return False
+            self._telemetry_buffers.pop(build_id, None)
+            self._telemetry_flush_warning_builds.discard(build_id)
             return True
 
     def _ensure_telemetry_timer_locked(self) -> None:
@@ -1525,13 +1718,55 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         self._telemetry_timer = thread
         thread.start()
 
+    def _next_telemetry_flush_delay(self) -> float | None:
+        """Seconds until the earliest pending buffer deadline, or None when idle.
+
+        The plan's bound is "unflushed buffered progress/counters (<= one
+        flush interval)". A fixed-interval poll cannot meet it: a buffer stored
+        just after a poll waits nearly twice the interval. Scheduling the wait
+        against the EARLIEST pending deadline meets the bound directly — the
+        wait is exactly the time remaining to the nearest deadline, never
+        negative. Merges keep the original `since`, so the oldest pending data
+        bounds the wait (F17).
+        """
+        with self._lock:
+            if not self._telemetry_buffers:
+                return None
+            now = time.monotonic()
+            return max(
+                0.0,
+                min(
+                    float(entry.get("since") or 0.0) + self._telemetry_flush_interval - now
+                    for entry in self._telemetry_buffers.values()
+                ),
+            )
+
     def _telemetry_timer_loop(self) -> None:
-        while not self._telemetry_timer_stop.wait(self._telemetry_flush_interval):
-            self._flush_due_telemetry()
-            with self._lock:
-                if not self._telemetry_buffers:
-                    self._telemetry_timer = None
-                    return
+        while True:
+            delay = self._next_telemetry_flush_delay()
+            if delay is None:
+                # Idle: exit only if the buffer map is still empty under the
+                # lock, so a store that raced the idle check is never orphaned
+                # (the store path's liveness check and this exit share the
+                # manager lock).
+                with self._lock:
+                    if not self._telemetry_buffers:
+                        self._telemetry_timer = None
+                        return
+                continue
+            if self._telemetry_timer_stop.wait(delay):
+                return  # shutdown requested while waiting
+            try:
+                self._flush_due_telemetry()
+            except Exception:
+                # One build's unexpected failure must never kill the shared
+                # timer while work remains (F16). The per-build flush is
+                # already exception-safe; this guard covers anything else the
+                # sweep could raise, and keeps the cadence alive.
+                logger.warning(
+                    "telemetry flush sweep raised; the flush timer keeps running",
+                    exc_info=True,
+                )
 
     def _flush_due_telemetry(self) -> None:
         """Flush every build whose buffer has been pending for at least one interval."""
@@ -1551,9 +1786,19 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             # A warning is a synchronous-class write (CORE-ID-014 visibility):
             # fold buffered telemetry into it so the warning never lands behind
             # older progress.
-            self._fold_telemetry_buffer(build_id, build)
+            folded = self._fold_telemetry_buffer(build_id, build)
             warnings = list(build.get("warnings") or [])
-            if message not in warnings:
+            if message in warnings:
+                # The message is already durable and visible. When nothing
+                # buffered needs landing either, skip the write entirely: a
+                # warning channel that fires per consultation (the cache
+                # client's failure warnings, §4.8) would otherwise cost one
+                # full locked build.json rewrite per duplicate consultation.
+                # The fold check above guarantees the duplicate optimization
+                # can never strand pending telemetry.
+                if not folded:
+                    return
+            else:
                 warnings.append(message)
             build["warnings"] = warnings[-100:]
             self.repo.save_build(build)
@@ -1561,17 +1806,23 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
     def _stage_cache_client(self, build_id: str) -> StageCacheClient:
         """The per-build stage-cache client, created on first touch (§4.9).
 
-        The policy is the build's persisted ``stage_cache_policy`` (reuse is
-        the default); cache warnings ride the established ``_append_warning``
-        channel (§4.8), so they stay visible to reviewers and travel with
-        publications via ``provenance_warnings`` like every other build
-        warning.
+        The policy is the build's effective persisted ``stage_cache_policy``
+        (canonical request location first, legacy top-level fallback; reuse
+        is the default — see ``_effective_stage_cache_policy``). Cache
+        warnings ride the established ``_append_warning`` channel (§4.8), so
+        they stay visible to reviewers and travel with publications via
+        ``provenance_warnings`` like every other build warning. An invalid
+        persisted policy degrades to the default with a visible warning
+        instead of failing the build (§4.8); the client's summary reports the
+        policy it actually runs with, so the folded build summary always
+        reflects the effective choice.
         """
+        invalid_policy = False
         with self._lock:
             client = self._stage_cache_clients.get(build_id)
             if client is None:
                 build = self.repo.get_build(build_id)
-                policy = str(build.get("stage_cache_policy") or POLICY_REUSE)
+                policy, invalid_policy = _effective_stage_cache_policy(build)
                 client = StageCacheClient(
                     get_stage_store(self.repo.root),
                     build_id=build_id,
@@ -1579,7 +1830,16 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
                     warn=lambda message: self._append_warning(build_id, message),
                 )
                 self._stage_cache_clients[build_id] = client
-            return client
+        if invalid_policy:
+            # Outside the creation critical section: the warning is a durable
+            # build write, and a corrupt policy must never become a reason to
+            # hold the manager lock across extra work (§4.8 keeps it visible).
+            self._append_warning(
+                build_id,
+                f"Build persisted an invalid stage cache policy; defaulting to '{POLICY_REUSE}' "
+                "and keeping the cache available. Recreate the build to choose a policy explicitly.",
+            )
+        return client
 
     def _close_stage_cache(self, build_id: str) -> None:
         """Close a build's stage-cache participation at its terminal boundary (§4.9, §6).
@@ -1590,13 +1850,51 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         cache machinery has no client and therefore no block: existing builds
         are unaffected. The block is operational telemetry — it never enters
         Records or publication payloads (PUB-ID-004).
+
+        The close never raises (F07): it runs while unwinding the terminal
+        write, where an optional cache-telemetry failure — or a build deleted
+        while its client was still alive — must not surface as a failed or
+        corrupted build, and must not recreate a deleted build. The diagnostic
+        stays visible instead.
         """
         with self._lock:
             client = self._stage_cache_clients.pop(build_id, None)
         if client is None:
             return
-        client.flush_access()
-        self._update(build_id, stage_cache=client.summary())
+        try:
+            client.flush_access()
+            self._update(build_id, stage_cache=client.summary())
+        except Exception:
+            logger.warning(
+                "stage-cache close for build %s failed; the build state stands",
+                build_id,
+                exc_info=True,
+            )
+
+    def _drop_stage_cache_client(self, build_id: str) -> None:
+        """Drop a build's stage-cache client without writing its build state.
+
+        The discard path: the build workspace is deleted, so there is nothing
+        to fold the visibility summary into — writing one would recreate the
+        deleted build. The shared access ledger still flushes (LRU timestamps
+        are store-side state), and any failure stays a visible diagnostic
+        (§4.8). Pending telemetry and the flush-failure marker go with the
+        client: both describe the discarded build.
+        """
+        with self._lock:
+            client = self._stage_cache_clients.pop(build_id, None)
+            self._telemetry_buffers.pop(build_id, None)
+            self._telemetry_flush_warning_builds.discard(build_id)
+        if client is None:
+            return
+        try:
+            client.flush_access()
+        except Exception:
+            logger.warning(
+                "stage-cache client drop for build %s failed to flush its access ledger",
+                build_id,
+                exc_info=True,
+            )
 
     def _increment_metric(self, build_id: str, key: str, amount: int = 1) -> None:
         if not build_id:
@@ -1611,7 +1909,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
         with self._lock:
             entry: dict[str, Any] = self._telemetry_buffers.get(build_id)
             if entry is None:
-                entry = {"fields": {}, "metrics": {}, "since": time.monotonic()}
+                # Stamp the current write-state generation (F19); merges keep
+                # the original stamp so a buffer buffered against a replaced
+                # tree is refused by the flush's generation check.
+                entry = {
+                    "fields": {},
+                    "metrics": {},
+                    "since": time.monotonic(),
+                    "generation": self._write_state_generation,
+                }
                 self._telemetry_buffers[build_id] = entry
             metrics = entry["metrics"]
             metrics[key] = int(metrics.get(key) or 0) + int(amount)
