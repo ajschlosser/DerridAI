@@ -177,3 +177,77 @@ def test_other_workflow_changes_run_the_backend_policy_suite():
     assert not plan.frontend
     assert not plan.contract
     assert not plan.e2e
+
+
+def test_browser_suites_selected_without_their_build_gate_get_prerequisite_builds():
+    # Some paths select a browser suite without also selecting the build that
+    # produces the artifact it serves. The plan must say so explicitly: the
+    # gate then builds the artifact instead of consuming a stale one.
+    theme_sweep = build_plan(["web/tests/e2e/corpus-builder-theme-sweep.spec.ts"])
+    assert theme_sweep.e2e and theme_sweep.a11y
+    assert theme_sweep.prereq_app
+    assert not theme_sweep.prereq_storybook
+
+    a11y_config = build_plan(["web/playwright.a11y.config.ts"])
+    assert a11y_config.e2e
+    assert a11y_config.prereq_app
+
+    storybook_config = build_plan(["web/.storybook/main.ts"])
+    assert storybook_config.e2e
+    assert storybook_config.prereq_app
+
+    # Published-site source feeds the Storybook-backed accessibility sweep but
+    # does not itself select the Storybook build gate.
+    site = build_plan(["web/site/PublishedResearchResult.vue"])
+    assert site.a11y
+    assert site.prereq_storybook
+    assert not site.prereq_app
+
+
+def test_browser_gates_paired_with_builds_do_not_double_build():
+    plan = build_plan(["web/src/components/CorpusBuildReadiness.vue"])
+
+    assert plan.e2e and plan.a11y
+    assert plan.storybook and plan.frontend_build
+    assert not plan.prereq_storybook
+    assert not plan.prereq_app
+
+    legacy = build_plan(["web/tests/e2e/legacy-dom/whatever.ts"])
+    assert legacy.legacy
+    assert legacy.frontend_build
+    assert not legacy.prereq_app
+    assert not legacy.prereq_storybook
+
+
+def test_selected_browser_suit_always_have_a_current_artifact_plan():
+    # Invariant: no path may select a browser suite whose served artifact has
+    # neither a build gate in the same plan nor a prerequisite build flag.
+    paths = [
+        "web/src/components/Foo.vue",
+        "web/src/views/Foo.vue",
+        "web/src/composables/useFoo.ts",
+        "web/src/stores/foo.ts",
+        "web/src/router/index.ts",
+        "web/src/styles/tokens.css",
+        "web/src/style.css",
+        "web/src/App.vue",
+        "web/src/Foo.stories.ts",
+        "web/src/components/ui/UiButton.vue",
+        "web/tests/e2e/foo.spec.ts",
+        "web/tests/e2e/legacy-dom/whatever.ts",
+        "web/tests/e2e/corpus-builder-theme-sweep.spec.ts",
+        "web/tests/e2e/static-site-a11y.spec.ts",
+        "web/playwright.config.ts",
+        "web/playwright.legacy.config.ts",
+        "web/playwright.a11y.config.ts",
+        "web/.storybook/main.ts",
+        "web/site/PublishedResearchResult.vue",
+        "web/package.json",
+        ".github/workflows/frontend.yml",
+    ]
+    for path in paths:
+        plan = build_plan([path])
+        if plan.e2e or plan.a11y:
+            assert plan.storybook or plan.prereq_storybook, path
+        if plan.e2e or plan.legacy:
+            assert plan.frontend_build or plan.prereq_app, path
