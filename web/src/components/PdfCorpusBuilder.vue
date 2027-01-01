@@ -2453,6 +2453,7 @@ watch(
     llmTouchupDuringEnrichment,
     noiseUnusableThreshold,
     llmAssessTextNoise,
+    stageCachePolicy,
   ],
   persistBuilderDraft,
   { deep: true },
