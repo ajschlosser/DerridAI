@@ -77,4 +77,4 @@ npm run test:accessibility
 npm run test:e2e
 ```
 
-If the configured app or Storybook test port is already in use, set `APP_PORT` or `STORYBOOK_PORT` instead of reusing an unrelated running server. CI may select a narrower ownership-aware subset on pull requests and a broader suite on master or test-infrastructure changes.
+If the configured app or Storybook test port is already in use, set `APP_PORT` or `STORYBOOK_PORT` instead of reusing an unrelated running server. CI may select a narrower ownership-aware subset on pull requests and a broader suite on master or test-infrastructure changes. The local pre-push gate (`scripts/preflight.sh`) runs the full unit suite and, when the diff flags them, the Storybook build and browser suites, so the same surfaces are exercised before a push.

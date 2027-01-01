@@ -183,7 +183,9 @@ The Storybook suites run against the static build, as CI does, so run `npm run b
 
 See [tests/README.md](tests/README.md) for pytest markers, test taxonomy, and focused test guidance.
 
-For normal local handoff, `scripts/preflight.sh` derives the required gates from the diff, checks branch freshness against `origin/master`, verifies generated artifacts when relevant, and runs the applicable backend/frontend static and unit checks. Playwright/browser work stays in CI by design.
+For normal local handoff, `scripts/preflight.sh` derives the required gates from the diff, checks branch freshness against `origin/master`, verifies generated artifacts when relevant, and runs the applicable backend and frontend checks. When the diff flags them, the script also runs the full Vitest suite (CI's pull-request shard runs only a changed-related subset; the push gate runs everything), the Storybook build, and the Playwright legacy, composed, and accessibility suites — so failures surface before the push instead of in CI. Publication Docker acceptance still runs only in CI, because it needs Docker.
+
+The local browser suites need Playwright Chromium once per machine (`cd web && npx playwright install chromium`), never reuse a server that is already listening on ports 6006 or 5199 (set `STORYBOOK_PORT` or `APP_PORT` if those are busy), and run the accessibility sweep at full scope by default. The pre-push hook runs this script automatically on every push; skip it only with an explicit owner decision (`DERRIDAI_SKIP_PREFLIGHT=1`) and then run the affected CI checks by hand.
 
 ```bash
 scripts/preflight.sh
