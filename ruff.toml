@@ -32,8 +32,6 @@ ignore = [
 [lint.per-file-ignores]
 # SA-01: legacy compact statements. Keep the first gate focused on correctness;
 # reformat each module with its own reviewed change, not a business-logic rewrite.
-"api/app/auth.py" = ["E702"]
-"api/app/bibliography.py" = ["E701"]
 "api/app/chroma_store.py" = ["E701", "E702"]
 "api/app/corpus/corpus_builder.py" = ["E701", "E702"]
 "api/app/corpus/corpus_llm_helpers.py" = ["E701", "E702"]
@@ -45,7 +43,6 @@ ignore = [
 "api/app/corpus/corpus_review_actions.py" = ["E701", "E702"]
 "api/app/corpus/corpus_reviewer_helpers.py" = ["E701", "E702"]
 "api/app/corpus/corpus_segmentation_execution.py" = ["E701", "E702"]
-"api/app/llm_tools.py" = ["E701"]
 # Tests import the app after conftest sets storage paths, and keep some
 # compact statements from the same SA-01 pass. Bugbear/Bandit land on
 # api/app first; remaining test style is SA-20.

@@ -54,13 +54,20 @@ def _mla_citation(metadata: dict[str, Any], *, emphasis: Callable[[str], str] = 
         article = f'“{str(title).strip().strip(chr(34))}.”' if title else ""
         journal = str(metadata.get("journal_title") or metadata.get("container_title") or "").strip()
         parts = []
-        if journal: parts.append(emphasis(journal))
-        if metadata.get("volume") not in (None, ""): parts.append(f"vol. {metadata.get('volume')}")
-        if metadata.get("issue") not in (None, ""): parts.append(f"no. {metadata.get('issue')}")
-        if year not in (None, ""): parts.append(str(year))
-        if pages: parts.append(f"pp. {str(pages).replace('–','-')}")
-        if doi: parts.append(doi if doi.startswith("http") else f"https://doi.org/{doi.removeprefix('doi:').strip()}")
-        elif url: parts.append(url)
+        if journal:
+            parts.append(emphasis(journal))
+        if metadata.get("volume") not in (None, ""):
+            parts.append(f"vol. {metadata.get('volume')}")
+        if metadata.get("issue") not in (None, ""):
+            parts.append(f"no. {metadata.get('issue')}")
+        if year not in (None, ""):
+            parts.append(str(year))
+        if pages:
+            parts.append(f"pp. {str(pages).replace('–','-')}")
+        if doi:
+            parts.append(doi if doi.startswith("http") else f"https://doi.org/{doi.removeprefix('doi:').strip()}")
+        elif url:
+            parts.append(url)
         tail = ", ".join(parts).rstrip(". ") + ("." if parts else "")
         return " ".join(part for part in [opening.strip(), article, tail] if part).strip()
 
@@ -68,29 +75,43 @@ def _mla_citation(metadata: dict[str, Any], *, emphasis: Callable[[str], str] = 
         chapter = f'“{str(title).strip().strip(chr(34))}.”' if title else ""
         container = str(metadata.get("container_title") or metadata.get("book_title") or "").strip()
         parts = []
-        if container: parts.append(emphasis(container))
+        if container:
+            parts.append(emphasis(container))
         editor = str(metadata.get("editor") or "").strip()
-        if editor: parts.append(f"edited by {editor}")
+        if editor:
+            parts.append(f"edited by {editor}")
         translator = str(metadata.get("translator") or "").strip()
-        if translator: parts.append(f"translated by {translator}")
-        if publisher: parts.append(str(publisher).strip())
-        if year not in (None, ""): parts.append(str(year))
-        if pages: parts.append(f"pp. {str(pages).replace('–','-')}")
+        if translator:
+            parts.append(f"translated by {translator}")
+        if publisher:
+            parts.append(str(publisher).strip())
+        if year not in (None, ""):
+            parts.append(str(year))
+        if pages:
+            parts.append(f"pp. {str(pages).replace('–','-')}")
         tail = ", ".join(parts).rstrip(". ") + ("." if parts else "")
         return " ".join(part for part in [opening.strip(), chapter, tail] if part).strip()
 
     # Default: standalone book / monograph.
     opening_parts = []
-    if author: opening_parts.append(_mla_author_name(str(author)).rstrip(". ") + ".")
-    if title: opening_parts.append(emphasis(str(title).strip().rstrip(". ")) + ".")
+    if author:
+        opening_parts.append(_mla_author_name(str(author)).rstrip(". ") + ".")
+    if title:
+        opening_parts.append(emphasis(str(title).strip().rstrip(". ")) + ".")
     publication = []
-    if metadata.get("translator"): publication.append(f"Translated by {str(metadata.get('translator')).strip()}")
-    if metadata.get("editor"): publication.append(f"Edited by {str(metadata.get('editor')).strip()}")
-    if metadata.get("edition"): publication.append(str(metadata.get("edition")).strip())
-    if publisher: publication.append(str(publisher).strip())
-    if year not in (None, ""): publication.append(str(year).strip())
+    if metadata.get("translator"):
+        publication.append(f"Translated by {str(metadata.get('translator')).strip()}")
+    if metadata.get("editor"):
+        publication.append(f"Edited by {str(metadata.get('editor')).strip()}")
+    if metadata.get("edition"):
+        publication.append(str(metadata.get("edition")).strip())
+    if publisher:
+        publication.append(str(publisher).strip())
+    if year not in (None, ""):
+        publication.append(str(year).strip())
     tail = ", ".join(part for part in publication if part)
-    if tail: tail = tail.rstrip(". ") + "."
+    if tail:
+        tail = tail.rstrip(". ") + "."
     return " ".join([*opening_parts, tail] if tail else opening_parts).strip()
 
 

@@ -852,7 +852,8 @@ class AuthStore:
             salt = str(raw.get("password_salt") or "")
             digest = str(raw.get("password_hash") or "")
             try:
-                bytes.fromhex(salt); bytes.fromhex(digest)
+                bytes.fromhex(salt)
+                bytes.fromhex(digest)
             except ValueError as exc:
                 raise ValueError("User backup contains invalid password credentials.") from exc
             if role == "admin" and active:
