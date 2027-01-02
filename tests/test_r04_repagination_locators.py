@@ -48,6 +48,12 @@ from app.corpus.corpus_segmentation import (  # noqa: E402
     page_record_boundaries,
 )
 
+# A build manager schedules a metadata-exemplar projection drain, and drain
+# failures land as build warnings. These tests pin authoritative build-file
+# invariants — reads must leave build.json byte-identical — so the derived
+# scheduling is isolated, matching the delta-write acceptance suite.
+pytestmark = pytest.mark.usefixtures("isolated_metadata_projection")
+
 PARAGRAPHS = ["alpha " * 80, "beta " * 80, "gamma " * 80, "delta " * 80]
 TEXT = "\n\n".join(paragraph.strip() for paragraph in PARAGRAPHS)
 # The locator that named paragraph 4 (delta) under the 300-words-per-page estimate.
