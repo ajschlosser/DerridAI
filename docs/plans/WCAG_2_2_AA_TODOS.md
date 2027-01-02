@@ -96,12 +96,33 @@ Closed by commit `4ff3a868f`:
   narrow-width design; the full name is available through the summary
   button's accessible name).
 
-## P1 — 2.5.8 Target Size (Minimum)
+## P1 — 2.5.8 Target Size (Minimum) (closed 2027-01-02 PST)
 
-- Add rendered-hitbox coverage for relation maps, semantic maps, custom SVG
-  targets, and bespoke compact controls.
-- Provide a 24x24 CSS-pixel target, satisfy the spacing exception, or document
-  the applicable exception.
+Closed by commit `51792deae`:
+
+- New `web/tests/e2e/target-size-minimum.spec.ts` (6 tests) audits the
+  relation map, the semantic map, and the review workspaces with their
+  bespoke compact controls at desktop width. Every interactive target
+  (native controls, links, summary, tabbable elements, ARIA
+  button/checkbox/switch — the graph surfaces' interactive roles included)
+  is measured as its effective pointer target: the element box plus any
+  absolutely positioned pseudo-element that receives pointer events.
+- Findings and fixes: the review splitters' invisible hit extension
+  measured 22px effective (8px element + 1px borders + 10px each side) —
+  widened to a 26px target; the queue-toggle « button measured 22.6px —
+  24px minimum; the queue's row and header checkboxes measured 18px —
+  24px (explicit min-height, because a global min-height rule outranked
+  block-size); the /records table select checkboxes — 24px inside the
+  existing column.
+- Two undersized targets remain compliant under the SC's spacing
+  exception: their 24px centering circles reach no other target (the
+  context toggle at 13px, the "Why this value?" summary at 19.5px). The
+  harness reports them for reference and fails only on spacing-failing
+  targets.
+- Verification: 6/6 routes; mutation sanity (reverting the splitter
+  extension reproduced the exact failures; revert byte-identical); the
+  2.4.11 and reflow suites 62/62 against the changed geometry; full e2e
+  422 plus legacy DOM 71; full vitest 2,645/2,645.
 
 ## P2 — 1.4.11 Non-text Contrast
 
