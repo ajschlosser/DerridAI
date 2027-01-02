@@ -40,14 +40,30 @@ export function sameValue(a: unknown, b: unknown): boolean {
   }
 }
 
-/** Recursively sorts object keys and drops update history and Chroma bookkeeping, so equal records serialize equally. */
+// Server-internal telemetry namespace (for example the source-sync fingerprint
+// an upsert job stamps on a stored row). Telemetry describes storage
+// bookkeeping, not scholarly content, so it never participates in record
+// comparisons or fingerprints.
+const INTERNAL_TELEMETRY_PREFIX = "__derridai_";
+
+/**
+ * Recursively sorts object keys and drops update history, Chroma bookkeeping
+ * and internal server telemetry, so equal records serialize equally and two
+ * records differing only in internal sync telemetry compare equal.
+ */
 export function stableValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableValue);
   if (value && typeof value === "object") {
     const source = value as Record<string, unknown>;
     const out: Record<string, unknown> = {};
     for (const key of Object.keys(source)
-      .filter((key) => key !== "updates" && key !== "_updates_count" && !key.startsWith("_chroma_"))
+      .filter(
+        (key) =>
+          key !== "updates" &&
+          key !== "_updates_count" &&
+          !key.startsWith("_chroma_") &&
+          !key.startsWith(INTERNAL_TELEMETRY_PREFIX),
+      )
       .sort())
       out[key] = stableValue(source[key]);
     return out;

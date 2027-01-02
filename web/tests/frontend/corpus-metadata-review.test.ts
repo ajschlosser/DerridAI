@@ -337,6 +337,59 @@ describe("Corpus Builder metadata review", () => {
     );
   });
 
+  it("keeps an unscored evidence binding unscored in the optimistic view", async () => {
+    const state = setup();
+
+    await state.review.assignEvidenceBlock("speaker", "block-1");
+
+    // No model score exists for this binding: the optimistic row must not
+    // invent one (cELF remediation R10). The wire call still sends the
+    // endpoint's required numeric mirror until the server accepts null.
+    const evidence = state.selectedRecord.value?.metadata_evidence?.speaker;
+    expect(evidence?.block_ids).toEqual(["block-1"]);
+    expect("confidence" in (evidence ?? {})).toBe(false);
+    corpusBuilderApi.patchEvidence.mockResolvedValue(state.selectedRecord.value);
+    await state.queued[0](false);
+    expect(corpusBuilderApi.patchEvidence).toHaveBeenCalledWith(
+      "b1",
+      "r1",
+      "speaker",
+      ["block-1"],
+      1,
+      expect.any(String),
+      1,
+      [],
+    );
+  });
+
+  it("carries a genuine evidence score forward in the optimistic view", async () => {
+    const state = setup();
+    state.selectedRecord.value = row({
+      metadata_evidence: {
+        speaker: { block_ids: ["block-1"], confidence: 0.8, reason: "Named in the passage." },
+      },
+    });
+    state.selectedEvidenceField.value = "speaker";
+
+    await state.review.assignEvidenceBlock("speaker", "block-2");
+
+    const evidence = state.selectedRecord.value?.metadata_evidence?.speaker;
+    expect(evidence?.block_ids).toEqual(["block-1", "block-2"]);
+    expect(evidence?.confidence).toBe(0.8);
+    corpusBuilderApi.patchEvidence.mockResolvedValue(state.selectedRecord.value);
+    await state.queued[0](false);
+    expect(corpusBuilderApi.patchEvidence).toHaveBeenCalledWith(
+      "b1",
+      "r1",
+      "speaker",
+      ["block-1", "block-2"],
+      0.8,
+      "Named in the passage.",
+      expect.any(Number),
+      [],
+    );
+  });
+
   it("keeps spans cited from other records when the record's own evidence changes", async () => {
     const state = setup();
     state.selectedRecord.value = row({

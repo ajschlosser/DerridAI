@@ -284,7 +284,11 @@ export function useCorpusMetadataReview(options: CorpusMetadataReviewOptions) {
         ...(existing || {}),
         block_ids: blockIds,
         external_block_ids: externalIds,
-        confidence: existing?.confidence ?? 1,
+        // A genuine numeric score is carried forward by the spread above; an
+        // unscored binding stays unscored in the optimistic view instead of
+        // being shown as 100% (cELF remediation R10). The wire call below
+        // still has to send a number: the evidence-patch contract does not
+        // accept an explicit null until its server-side default is fixed.
         reason: existing?.reason || options.t("pdf_corpus.human_evidence_reason"),
       },
     };
@@ -304,6 +308,10 @@ export function useCorpusMetadataReview(options: CorpusMetadataReviewOptions) {
         recordId,
         field,
         blockIds,
+        // The evidence-patch endpoint requires a numeric confidence (its
+        // server-side default fabricates 1.0 for an unscored binding); keep
+        // sending that mirror until the contract accepts an explicit null.
+        // The optimistic view above no longer fabricates it (R10).
         existing?.confidence ?? 1,
         existing?.reason || options.t("pdf_corpus.human_evidence_reason"),
         rebase ? undefined : expectedRevision,
@@ -422,7 +430,9 @@ export function useCorpusMetadataReview(options: CorpusMetadataReviewOptions) {
                 ...(existingEvidence || {}),
                 ...(externalIds?.length ? { external_block_ids: externalIds } : {}),
                 ...(evidenceIds ? { block_ids: evidenceIds } : {}),
-                confidence: existingEvidence?.confidence ?? 1,
+                // A human decision is authority, not a model score: an
+                // unscored binding stays unscored in the optimistic view
+                // instead of being shown as 100% (cELF remediation R10).
                 reason: existingEvidence?.reason || options.t("pdf_corpus.human_evidence_reason"),
               },
             },
