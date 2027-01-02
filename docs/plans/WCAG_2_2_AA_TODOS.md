@@ -72,15 +72,29 @@ Closed by commit `f604f99e2`:
   leaving the tab order (`visibility: hidden`); and Tab wrapping inside the
   open facet drawer.
 
-## P1 — 1.4.10 Reflow / 1.4.12 Text Spacing
+## P1 — 1.4.10 Reflow / 1.4.12 Text Spacing (closed 2027-01-02 PST)
 
-- Test every substantive route at 320 CSS px equivalent width.
-- Apply WCAG text-spacing overrides:
-  line height 1.5;
-  paragraph spacing 2x font size;
-  letter spacing 0.12em;
-  word spacing 0.16em.
-- Fix clipping and overlap found.
+Closed by commit `4ff3a868f`:
+
+- New `web/tests/e2e/reflow-text-spacing.spec.ts` (26 tests): every
+  substantive non-research route is loaded at 320 CSS px, the page must
+  not scroll horizontally, and a clipping audit (scroll size beyond client
+  size under hidden/clip overflow) is diffed against the standard
+  text-spacing overrides. Only findings that are new under the overrides
+  fail; text already ellipsized at normal spacing is a pre-existing design
+  state. Overlay occlusion stays with the 2.4.11 harness — a generic
+  pairwise-overlap heuristic would false-positive on sticky bars, which
+  overlay scrollable content by design.
+- Eight failing routes, four causes, fixed: the breadcrumb path clipped
+  its items and its trailing description (now wraps between items, and the
+  description wraps with `white-space: normal`); the compare view's
+  single-column grid used a bare `1fr` that floored at min-content width
+  (now `minmax(0, 1fr)`, matching the base rule's guard); locale names and
+  provider meta lines were nowrap-plus-ellipsis (now wrap).
+- Out-of-scope observation recorded in the progress doc: provider names
+  remain ellipsized at 320px even at normal spacing (pre-existing
+  narrow-width design; the full name is available through the summary
+  button's accessible name).
 
 ## P1 — 2.5.8 Target Size (Minimum)
 
