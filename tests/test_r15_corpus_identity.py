@@ -36,11 +36,9 @@ from __future__ import annotations
 import io
 import json
 import sys
-import types
 import zipfile
 from pathlib import Path
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 

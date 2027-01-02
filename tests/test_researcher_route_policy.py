@@ -24,13 +24,11 @@ How: calls the route allow-list function directly with a role, path, and method;
 from __future__ import annotations
 
 import sys
-import types
 from pathlib import Path
 from types import SimpleNamespace
 
 # Importing app.main pulls in ChromaDB; stub it and put api/ on the path so this file works
 # on its own (pytest collects files alphabetically, so it cannot rely on an earlier test).
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app import route_policy  # noqa: E402

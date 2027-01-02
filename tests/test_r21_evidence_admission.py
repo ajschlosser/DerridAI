@@ -37,11 +37,9 @@ policy, and the backward trace stays owner-scoped (D13).
 from __future__ import annotations
 
 import sys
-import types
 from pathlib import Path
 from typing import Any
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT / "api") not in sys.path:
     sys.path.insert(0, str(ROOT / "api"))

@@ -16,12 +16,10 @@
 
 """Document fields detection missed on source load can be supplied before segmentation, and records say so."""
 import sys
-import types
 from pathlib import Path
 
 import pytest
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app.corpus.corpus_manifest_workflow import (

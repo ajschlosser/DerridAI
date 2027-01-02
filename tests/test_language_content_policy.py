@@ -28,14 +28,12 @@ from __future__ import annotations
 import json
 import sys
 import threading
-import types
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 
 from app.content_filter import (
     contains_disallowed_language,

@@ -27,10 +27,8 @@ system store; a REST resolution endpoint reads it back by record_id or by work.
 
 import json
 import sys
-import types
 from pathlib import Path
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 from app.corpus import corpus_builder as cb

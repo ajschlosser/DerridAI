@@ -16,13 +16,11 @@
 
 """Field scope and document-field policies in metadata schemas (format 2), and what consumes them."""
 import sys
-import types
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app.corpus import corpus_builder as cb  # noqa: E402

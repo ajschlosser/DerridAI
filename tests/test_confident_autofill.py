@@ -26,13 +26,11 @@ real enrichment path (`_enrich_record`).
 from __future__ import annotations
 
 import sys
-import types
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 

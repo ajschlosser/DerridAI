@@ -16,12 +16,10 @@
 
 """Schema fields flagged 'applies to the work as a whole' can be filled once, before segmentation."""
 import sys
-import types
 from pathlib import Path
 
 import pytest
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app.corpus.corpus_manifest_workflow import _validated_work_metadata  # noqa: E402

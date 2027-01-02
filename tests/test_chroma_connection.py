@@ -118,7 +118,6 @@ class FakeClient:
 
 
 def _store(tmp_path: Path, monkeypatch, *, mode: str = "embedded"):
-    sys.modules.setdefault("chromadb", SimpleNamespace())
     from app import chroma_store as cs
 
     persistent_calls: list[dict] = []
