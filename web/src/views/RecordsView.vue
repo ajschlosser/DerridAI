@@ -1134,6 +1134,12 @@ onBeforeUnmount(() => tableObserver?.disconnect());
 .select-col {
   width: 2.75rem;
 }
+/* The selection checkbox is a 24x24 pointer target (WCAG 2.5.8 minimum);
+   the column is wide enough that the larger box changes nothing else. */
+.select-col input[type="checkbox"] {
+  width: 24px;
+  height: 24px;
+}
 .records-row-actions {
   display: flex;
   flex-wrap: wrap;
