@@ -35,11 +35,12 @@ decision writer for the review-promotion case.
 
 W9b-R31 remediated the scenarios inside its owned files (enrichment ledger,
 semantic identity store, RAG retrieval, NLP pack catalogues); those tests now
-assert the contract directly. The two remaining ``xfail(strict=True)`` markers
-cover scenarios whose fixes live in files outside that wave's ownership
-(``api/app/corpus/corpus_review_actions.py`` and
-``api/app/pipelines/structured_llm_stage.py``); they flip when the owning wave
-lands. Do not weaken any assertion here.
+assert the contract directly. The two scenarios whose fixes lived outside that
+wave's ownership — the disappearing review target
+(``api/app/corpus/corpus_review_actions.py``) and the trace-write failure
+(``api/app/pipelines/structured_llm_stage.py``) — were remediated by the owning
+wave (W9b-R34); their ``xfail(strict=True)`` markers flipped and the tests now
+assert the contract directly as well. Do not weaken any assertion here.
 """
 from __future__ import annotations
 
@@ -50,14 +51,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
-# Scenarios whose production fix lives outside the W9b-R31 ownership set. They
-# keep failing (strictly) until the owning wave changes the file named in each
-# reason; the remediation for those scenarios is tracked in the wave report.
-_OUTSIDE_OWNERSHIP = "fix pending in a file outside the W9b-R31 ownership set"
 
 _FAILURE_TOKENS = (
     "unreadable", "torn", "corrupt", "skipped", "lost", "degraded", "failed",
@@ -303,13 +297,6 @@ def test_unreadable_alias_file_is_not_silently_swallowed_by_derived_consumers(
 
 # --- S4: disappearing review target ----------------------------------------
 
-@pytest.mark.xfail(
-    reason=(
-        f"{_OUTSIDE_OWNERSHIP}: the skip lives in "
-        "_persist_review_audit_bindings in api/app/corpus/corpus_review_actions.py"
-    ),
-    strict=True,
-)
 def test_disappearing_review_target_is_reported_not_skipped(
     tmp_path: Path, monkeypatch, isolated_metadata_projection
 ) -> None:
@@ -492,13 +479,6 @@ def test_semantic_route_fallback_is_disclosed_in_the_saved_result() -> None:
 
 # --- S7: trace-write failure ------------------------------------------------
 
-@pytest.mark.xfail(
-    reason=(
-        f"{_OUTSIDE_OWNERSHIP}: the bare log line lives in StructuredStageSession.finish "
-        "in api/app/pipelines/structured_llm_stage.py"
-    ),
-    strict=True,
-)
 def test_trace_write_failure_leaves_a_structured_signal(monkeypatch) -> None:
     """T31/I7: a trace-write failure must be countable and distinct.
 

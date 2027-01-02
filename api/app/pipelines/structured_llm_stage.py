@@ -143,6 +143,10 @@ class StructuredStageSession:
     counts: dict[str, dict[str, Any]] = field(default_factory=dict)
     order: list[str] = field(default_factory=list)
     last_path: list[dict[str, Any]] = field(default_factory=list)
+    # Bounded coded record of trace-persistence failures (R31/S7, R34): a lost
+    # audit record is its own outcome — distinct from an inference failure and
+    # from a run that never traced — and stays countable after the session ends.
+    trace_write_failures: list[dict[str, Any]] = field(default_factory=list)
     _state_lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
     _local: threading.local = field(default_factory=threading.local, repr=False)
 
@@ -296,8 +300,17 @@ class StructuredStageSession:
             failure_details=dispositions,
         )
 
-    def finish(self, *, cancelled: bool = False) -> None:
-        """Persist the trace when any stage ran. Telemetry failure never touches the task's result."""
+    def finish(self, *, cancelled: bool = False) -> dict[str, Any] | None:
+        """Persist the trace when any stage ran. Telemetry failure never touches the task's result.
+
+        A trace-write failure is its own visible outcome (R31/S7): the session
+        records a bounded, coded diagnostic in ``trace_write_failures`` and
+        returns it, so operators can distinguish a lost audit record from an
+        inference failure and from a run that never traced. The exception's own
+        text is never copied into any record — a storage error can echo
+        pipeline content — so the diagnostic carries the code, the exception
+        class, and the trace identity only.
+        """
         with self._state_lock:
             order = list(self.order)
             counts_snapshot = {
@@ -308,7 +321,7 @@ class StructuredStageSession:
                 for stage_id in order
             }
         if not order and not cancelled:
-            return
+            return None
         from .store import pipeline_store
 
         finished_at = datetime.now(UTC)
@@ -349,4 +362,27 @@ class StructuredStageSession:
         try:
             pipeline_store.put_run(trace)
         except Exception as exc:  # noqa: BLE001 - telemetry must never block the feature
-            logger.warning("Could not persist %s pipeline trace %s: %s", self.spec.label, self.run_id, exc)
+            code = "pipeline_trace_write_failed"
+            with self._state_lock:
+                self.trace_write_failures.append({
+                    "code": code,
+                    "exception_type": type(exc).__name__,
+                    "trace_id": self.run_id,
+                    "at": finished_at.isoformat(),
+                })
+            logger.warning(
+                "Could not persist %s pipeline trace (code=%s; exception=%s; trace=%s)",
+                self.spec.label,
+                code,
+                type(exc).__name__,
+                self.run_id,
+            )
+            return {
+                "trace_write_diagnostic": {
+                    "status": "failed",
+                    "code": code,
+                    "trace_id": self.run_id,
+                    "stage_count": len(order),
+                }
+            }
+        return None

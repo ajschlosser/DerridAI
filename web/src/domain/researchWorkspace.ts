@@ -501,17 +501,17 @@ export function createResearchWorkspace(deps: Deps) {
           ),
         ),
         generation,
+        // Capacity policy (R34 / owner decision D25): the shared Ollama
+        // ceiling is administrator-owned, and a run may only ask for less
+        // work within it. The request-local value is therefore the profile's
+        // own ceiling; the administrator's global setting is never carried
+        // as a request limit. A profile without its own ceiling asks for
+        // nothing, and the server's shared ceiling governs.
         ollama_concurrency_limit:
-          provider === "ollama"
-            ? Math.max(
-                1,
-                Math.min(
-                  32,
-                  Number(
-                    profile.max_concurrent_requests ?? state.appConfig.ollama_rag_concurrency ?? 1,
-                  ) || 1,
-                ),
-              )
+          provider === "ollama" &&
+          profile.max_concurrent_requests != null &&
+          Number(profile.max_concurrent_requests) > 0
+            ? Math.max(1, Math.min(32, Math.trunc(Number(profile.max_concurrent_requests))))
             : null,
         bind_citations: Boolean(cfg.bind_citations),
         include_works_cited: Boolean(cfg.include_works_cited),

@@ -59,17 +59,43 @@ _RAG_PIPELINE_EXECUTOR = ThreadPoolExecutor(
 )
 
 
+def _failure_code_detail(code: str, exc: BaseException) -> str:
+    """Bounded coded diagnostic: the stable code and the exception class only.
+
+    An exception's own text can quote the prompts, source text, evidence, or
+    credentials carried by the failed payload, so it never enters a job record,
+    event, or warning (R34). The code and class stay actionable: they identify
+    the failing write and its failure family for an operator.
+    """
+
+    return f"{code} ({type(exc).__name__})"
+
+
 class RAGJobManager(PersistentJobStateMixin):
     JOB_TYPE = "rag"
     """
-    RAG scheduling uses provider-profile concurrency gates.
+    RAG scheduling separates administrator-owned global capacity from
+    request-local scheduling (cELF remediation R34, owner decision D25).
 
-    * Ollama retains a runtime GPU-oriented gate and also receives the selected
-      profile's requested maximum.
+    * The shared Ollama runtime ceiling is administrator capacity: only the
+      administrative limit action (``set_ollama_limit``) moves it. Every
+      Ollama job also passes through this process-wide gate, so the ceiling
+      bounds aggregate runtime work no matter what individual runs request.
+    * A run's own concurrency request is request-local scheduling: it may ask
+      for less work within the shared ceiling, and can never raise the ceiling
+      or change it for anyone else. The request value is recorded on the job's
+      scheduling block for audit; the job's effective ceiling is the request
+      capped by the administrator ceiling.
     * OpenAI-compatible / FreeLLM jobs receive independent daemon threads but
-      wait behind the selected provider profile's max_concurrent_requests gate.
-      Large limits preserve high parallelism without forcing unrelated provider
-      profiles to share one global bottleneck.
+      wait behind the selected provider profile's max_concurrent_requests
+      gate. Profile ceilings stay independent of the Ollama gate and of each
+      other: a large profile limit preserves high parallelism without forcing
+      unrelated provider profiles to share one global bottleneck.
+
+    Failure diagnostics on this manager are bounded and coded (R34): a
+    persistence or provider failure is recorded with its stable code and the
+    exception's class, never the exception's own text, because the failed
+    payload can carry prompts, source text, evidence, or credentials.
     """
 
     def __init__(
@@ -159,22 +185,16 @@ class RAGJobManager(PersistentJobStateMixin):
             }
             for item in body.selected_evidence
         ]
+        # Request-local scheduling (R34/D25): the run's own Ollama request may
+        # reduce work within the administrator-owned shared ceiling. It never
+        # moves the ceiling itself; only the administrative limit action does.
         requested_ollama_limit = (
-            body.ollama_concurrency_limit
-            if body.provider == "ollama"
+            max(1, min(32, int(body.ollama_concurrency_limit)))
+            if body.provider == "ollama" and body.ollama_concurrency_limit is not None
             else None
         )
 
         with self._lock:
-            if requested_ollama_limit is not None:
-                self._ollama_max_concurrent = max(
-                    1,
-                    min(32, int(requested_ollama_limit)),
-                )
-                capacity_coordinator.set_limit(
-                    "ollama_runtime", "global", self._ollama_max_concurrent
-                )
-
             profile_limit = provider_limit(
                 body.max_concurrent_requests, default=32, maximum=64
             )
@@ -185,6 +205,7 @@ class RAGJobManager(PersistentJobStateMixin):
             }
             if body.provider == "ollama":
                 scheduling["ollama_global_limit"] = self._ollama_max_concurrent
+                scheduling["ollama_request_limit"] = requested_ollama_limit
             job = {
                 "id": job_id,
                 "type": "rag",
@@ -515,7 +536,14 @@ class RAGJobManager(PersistentJobStateMixin):
 
     def _acquire_ollama_slot(self, job_id: str) -> CapacityPermit | None:
         with self._lock:
+            # The administrator ceiling governs admission for every Ollama job.
+            # The job's own request can only reduce work within it (R34/D25):
+            # it caps this job's ceiling and is recorded on the job for audit.
             limit = self._ollama_max_concurrent
+            job = self._jobs.get(job_id)
+            requested = ((job or {}).get("scheduling") or {}).get("ollama_request_limit")
+            if isinstance(requested, int) and not isinstance(requested, bool):
+                limit = min(limit, max(1, requested))
 
         def cancelled() -> bool:
             with self._lock:
@@ -816,16 +844,18 @@ class RAGJobManager(PersistentJobStateMixin):
                             f"Saved {cache_info['record_id']} to _response_cache",
                         )
                     except Exception as exc:
-                        cache_error = str(exc)
-                        result.setdefault("warnings", []).append(
-                            f"Response cache write failed: {cache_error}"
+                        # Bounded coded diagnostic (R34): the cache write payload
+                        # carries the prompt, answer, and evidence, so an
+                        # exception excerpt could quote them into the job record.
+                        cache_error = _failure_code_detail(
+                            "response_cache_write_failed", exc
                         )
-                        progress(
-                            "response_cache",
-                            1,
-                            1,
-                            f"Response cache write failed: {cache_error}",
+                        detail = (
+                            f"Response cache write failed [{cache_error}]. The "
+                            "completed answer was not saved to the response cache."
                         )
+                        result.setdefault("warnings", []).append(detail)
+                        progress("response_cache", 1, 1, detail)
 
                     # Durable Research memory is independent of the
                     # rebuildable response-cache projection. The row carries
@@ -853,8 +883,13 @@ class RAGJobManager(PersistentJobStateMixin):
                             reason="completed_research_response",
                         )
                     except Exception as memory_error:
+                        # The memory row carries the question, answer, and
+                        # evidence; the diagnostic stays coded (R34).
                         result.setdefault("warnings", []).append(
-                            f"Response memory persistence failed: {memory_error}"
+                            "Response memory persistence failed "
+                            f"[{_failure_code_detail('response_memory_write_failed', memory_error)}]. "
+                            "The answer is complete, but durable Research memory "
+                            "did not record it."
                         )
                     try:
                         provenance = self._persist_response_provenance(
@@ -865,8 +900,11 @@ class RAGJobManager(PersistentJobStateMixin):
                         )
                         result["claim_provenance"] = provenance
                     except Exception as provenance_error:
+                        # Claims quote the answer text; the diagnostic stays coded (R34).
                         result.setdefault("warnings", []).append(
-                            f"Claim provenance persistence failed: {provenance_error}"
+                            "Claim provenance persistence failed "
+                            f"[{_failure_code_detail('claim_provenance_write_failed', provenance_error)}]. "
+                            "The answer's claims and support bindings were not recorded."
                         )
 
                 auto_grade_result = None
@@ -953,10 +991,15 @@ class RAGJobManager(PersistentJobStateMixin):
                         result["auto_grade_model"] = grade_model
                         result["auto_grade_response_cache"] = grade_payload.get("response_cache")
                         if grade_payload.get("response_cache_error"):
-                            result["auto_grade_response_cache_error"] = grade_payload["response_cache_error"]
+                            # The grading payload quotes the question and answer,
+                            # and the grading tool reports its cache failure as a
+                            # raw excerpt; that text never rides this surface
+                            # (R34). The bounded code stays on the result.
+                            result["auto_grade_response_cache_error"] = "auto_grade_cache_write_failed"
                             result.setdefault("warnings", []).append(
-                                "Auto-grade completed, but saving the grade to the response cache failed: "
-                                + str(grade_payload["response_cache_error"])
+                                "Auto-grade completed, but saving the grade to the response cache failed "
+                                "[auto_grade_cache_write_failed]. The grade is complete; the cached "
+                                "copy was not saved."
                             )
                         result.setdefault("stages", []).append({
                             "name": "auto_grade",
@@ -991,7 +1034,14 @@ class RAGJobManager(PersistentJobStateMixin):
                             "The Research answer is complete; retry grading from the Response Library."
                         )
                         result["auto_grade_error"] = auto_grade_error
-                        result["auto_gradeerror_details"] = failure
+                        # A provider error can quote request content, so the
+                        # stored diagnostic is bounded and coded (R34): the raw
+                        # message and response excerpt stay out of the result.
+                        result["auto_gradeerror_details"] = {
+                            "code": "auto_grade_provider_failed",
+                            "exception_type": type(exc).__name__,
+                            "http_status": failure.get("http_status"),
+                        }
                         result.setdefault("stages", []).append({
                             "name": "auto_grade",
                             "seconds": time.perf_counter() - auto_grade_started,
@@ -1029,8 +1079,12 @@ class RAGJobManager(PersistentJobStateMixin):
                     # Telemetry is important but must never destroy a completed
                     # scholarly answer. Surface the failure on the run so an
                     # administrator can repair observability independently.
+                    # The diagnostic stays coded (R34): the trace payload can
+                    # quote run content, never the exception's own text.
                     result.setdefault("warnings", []).append(
-                        f"Pipeline trace persistence failed: {trace_error}"
+                        "Pipeline trace persistence failed "
+                        f"[{_failure_code_detail('pipeline_trace_write_failed', trace_error)}]. "
+                        "The run's operational trace was not recorded."
                     )
 
                 with self._lock:

@@ -308,6 +308,81 @@ describe("research workspace commands", () => {
     expect(await researcher.workspace.refreshResearchJobs()).toEqual([]);
   });
 
+  // Capacity policy (R34 / D25): the shared Ollama ceiling is administrator-owned;
+  // a run may only ask for less work within it. The request payload therefore
+  // carries the profile's own ceiling — never the administrator's global setting.
+  it("sends the profile's own Ollama ceiling, never the administrator's global setting", async () => {
+    const api = vi.fn(async () => ({ id: "cap-job", status: "queued" }));
+    const { state, workspace } = setup({
+      hasCapability: () => true,
+      trf: () => "Started",
+      selectedEvidenceEntries: () => [{ key: "pinned", record_id: "r1" }],
+      selectedEvidencePayload: () => [{ record_id: "r1", collection: "corpus" }],
+      providerProfile: () => ({
+        id: "p",
+        type: "ollama",
+        model: "model",
+        max_concurrent_requests: 3,
+      }),
+      isResearcher: () => true,
+      api,
+    });
+    state.appConfig.ollama_rag_concurrency = 8;
+    await workspace.startResearchRun({
+      prompt: "How much capacity does this run ask for?",
+      skip_retrieval: true,
+    });
+    const body = JSON.parse((api.mock.calls[0] as unknown as [string, { body: string }])[1].body);
+    expect(body.ollama_concurrency_limit).toBe(3);
+    expect(body.max_concurrent_requests).toBe(3);
+  });
+
+  it("asks for no Ollama request limit when the profile declares none", async () => {
+    const api = vi.fn(async () => ({ id: "cap-job-2", status: "queued" }));
+    const { state, workspace } = setup({
+      hasCapability: () => true,
+      trf: () => "Started",
+      selectedEvidenceEntries: () => [{ key: "pinned", record_id: "r1" }],
+      selectedEvidencePayload: () => [{ record_id: "r1", collection: "corpus" }],
+      providerProfile: () => ({ id: "p", type: "ollama", model: "model" }),
+      isResearcher: () => true,
+      api,
+    });
+    state.appConfig.ollama_rag_concurrency = 8;
+    await workspace.startResearchRun({
+      prompt: "Who governs the shared ceiling then?",
+      skip_retrieval: true,
+    });
+    const body = JSON.parse((api.mock.calls[0] as unknown as [string, { body: string }])[1].body);
+    // null asks for nothing: the administrator-owned shared ceiling governs.
+    expect(body.ollama_concurrency_limit).toBeNull();
+  });
+
+  it("never carries an Ollama request limit on an OpenAI-compatible run", async () => {
+    const api = vi.fn(async () => ({ id: "cap-job-3", status: "queued" }));
+    const { workspace } = setup({
+      hasCapability: () => true,
+      trf: () => "Started",
+      selectedEvidenceEntries: () => [{ key: "pinned", record_id: "r1" }],
+      selectedEvidencePayload: () => [{ record_id: "r1", collection: "corpus" }],
+      providerProfile: () => ({
+        id: "p",
+        type: "openai",
+        model: "model",
+        max_concurrent_requests: 5,
+      }),
+      isResearcher: () => true,
+      api,
+    });
+    await workspace.startResearchRun({
+      prompt: "Which gate applies here?",
+      skip_retrieval: true,
+    });
+    const body = JSON.parse((api.mock.calls[0] as unknown as [string, { body: string }])[1].body);
+    expect(body.ollama_concurrency_limit).toBeNull();
+    expect(body.max_concurrent_requests).toBe(5);
+  });
+
   it("clamps the Response Library page request and checks access", async () => {
     const api = vi.fn(async () => ({ records: [] }));
     const { workspace } = setup({ canAccessPage: () => true, api });

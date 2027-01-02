@@ -293,6 +293,7 @@ class ReviewActionsMixin:
         def _score_recheck(self, build_id: str, record: dict[str, Any], field: str, value: Any, prior_status: dict[str, Any]) -> bool: ...
         def _reopen_due_rechecks(self, build_id: str, records: list[dict[str, Any]], just_decided: dict[str, Any], profile: dict[str, Any]) -> None: ...
         def _schedule_metadata_exemplar_projection(self, build_id: str) -> None: ...
+        def _append_warning(self, build_id: str, message: str) -> None: ...
         def _record_boundary_editorial_example(
             self,
             build_id: str,
@@ -383,22 +384,31 @@ class ReviewActionsMixin:
         self,
         build_id: str,
         promoted: dict[str, list[str]],
-    ) -> None:
+    ) -> dict[str, Any] | None:
         """Persist durable audit bindings for review-confirmed metadata.
 
         SQLite audit bindings are durable provenance. Chroma remains a derived,
         rebuildable projection and is scheduled only after the reviewed record
         has been persisted successfully.
+
+        A review target that disappears before its decision can be bound is
+        reported, never skipped silently (cELF remediation R31/S4): the return
+        value names the affected record IDs with a bounded reason code, the
+        build carries a durable warning, and the surviving records' decisions
+        still apply. A caller can therefore state that the missing decision
+        did not apply instead of reading the run as complete.
         """
 
         if not promoted:
-            return
+            return None
         schema = self._schema_for(build_id)
         wrote = False
+        missing: list[str] = []
         for record_id, fields in promoted.items():
             try:
                 record = self.repo.get_record(build_id, record_id)
             except KeyError:
+                missing.append(str(record_id))
                 continue
             migrate_record_assertions(record, schema)
             for field in dict.fromkeys(str(item) for item in fields if str(item)):
@@ -419,6 +429,30 @@ class ReviewActionsMixin:
                 wrote = True
         if wrote:
             self._schedule_metadata_exemplar_projection(build_id)
+        if not missing:
+            return None
+        # Bounded, coded visibility: the build warning is the durable operator
+        # channel (it survives in the build record and publications); the
+        # return value is the per-call contract. Record IDs are internal
+        # identifiers, never source content.
+        self._append_warning(
+            build_id,
+            "review_audit_binding_skipped: "
+            f"{len(missing)} review target(s) disappeared before their decision could "
+            f"be bound ({', '.join(missing[:5])}); those decisions did not apply.",
+        )
+        return {
+            "audit_binding_diagnostic": {
+                "status": "degraded",
+                "reason_code": "review_target_missing",
+                "detail": (
+                    "A review target disappeared before its decision could be "
+                    "bound; the decision did not apply."
+                ),
+                "missing_record_ids": missing[:20],
+                "missing_record_count": len(missing),
+            }
+        }
 
     def _invalidate_metadata_exemplar_projection(
         self,
