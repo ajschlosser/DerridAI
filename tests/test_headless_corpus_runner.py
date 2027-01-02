@@ -22,12 +22,20 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from app.corpus.corpus_run_config import (
     HEADLESS_CORPUS_PIPELINE_FEATURES,
     CorpusRunConfigV2,
     default_run_envelope,
 )
-from app.headless_corpus_runner import HeadlessCorpusRunner
+from app.headless_corpus_runner import (
+    HeadlessCorpusRunner,
+    OutputWriteError,
+    PipelineExecutionError,
+    ProviderExecutionError,
+    PublicationExecutionError,
+    SourceInputError,
+)
 from app.metadata.metadata_schema import default_schema
 
 
@@ -192,3 +200,90 @@ def test_headless_runner_celf_profile_copies_canonical_publication_and_sidecar(t
     assert output.read_bytes() == b"celf-fixture"
     assert output.with_name("celf.jsonl.zst.sha512").is_file()
     assert output.with_name("celf.jsonl.zst.manifest.json").is_file()
+
+
+class RejectingManager(FakeManager):
+    """A build request the shared engine refuses outright."""
+
+    def create(self, request: dict):
+        raise ValueError("request rejected")
+
+
+class NonConformantManager(FakeManager):
+    """A cELF publication that did not pass conformance."""
+
+    def publish(self, build_id: str, **kwargs):
+        return {
+            "publication_id": "publication-1",
+            "record_count": 1,
+            "archive_sha256": "celf-archive-sha",
+            "celf_conformant": False,
+        }
+
+
+def test_headless_runner_refuses_missing_and_empty_sources(tmp_path):
+    runner, _repository, _manager = _runner(tmp_path)
+    config = default_run_envelope()
+    with pytest.raises(SourceInputError, match="does not exist"):
+        runner.run(tmp_path / "missing.txt", config)
+    empty = tmp_path / "empty.txt"
+    empty.write_text("", encoding="utf-8")
+    with pytest.raises(SourceInputError, match="empty"):
+        runner.run(empty, config)
+
+
+def test_headless_runner_maps_a_rejected_build_request_to_a_pipeline_error(tmp_path):
+    repository = FakeRepository(tmp_path / "workspace")
+    runner = HeadlessCorpusRunner(
+        workspace=repository.root,
+        repository=repository,
+        manager=RejectingManager(repository),
+        poll_seconds=0.01,
+    )
+    source = tmp_path / "source.txt"
+    source.write_text("A source-bound passage.", encoding="utf-8")
+    with pytest.raises(PipelineExecutionError, match="request rejected"):
+        runner.run(source, default_run_envelope())
+
+
+def test_headless_runner_codes_a_failed_build_by_stage(tmp_path):
+    runner, repository, _manager = _runner(tmp_path)
+    source = tmp_path / "source.txt"
+    source.write_text("A source-bound passage.", encoding="utf-8")
+    repository.build.update(
+        status="failed", error="extraction exploded", stage="processing"
+    )
+    with pytest.raises(PipelineExecutionError, match="extraction exploded"):
+        runner.run(source, default_run_envelope())
+    repository.build.update(
+        status="failed", error="provider down", stage="enriching"
+    )
+    with pytest.raises(ProviderExecutionError, match="provider down"):
+        runner.run(source, default_run_envelope())
+
+
+def test_headless_runner_refuses_a_celf_profile_that_failed_conformance(tmp_path):
+    repository = FakeRepository(tmp_path / "workspace")
+    runner = HeadlessCorpusRunner(
+        workspace=repository.root,
+        repository=repository,
+        manager=NonConformantManager(repository),
+        poll_seconds=0.01,
+    )
+    source = tmp_path / "source.txt"
+    source.write_text("A source-bound passage.", encoding="utf-8")
+    payload = default_run_envelope().public_snapshot()
+    payload["publication"]["profile"] = "celf"
+    config = CorpusRunConfigV2.model_validate(payload)
+    with pytest.raises(
+        PublicationExecutionError, match="no conformance detail was recorded"
+    ):
+        runner.run(source, config, output=tmp_path / "out.jsonl.zst")
+
+
+def test_headless_runner_refuses_an_output_name_that_is_not_jsonl_zst(tmp_path):
+    runner, _repository, _manager = _runner(tmp_path)
+    source = tmp_path / "source.txt"
+    source.write_text("A source-bound passage.", encoding="utf-8")
+    with pytest.raises(OutputWriteError, match="jsonl.zst"):
+        runner.run(source, default_run_envelope(), output=tmp_path / "out.txt")
