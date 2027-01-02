@@ -51,6 +51,7 @@ from ..metadata.metadata_schema import (
     response_model_for,
 )
 from ..metadata.metadata_schema_store import SchemaNotFound
+from ..record_revision import declared_record_revision
 from .corpus_citations import _citation_strings
 from .corpus_llm_helpers import _stage_limits, _validate_execution_budget
 from .corpus_metadata import (
@@ -1499,7 +1500,7 @@ CURRENT REVIEWED RECORD TEXT:
                 record["accepted"] = False
                 record["needs_review"] = True
                 record["review_reason"] = "Document manifest changed during human review; inherited metadata and citations were regenerated."
-                record["record_revision"] = int(record.get("record_revision") or 1) + 1
+                record["record_revision"] = declared_record_revision(record, operation="the manifest-change regeneration") + 1
             self._rewrite_and_validate(build_id, records)
             build = self.repo.get_build(build_id)
         return build

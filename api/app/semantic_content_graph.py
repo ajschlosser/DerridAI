@@ -33,6 +33,7 @@ from collections import defaultdict
 from typing import Any
 
 from .field_assertions import current_assertion_by_name, migrate_record_assertions
+from .record_revision import declared_record_revision
 from .semantic_identity import (
     SEMANTIC_IDENTITY_VERSION,
     EquivalenceProfile,
@@ -135,7 +136,7 @@ def _evidence(record: dict[str, Any], fields: list[str]) -> list[dict[str, Any]]
             refs.append(
                 {
                     "record_id": str(record.get("record_id") or ""),
-                    "record_revision": int(record.get("record_revision") or 0),
+                    "record_revision": declared_record_revision(record, operation="the semantic-graph evidence reference"),
                     "field": field,
                     "block_ids": block_ids,
                     "external_block_ids": external,

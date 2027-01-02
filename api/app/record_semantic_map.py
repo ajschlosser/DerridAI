@@ -40,6 +40,7 @@ from typing import Any
 
 from .document_intelligence import record_annotations_current
 from .nlp_annotations import current_terms
+from .record_revision import declared_record_revision
 from .semantic_content_graph import (
     _slug,
     document_entity_kind,
@@ -455,7 +456,7 @@ class _SemanticIndex:
             "version": RECORD_SEMANTIC_MAP_VERSION,
             "kind": "record_semantic_map",
             "record_id": record_id,
-            "record_revision": int(record.get("record_revision") or 0),
+            "record_revision": declared_record_revision(record, operation="the record semantic-map projection"),
             "record_text_sha256": _sha256(str(record.get("text") or "")),
             "layers": {
                 "document_intelligence": document_layer,

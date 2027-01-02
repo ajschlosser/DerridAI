@@ -58,6 +58,7 @@ from .field_assertions import (
     project_record_assertions,
 )
 from .llm import ARRAY_FIELDS, BOOLEAN_FIELDS, NUMBER_FIELDS, STRING_FIELDS
+from .record_revision import declared_record_revision_or_none
 
 # Record keys the server manages. Audit history and assertion state are
 # derived server-side; underscore-prefixed keys are internal storage
@@ -697,15 +698,23 @@ class WriteMixin:
         existing = self.get_record(store, chroma_id, include_updates=True)
         if existing is None:
             raise KeyError(f"Record {chroma_id!r} was not found.")
-        current_revision = int(existing.get("record_revision") or 1)
-        if (
-            expected_record_revision is not None
-            and int(expected_record_revision) != current_revision
-        ):
-            raise StaleRecordRevisionError([
-                f"This Record is at revision {current_revision}; the edit expected "
-                f"revision {int(expected_record_revision)}. Reload the Record and retry."
-            ])
+        # The store write contract makes record_revision optional ("must be an
+        # integer of at least 1 when present"), so absence is a legal state
+        # here, not a defect (owner ruling D26): a conflict check against an
+        # expected revision still fails when the record declares none, and a
+        # substantive patch never mints a first revision for it.
+        current_revision = declared_record_revision_or_none(existing, operation="this store edit")
+        if expected_record_revision is not None:
+            if current_revision is None:
+                raise StaleRecordRevisionError([
+                    "This Record declares no revision; the edit expected "
+                    f"revision {int(expected_record_revision)}. Reload the Record and retry."
+                ])
+            if int(expected_record_revision) != current_revision:
+                raise StaleRecordRevisionError([
+                    f"This Record is at revision {current_revision}; the edit expected "
+                    f"revision {int(expected_record_revision)}. Reload the Record and retry."
+                ])
         reserved = store_patch_immutable_key_errors(changes or {}) + store_managed_key_errors(
             (changes or {}).keys()
         )
@@ -736,7 +745,10 @@ class WriteMixin:
         if json.dumps(
             _substantive(existing), sort_keys=True, default=str
         ) != json.dumps(_substantive(merged), sort_keys=True, default=str):
-            merged["record_revision"] = current_revision + 1
+            # Only a record that declares a revision has one to advance; an
+            # absent revision stays absent rather than being minted here.
+            if current_revision is not None:
+                merged["record_revision"] = current_revision + 1
         entries = _normalize_audit_entries(audit_entries, actor)
         if not entries and actor:
             entries = _server_generated_audit_entries(existing, changes or {}, actor)

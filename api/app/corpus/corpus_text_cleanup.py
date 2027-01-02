@@ -48,6 +48,7 @@ import unicodedata
 from collections import Counter
 from typing import Any
 
+from ..record_revision import declared_record_revision
 from .corpus_record_quality import iso_now
 
 TEXT_CLEANUP_RULES = {
@@ -337,7 +338,7 @@ def apply_automatic_text_cleanup(records: list[dict[str, Any]], rules: list[str]
         record["text_revision_history"] = history[-50:]
         # A cleanup that changed the text is a committed content change:
         # advance the revision that evidence pins and staleness guards read.
-        record["record_revision"] = int(record.get("record_revision") or 1) + 1
+        record["record_revision"] = declared_record_revision(record, operation="the text-cleanup edit") + 1
         revisions_advanced += 1
         changed_records += 1
         total_changes += int(report["changes"])

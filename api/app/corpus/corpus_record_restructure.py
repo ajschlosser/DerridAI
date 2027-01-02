@@ -31,6 +31,7 @@ import uuid
 from typing import Any
 
 from ..locator_contract import PAGE, TIME, classify_span
+from ..record_revision import declared_record_revision
 from .corpus_record_quality import iso_now
 from .corpus_segmentation import _construct_records
 
@@ -589,7 +590,7 @@ def reconcile_recoverable_source_unit_references(
         # resolve to, even when the text is preserved. Advance the revision so
         # pins bound to the previous membership become visibly stale instead of
         # silently resolving against the new units.
-        record["record_revision"] = int(record.get("record_revision") or 1) + 1
+        record["record_revision"] = declared_record_revision(record, operation="the record restructure") + 1
         changed_records += 1
 
     return changed_records
@@ -906,7 +907,7 @@ def repair_record_source_topology(
         record["source_topology_reconciliation_history"] = history[-50:]
         # As in the recoverable-reference repair, a moved binding invalidates
         # pins bound to the previous membership: advance the revision.
-        record["record_revision"] = int(record.get("record_revision") or 1) + 1
+        record["record_revision"] = declared_record_revision(record, operation="the source-topology reconciliation") + 1
         events.append({"record_id": record_id, **event})
     return events
 
@@ -1044,7 +1045,7 @@ def mint_record(
         "operation": operation,
         "transaction_id": transaction_id,
         "parent_record_ids": [str(parent.get("record_id")) for parent in parents],
-        "parent_revisions": {str(parent.get("record_id")): int(parent.get("record_revision") or 1) for parent in parents},
+        "parent_revisions": {str(parent.get("record_id")): declared_record_revision(parent, operation="the structural-edit lineage") for parent in parents},
         "source_blocks_precise": precise,
         "at": iso_now(),
     }

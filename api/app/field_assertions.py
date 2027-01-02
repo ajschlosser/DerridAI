@@ -35,6 +35,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from .metadata.metadata_values import is_placeholder
+from .record_revision import declared_record_revision_or_none
 
 logger = logging.getLogger(__name__)
 
@@ -405,7 +406,7 @@ def _new_assertion(
         record,
         FieldAssertion(
             record_id=str(record.get("record_id") or ""),
-            record_revision=int(record.get("record_revision") or 1),
+            record_revision=declared_record_revision_or_none(record, operation="building the field assertion"),
             field_id=field_id_override or field_identity(field_name, schema),
             field_name=field_name,
             value=value,
@@ -691,7 +692,7 @@ def confirm_assertion(record: dict[str, Any], assertion: FieldAssertion, *, acto
             "actor": actor,
             "reason": reason or assertion.reason,
             "legacy_status": None,
-            "record_revision": int(record.get("record_revision") or assertion.record_revision or 1),
+            "record_revision": declared_record_revision_or_none(record, operation="the human-confirmation supersession"),
             "supersedes_assertion_id": assertion.assertion_id,
             "created_at": _now(),
         }),
@@ -930,7 +931,7 @@ def replace_assertion_evidence(
         record,
         assertion.model_copy(update={
             "assertion_id": f"assertion-{uuid.uuid4().hex}",
-            "record_revision": int(record.get("record_revision") or assertion.record_revision or 1),
+            "record_revision": declared_record_revision_or_none(record, operation="the evidence-binding supersession"),
             "evidence": copy.deepcopy(evidence),
             "actor": actor or assertion.actor,
             "reason": reason or assertion.reason,
@@ -1294,10 +1295,11 @@ def _legacy_assertion(
     if value_status == "confirmed_absent":
         value = None
     raw_evidence = evidence if isinstance(evidence, list) else [evidence] if isinstance(evidence, dict) else []
+    declared_revision = declared_record_revision_or_none(record, operation="the legacy-status assertion")
     candidate = FieldAssertion(
-        assertion_id=f"assertion-{uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([record.get('record_id'), record.get('record_revision'), field_identity(field_name, schema), legacy_status_name, value, status, raw_evidence], default=str, sort_keys=True)).hex}",
+        assertion_id=f"assertion-{uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([record.get('record_id'), declared_revision, field_identity(field_name, schema), legacy_status_name, value, status, raw_evidence], default=str, sort_keys=True)).hex}",
         record_id=str(record.get("record_id") or ""),
-        record_revision=int(record.get("record_revision") or 1),
+        record_revision=declared_revision,
         field_id=field_identity(field_name, schema),
         field_name=field_name,
         value=value,
@@ -1504,7 +1506,7 @@ def accept_unreviewed_suggestions(record: dict[str, Any]) -> int:
             "assertion_id": f"assertion-{uuid.uuid4().hex}",
             "legacy_metadata": {**candidate.legacy_metadata, "autonomous_decision": decision},
             "reason": candidate.reason or "Selected by autonomous policy without human confirmation.",
-            "record_revision": int(record.get("record_revision") or candidate.record_revision or 1),
+            "record_revision": declared_record_revision_or_none(record, operation="the autonomous selection supersession"),
             "supersedes_assertion_id": current.assertion_id,
             "created_at": decision["at"],
         }))

@@ -57,6 +57,7 @@ from ..metadata.metadata_schema import MetadataSchema
 from ..nlp_annotations import annotate_record
 from ..pipelines.corpus_reviewer_evidence_choice import ReviewerEvidenceChoiceSession
 from ..provenance_memory import persist_record_decision
+from ..record_revision import declared_record_revision
 from ..reviewer_context import current_reviewer
 from ..semantic_identity import ValueEquivalenceResult, canonical_value_key
 from ..semantic_identity_registry import compare_field_values
@@ -243,7 +244,7 @@ def _project_voice_assignment(
             reason=f"Reviewer assigned the diarized voice {voice_id}.",
         )
         project_record_assertions(record)
-        record["record_revision"] = int(record.get("record_revision") or 0) + 1
+        record["record_revision"] = declared_record_revision(record, operation="the reviewer's voice assignment") + 1
         record["updated_at"] = iso_now()
         changed[0] += 1
 
@@ -330,7 +331,7 @@ class ReviewActionsMixin:
 
 
     def _assert_record_revision(self, record: dict[str, Any], expected_revision: int | None) -> int:
-        current_revision = int(record.get("record_revision") or 1)
+        current_revision = declared_record_revision(record, operation="the review edit")
         if expected_revision is not None and current_revision != int(expected_revision):
             raise ValueError("This record changed after it was opened. Reload it before continuing.")
         return current_revision
@@ -577,7 +578,7 @@ class ReviewActionsMixin:
                     if len(blocked_record_ids) < 100:
                         blocked_record_ids.append(str(record.get("record_id") or ""))
                     continue
-                current_revision = int(record.get("record_revision") or 1)
+                current_revision = declared_record_revision(record, operation="the bulk review disposition")
                 record["review_disposition"] = disposition
                 record["accepted"] = disposition == "accepted"
                 record["rejected"] = disposition == "rejected"
@@ -623,7 +624,7 @@ class ReviewActionsMixin:
             current = live.get(str(copied.get("record_id") or ""))
             if current is not None:
                 if json.dumps(copied, sort_keys=True, default=str) != json.dumps(current, sort_keys=True, default=str):
-                    copied["record_revision"] = int(current.get("record_revision") or 1) + 1
+                    copied["record_revision"] = declared_record_revision(current, operation="the bulk-snapshot restore") + 1
             restored.append(copied)
         return restored
 
@@ -647,7 +648,7 @@ class ReviewActionsMixin:
             })
             restored = json.loads(json.dumps(entry["previous_record"]))
             if json.dumps(restored, sort_keys=True, default=str) != json.dumps(current, sort_keys=True, default=str):
-                restored["record_revision"] = int(current.get("record_revision") or 1) + 1
+                restored["record_revision"] = declared_record_revision(current, operation="the review-history undo") + 1
             self._rewrite_targeted_record(build_id, restored, current)
             self.repo.save_checkpoint(build_id, "review_history", {"undo": undo, "redo": redo[-40:]})
             self._invalidate_metadata_exemplar_projection(
@@ -693,7 +694,7 @@ class ReviewActionsMixin:
             })
             restored = json.loads(json.dumps(entry["previous_record"]))
             if json.dumps(restored, sort_keys=True, default=str) != json.dumps(current, sort_keys=True, default=str):
-                restored["record_revision"] = int(current.get("record_revision") or 1) + 1
+                restored["record_revision"] = declared_record_revision(current, operation="the review-history redo") + 1
             self._rewrite_targeted_record(build_id, restored, current)
             self.repo.save_checkpoint(build_id, "review_history", {"undo": undo[-40:], "redo": redo})
             self._invalidate_metadata_exemplar_projection(
@@ -874,7 +875,7 @@ class ReviewActionsMixin:
         target = self.repo.get_record(build_id, record_id)
         previous_record = json.loads(json.dumps(target))
         self._assert_human_review_available(build_id, target)
-        current_revision = int(target.get("record_revision") or 1)
+        current_revision = declared_record_revision(target, operation="the metadata edit")
         if expected_revision is not None and current_revision != int(expected_revision):
             raise ValueError("This record changed after it was opened. Reload it before saving metadata.")
         self._push_record_review_history(build_id, action="metadata_edit", record_id=record_id, previous_record=previous_record)
@@ -998,7 +999,7 @@ class ReviewActionsMixin:
         self._reopen_due_rechecks(build_id, [target, *scheduled_others], target, profile)
         for other in scheduled_others:
             if json.dumps(other, sort_keys=True, default=str) != before_others[str(other.get("record_id"))]:
-                other["record_revision"] = int(other.get("record_revision") or 1) + 1
+                other["record_revision"] = declared_record_revision(other, operation="the recheck rescheduling") + 1
                 self.repo.update_record(build_id, other)
         _sync_record_metadata_state(target, profile)
         _settle_enrichment_review_reason(target)
@@ -1119,7 +1120,7 @@ class ReviewActionsMixin:
             record["metadata_decisions"] = decisions[-100:]
             record["metadata_reviewed_at"] = iso_now()
             _mark_human_touch(record, list(changes))
-            record["record_revision"] = int(record.get("record_revision") or 1) + 1
+            record["record_revision"] = declared_record_revision(record, operation="the bulk metadata edit") + 1
             _sync_record_metadata_state(record, profile)
             inline, full = _citation_strings(record)
             record["inline_citation"] = inline; record["full_citation"] = full
@@ -1319,7 +1320,7 @@ class ReviewActionsMixin:
                 self.patch_evidence(
                     build_id, record_id, field, evidence_block_ids or [],
                     reason=evidence_note,
-                    expected_revision=int(self.repo.get_record(build_id, record_id).get("record_revision") or 1),
+                    expected_revision=declared_record_revision(self.repo.get_record(build_id, record_id), operation="the evidence binding that follows the save"),
                     source_kind="reviewer_knowledge" if evidence_source == "reviewer_knowledge" else "source_span",
                     external_block_ids=external_evidence_block_ids,
                 )
@@ -1678,7 +1679,7 @@ class ReviewActionsMixin:
         target = self.repo.get_record(build_id, record_id)
         previous_record = json.loads(json.dumps(target))
         self._assert_human_review_available(build_id, target)
-        current_revision = int(target.get("record_revision") or 1)
+        current_revision = declared_record_revision(target, operation="the evidence edit")
         if expected_revision is not None and current_revision != int(expected_revision):
             raise ValueError("This record changed after it was opened. Reload it before editing evidence.")
         allowed_ids = set(map(str, target.get("source_unit_ids") or []))

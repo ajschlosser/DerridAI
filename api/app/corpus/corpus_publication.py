@@ -34,6 +34,7 @@ from ..field_assertions import (
     project_record_assertions,
     store_assertion,
 )
+from ..record_revision import declared_record_revision_or_none
 from .corpus_metadata import DISCOURSE_ROLES, REGION_TYPES
 
 
@@ -474,7 +475,13 @@ def _quarantine_invalid_autonomous_core_values(record: dict[str, Any]) -> int:
         if existing is None:
             invalid_assertion = FieldAssertion(
                 record_id=str(record.get("record_id") or ""),
-                record_revision=int(record.get("record_revision") or 1),
+                # The FieldAssertion contract carries an absent revision as
+                # None (T02 pins it). mypy 2.3.1's synthesized pydantic init
+                # drops the None from optional-field parameters under this
+                # module's strict-optional setting, so a legitimately optional
+                # value is rejected here; remove this ignore if the synthesis
+                # is ever fixed (warn-unused-ignores will flag it).
+                record_revision=declared_record_revision_or_none(record, operation="the publication projection"),  # type: ignore[arg-type]
                 field_id=field_identity(field),
                 field_name=field,
                 value=None,

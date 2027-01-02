@@ -52,7 +52,7 @@ def make(tmp_path: Path, *, status: str = "awaiting_review", stage: str = "revie
     build.update(manifest_revision=1)
     repo.save_build(build)
     rows = [
-        {"record_id": f"r{i}", "text": f"text {i}", "accepted": True, "review_disposition": "accepted", "metadata_field_status": {}}
+        {"record_id": f"r{i}", "record_revision": 1, "text": f"text {i}", "accepted": True, "review_disposition": "accepted", "metadata_field_status": {}}
         for i in (1, 2)
     ]
     repo.save_records(build["build_id"], rows)

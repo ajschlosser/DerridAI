@@ -34,6 +34,7 @@ from ..field_assertions import (
     project_record_assertions,
     store_assertion,
 )
+from ..record_revision import declared_record_revision
 from .corpus_metadata import MANIFEST_INHERITED_FIELDS
 from .corpus_record_quality import iso_now
 from .corpus_review_state import _effective_disposition
@@ -132,7 +133,7 @@ def _mark_human_touch(record: dict[str, Any], fields: list[str] | set[str] | tup
             touched.append(field_name)
     record["human_touched_fields"] = touched
     record["human_touched_at"] = iso_now()
-    record["human_touched_revision"] = int(record.get("record_revision") or 1) + 1
+    record["human_touched_revision"] = declared_record_revision(record, operation="the human-review edit") + 1
     activity = dict(record.get("activity") or {})
     activity["human_review_count"] = int(activity.get("human_review_count") or 0) + 1
     activity["last_human_reviewed_at"] = record["human_touched_at"]

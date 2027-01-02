@@ -56,6 +56,7 @@ from ..field_assertions import (
 )
 from ..models import PdfCorpusRecordSizing
 from ..operation_events import note_corpus_generation_progress, note_model_activity
+from ..record_revision import declared_record_revision
 from ..reviewer_context import current_reviewer
 from .corpus_llm_helpers import (
     _is_transport_error,
@@ -1226,7 +1227,7 @@ class BuildLifecycleMixin:
                         "decisions": outcome.get("decisions") or [],
                         "settled_fields": [f["field"] for f in outcome["filled"]],
                     }
-                    record["record_revision"] = int(record.get("record_revision") or 1) + 1
+                    record["record_revision"] = declared_record_revision(record, operation="the autonomous acceptance of the record") + 1
                     accepted += 1
                 else:
                     if outcome.get("decisions"):

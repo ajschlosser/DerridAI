@@ -54,6 +54,7 @@ from ..field_assertions import (
 )
 from ..metadata.metadata_schema import MetadataSchema, default_schema
 from ..operation_events import note_record_metadata
+from ..record_revision import declared_record_revision
 from .corpus_enrichment_feedback import enrichment_informational_event
 from .corpus_enrichment_helpers import (
     _RECORD_SOURCE_KEYS,
@@ -1286,7 +1287,7 @@ class EnrichmentRerunsMixin:
                     # Content moved, so the revision moves with it: any worker
                     # snapshot taken earlier now fails the source-match guard
                     # instead of merging stale state over this result.
-                    merged["record_revision"] = int(row.get("record_revision") or 1) + 1
+                    merged["record_revision"] = declared_record_revision(row, operation="merging the rerun result into the record") + 1
                 row.clear()
                 row.update(merged)
                 applied.clear()

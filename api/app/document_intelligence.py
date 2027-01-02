@@ -39,6 +39,7 @@ from urllib.parse import urlparse
 
 from .corpus.corpus_document_context import record_fingerprint
 from .nlp_annotations import language_code, load_pipeline
+from .record_revision import declared_record_revision
 
 DOCUMENT_INTELLIGENCE_VERSION = 2
 MAX_DOCUMENT_CHARS = 4_000_000
@@ -93,7 +94,7 @@ def document_text_for_records(
         spans.append(
             {
                 "record_id": str(record.get("record_id") or ""),
-                "record_revision": int(record.get("record_revision") or 0),
+                "record_revision": declared_record_revision(record, operation="the document-intelligence analysis"),
                 "start": start,
                 "end": cursor,
                 "text_sha256": _sha256(text),

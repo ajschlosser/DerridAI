@@ -47,6 +47,7 @@ from .locator_contract import (
     declared_locator_kind,
     locator_fields,
 )
+from .record_revision import declared_record_revision_or_none
 from .system_store import system_store
 
 DecisionKind = Literal["value", "absence", "correction"]
@@ -351,7 +352,7 @@ def persist_record_decision(
     binding = MetadataMemoryBinding(
         record_id=str(record.get("record_id") or ""),
         scope_id=str(scope_id or "") or None,
-        record_revision=int(record.get("record_revision") or 1),
+        record_revision=declared_record_revision_or_none(record, operation="recording the reviewer decision"),
         source_document_id=source_document_id or None,
         field_id=field_id,
         field_name=field_name,
