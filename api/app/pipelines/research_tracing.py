@@ -27,6 +27,7 @@ from __future__ import annotations
 from hashlib import sha256
 from typing import Any
 
+from ..chroma_response_cache import GRADING_PACKET_CONTRACT
 from ..models import RAGRunRequest
 from .models import PipelineDefinition, PipelineRunTrace, PipelineStageTrace
 from .research import classify_cross_encoder_failure, compile_research_pipeline
@@ -558,6 +559,11 @@ def build_research_trace(
                 else {}
             )
             grade_failed = bool(result.get("auto_grade_error"))
+            grade_cache = (
+                result.get("auto_grade_response_cache")
+                if isinstance(result.get("auto_grade_response_cache"), dict)
+                else {}
+            )
             trace_stages.append(
                 trace_stage(
                     plan.evaluation_stage_id,
@@ -581,6 +587,17 @@ def build_research_trace(
                         )
                         or None
                     ),
+                    parameters={
+                        # The grading packet (cELF remediation R26) is retained
+                        # per grade entry on the owner-scoped saved response;
+                        # the trace cites where it lives, never its content.
+                        "grading_packet_contract": GRADING_PACKET_CONTRACT,
+                        "grading_packet_retention": (
+                            f"grade history on response-cache record {grade_cache.get('record_id')}"
+                            if grade_cache.get("record_id")
+                            else "the grade was not persisted to a response-cache record"
+                        ),
+                    },
                     fallback_reason=(
                         str(result.get("auto_grade_error") or "")[
                             :MAX_TRACE_STRING
@@ -644,8 +661,42 @@ def build_research_trace(
             "context_consumed": thread_audit.get("context_consumed", False),
             "context_characters": selection.get("character_count", 0),
             "derived_query_hash": sha256(str((thread_audit.get("contextualization") or {}).get("derived_query") or "").encode()).hexdigest(),
-            "contextualization_attempted": (thread_audit.get("contextualization") or {}).get("attempted", False),
-            "contextualization_fallback": (thread_audit.get("contextualization") or {}).get("fallback", False),
+            "contextualization_attempted": bool((thread_audit.get("contextualization") or {}).get("attempted")),
+            "contextualization_fallback": bool((thread_audit.get("contextualization") or {}).get("fallback")),
+        }
+
+    # The saved run's corpus-snapshot citation (cELF remediation R27).
+    # cache_rag_response annotates the result with a bounded snapshot reference
+    # (collection names, counts, content digests — never source text) before
+    # the trace is built, so the operational trace identifies the searched
+    # snapshot and points at the retained composition without re-scanning.
+    run_snapshot = (
+        result.get("run_snapshot") if isinstance(result.get("run_snapshot"), dict) else {}
+    )
+    snapshot_collections = [
+        {
+            "name": item.get("name"),
+            "record_count": item.get("record_count"),
+            "content_digest": item.get("content_digest"),
+            "digest_status": item.get("digest_status"),
+        }
+        for item in run_snapshot.get("collections") or []
+        if isinstance(item, dict)
+    ]
+    corpus_snapshot = None
+    if run_snapshot or snapshot_collections:
+        corpus_snapshot = {
+            "contract": run_snapshot.get("contract") or "derridai-run-snapshot-trace-v1",
+            "captured_at": run_snapshot.get("captured_at"),
+            "collections": snapshot_collections[:20],
+            "composition_reference": run_snapshot.get("composition_reference"),
+            "deterministic_replay": False,
+            "statement": (
+                "Content digests identify the searched collection content at run "
+                "time; the retained run composition in the owner-scoped saved "
+                "response carries the full auditable linkage. No byte-identical "
+                "replay is implied."
+            ),
         }
 
     finished = parse_trace_datetime(finished_at)
@@ -660,6 +711,7 @@ def build_research_trace(
         "resolved_hash": resolved_hash,
         "owner": owner,
         "research_thread": thread_trace,
+        "corpus_snapshot": corpus_snapshot,
         "status": status,
         "started_at": started,
         "finished_at": finished,

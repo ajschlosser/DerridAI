@@ -24,17 +24,24 @@ records, reviews, field assertions, metadata exemplars, validated claims,
 response memory, pipeline definitions, benchmark cases, users) never expires
 and is not represented here.
 
+One exception guards research data inside an operational store: a saved
+response that carries a run composition (cELF remediation R27) is research
+data under owner ruling D11 — retained indefinitely unless the user
+specifically deletes it. Those records are pinned, so no automatic age or
+size rule can expire them silently; user-initiated deletion through the
+Response Library still removes the whole record, composition included.
+
 A policy is system-wide with optional per-store overrides. Each rule keeps
 everything, removes records older than N days, or caps a store at N gigabytes
 (decimal: 1 GB = 1,000,000,000 bytes of stored payload) by removing the oldest
 records first. Records another retained record depends on are pinned and never
-removed: a Research pipeline trace stays while its Research job exists, and
-active jobs are never touched. The default keeps everything, except that a
-store may carry a built-in default rule (the stage cache carries a generous
-size cap so the disposable layer store is bounded from its first release).
-A store may also restrict which modes it accepts; an inherited rule outside
-those modes falls back to the store's default instead of being silently
-reinterpreted.
+removed: a Research pipeline trace stays while its Research job exists, a
+composition-carrying saved response stays under D11, and active jobs are
+never touched. The default keeps everything, except that a store may carry a
+built-in default rule (the stage cache carries a generous size cap so the
+disposable layer store is bounded from its first release). A store may also
+restrict which modes it accepts; an inherited rule outside those modes falls
+back to the store's default instead of being silently reinterpreted.
 """
 
 from __future__ import annotations
@@ -261,7 +268,15 @@ class JobHistoryRetention(OperationalStore):
 
 
 class ResponseCacheRetention(OperationalStore):
-    """Saved Research responses (the Response Library's ``_response_cache`` collection)."""
+    """Saved Research responses (the Response Library's ``_response_cache`` collection).
+
+    A record carrying a run composition (``run_composition``, cELF remediation
+    R27) is pinned: under owner ruling D11 it is research data, retained
+    indefinitely unless the user specifically deletes it. No automatic age or
+    size rule may expire it silently. Records without a composition remain
+    subject to the configured rule, and user-initiated deletion still removes
+    a pinned record through the Response Library.
+    """
 
     kind = "response_cache"
     store_id = "response_cache"
@@ -314,6 +329,9 @@ class ResponseCacheRetention(OperationalStore):
                         str(chroma_id),
                         _parse_time(meta.get("created_at") or meta.get("updated_at")),
                         size,
+                        # D11: a saved run's composition survives permitted
+                        # cleanup; only user-initiated deletion removes it.
+                        "run_composition" in meta,
                     )
                 )
 

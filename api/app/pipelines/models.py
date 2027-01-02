@@ -407,6 +407,14 @@ class ResearchThreadRunTrace(BaseModel):
     ranking_model: str | None = None
     selected_turn_ids: list[str] = Field(default_factory=list)
     context_consumed: bool = False
+    # Derived-query identity (cELF remediation R27 / RET-ID-001): the trace
+    # keeps a hash of the derived retrieval query — never its text — so the
+    # original and derived query identities stay distinguishable without
+    # carrying source content into the operational trace.
+    context_characters: int | None = None
+    derived_query_hash: str | None = None
+    contextualization_attempted: bool = False
+    contextualization_fallback: bool = False
 
 
 class PipelineRunTrace(BaseModel):
@@ -424,3 +432,8 @@ class PipelineRunTrace(BaseModel):
     total_elapsed_ms: int | None = Field(default=None, ge=0)
     warnings: list[str] = Field(default_factory=list)
     stages: list[PipelineStageTrace] = Field(default_factory=list)
+    # Bounded corpus-snapshot reference (cELF remediation R27): collection
+    # names, row counts, and content digests identify the searched snapshot
+    # without source text. The full auditable composition lives with the
+    # owner-scoped saved response; this field only cites it.
+    corpus_snapshot: dict[str, Any] | None = None

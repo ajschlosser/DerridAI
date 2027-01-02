@@ -17,16 +17,24 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import unicodedata
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
 from . import provider_engines
 from .bibliography import _mla_book_citation, _mla_citation
+from .chroma_response_cache import (
+    GRADE_IDENTITY_SAME,
+    GRADING_PACKET_CONTRACT,
+    grade_identity_relation,
+    resolve_model_identity,
+)
 from .chroma_store import ChromaStore
 from .models import (
     PdfLlmRequest,
@@ -867,28 +875,148 @@ def _normalize_rag_grade_payload(value: Any) -> dict[str, Any]:
     return normalized
 
 
-def run_rag_grade(
-    body: RAGGradeRequest,
-    store: ChromaStore,
+# Declared grading-packet bounds (cELF remediation R26). The grader must never
+# see an undeclared excerpt: these limits are the declared bounds, and every
+# cut they cause is recorded in the retained packet.
+GRADE_EVIDENCE_ENTRY_LIMIT = 40
+GRADE_EVIDENCE_CHAR_LIMIT = 3500
+
+# Shared versioning convention (owner ruling D23): the grading prompt template
+# is a versioned contract. Changing the template requires a new version, so a
+# retained packet always says which grading behavior produced it. The packet
+# shape itself is versioned by GRADING_PACKET_CONTRACT (imported from the
+# retained-audit contracts in chroma_response_cache).
+GRADING_PROMPT_CONTRACT = "derridai-rag-grade-prompt-v1"
+
+
+def build_grading_packet(
     *,
-    cancelled: Callable[[], bool] | None = None,
+    question: str,
+    answer: str,
+    evidence: list[dict[str, Any]],
+    provider: str | None,
+    model: str | None,
+    base_url: str | None = None,
+    generation_provider: str | None = None,
+    generation_model: str | None = None,
 ) -> dict[str, Any]:
-    evidence = body.evidence[:40]
-    evidence_text = "\n\n".join(
-        f"[{item.get('evidence_id', f'E{index}')}] "
-        f"{(item.get('record') or {}).get('work', '')} "
-        f"{item.get('inline_citation', '')}\n"
-        f"document_author={(item.get('record') or {}).get('document_author', '')}\n"
-        f"{str((item.get('record') or {}).get('text', ''))[:3500]}"
-        for index, item in enumerate(evidence)
+    """Build the exact, declared grading input for one grading call (R26).
+
+    Why: the grader historically saw a silently reduced excerpt — at most 40
+    evidence entries and 3,500 characters each — with no record of what was
+    actually delivered. A retained packet makes the grading input auditable:
+    the exact delivered substring per entry, the declared bounds, the
+    exclusion list with positions and reasons, delivery order, the unchanged
+    authoritative references the grader could cite, and the grader contract,
+    model, and provider (owner ruling D23/D24 — service identity without
+    credentials).
+
+    The packet is self-contained: question and answer travel as delivered, so
+    the prompt can be deterministically reconstructed from the packet plus
+    the versioned ``prompt_contract`` template, and ``prompt_sha256`` (set by
+    the caller after rendering) verifies the exact bytes sent.
+    """
+    resolved_model = _model_for(str(provider or ""), model)
+    delivered: list[dict[str, Any]] = []
+    exclusions: list[dict[str, Any]] = []
+    for index, item in enumerate(evidence if isinstance(evidence, list) else []):
+        item = item if isinstance(item, dict) else {}
+        record = item.get("record") if isinstance(item.get("record"), dict) else {}
+        evidence_id = str(item.get("evidence_id") or f"E{index}")
+        reference = {
+            "evidence_id": evidence_id,
+            "record_id": record.get("record_id"),
+            "work": record.get("work"),
+            "inline_citation": item.get("inline_citation"),
+            "collection": item.get("collection"),
+            "document_author": record.get("document_author"),
+        }
+        if index >= GRADE_EVIDENCE_ENTRY_LIMIT:
+            # The declared entry limit cuts here; the exclusion stays visible
+            # with its position and reason instead of vanishing.
+            exclusions.append({
+                "position": index,
+                **reference,
+                "reason": "evidence_entry_limit",
+            })
+            continue
+        text = str(record.get("text") or "")
+        cut = text[:GRADE_EVIDENCE_CHAR_LIMIT]
+        delivered.append({
+            "position": index,
+            **reference,
+            "delivered_text": cut,
+            "delivered_chars": len(cut),
+            "source_chars": len(text),
+            "truncated": len(cut) < len(text),
+            "cut_at_char": GRADE_EVIDENCE_CHAR_LIMIT if len(cut) < len(text) else None,
+        })
+    relation = grade_identity_relation(
+        provider, resolved_model, generation_provider, generation_model
     )
-    prompt = f"""You are grading an evidence-grounded philosophical RAG answer.
+    packet: dict[str, Any] = {
+        "contract": GRADING_PACKET_CONTRACT,
+        "prompt_contract": GRADING_PROMPT_CONTRACT,
+        "created_at": datetime.now(UTC).isoformat(),
+        "grader": {
+            "provider": provider,
+            "model": resolved_model,
+            "base_url": base_url,
+            "model_identity": resolve_model_identity(
+                provider, resolved_model, base_url=base_url
+            ),
+            "credentials_recorded": False,
+        },
+        "bounds": {
+            "evidence_entry_limit": GRADE_EVIDENCE_ENTRY_LIMIT,
+            "evidence_char_limit": GRADE_EVIDENCE_CHAR_LIMIT,
+            "entry_order": "input_order",
+            "question_and_answer": "delivered in full",
+        },
+        "question": question,
+        "answer": answer,
+        "evidence": delivered,
+        "exclusions": exclusions,
+        "identity": {
+            "relation": relation,
+            "grader_provider": provider,
+            "grader_model": resolved_model,
+            "generation_provider": generation_provider,
+            "generation_model": generation_model,
+            "same_model_as_generation": relation == GRADE_IDENTITY_SAME,
+        },
+    }
+    if relation == GRADE_IDENTITY_SAME:
+        # The warning accompanies the packet; it never substitutes for it.
+        packet["warnings"] = [
+            "Self-grading: the grading model is the generation model on the "
+            "same provider; treat this grade as a self-assessment."
+        ]
+    return packet
+
+
+def render_grading_prompt(packet: dict[str, Any]) -> str:
+    """Render the exact grading prompt from a retained packet.
+
+    The template belongs to ``packet['prompt_contract']``; editing it requires
+    a new contract version (owner ruling D23). Rendering from the packet —
+    never from the caller's live data — guarantees the retained packet and
+    the delivered prompt stay identical.
+    """
+    evidence_text = "\n\n".join(
+        f"[{item['evidence_id']}] {item.get('work') or ''} "
+        f"{item.get('inline_citation') or ''}\n"
+        f"document_author={item.get('document_author') or ''}\n"
+        f"{item['delivered_text']}"
+        for item in packet["evidence"]
+    )
+    return f"""You are grading an evidence-grounded philosophical RAG answer.
 
 QUESTION:
-{body.question}
+{packet['question']}
 
 ANSWER:
-{body.answer}
+{packet['answer']}
 
 EVIDENCE:
 {evidence_text}
@@ -904,6 +1032,28 @@ include `overall` as an object with `score` and `analysis`, plus top-level
 source-document author; never substitute a default author. Preserve source-role
 distinctions: distinguish the source author's claims from quoted, attributed,
 reconstructed, questioned, criticized, or endorsed positions."""
+
+
+def run_rag_grade(
+    body: RAGGradeRequest,
+    store: ChromaStore,
+    *,
+    cancelled: Callable[[], bool] | None = None,
+) -> dict[str, Any]:
+    # The packet declares every cut before the call, so the grading input is
+    # retained exactly as delivered (cELF remediation R26).
+    packet = build_grading_packet(
+        question=body.question,
+        answer=body.answer,
+        evidence=body.evidence,
+        provider=body.provider,
+        model=body.model,
+        base_url=body.base_url,
+        generation_provider=body.generation_provider,
+        generation_model=body.generation_model,
+    )
+    prompt = render_grading_prompt(packet)
+    packet["prompt_sha256"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     grade = structured_chat_complete(
         provider=body.provider, model=_model_for(body.provider, body.model),
         base_url=body.base_url, api_key=body.api_key, prompt=prompt,
@@ -919,9 +1069,10 @@ reconstructed, questioned, criticized, or endorsed positions."""
                 body.response_record_id,
                 grade,
                 provider=body.provider,
-                model=body.model,
+                model=packet["grader"]["model"],
                 generation_provider=body.generation_provider,
                 generation_model=body.generation_model,
+                packet=packet,
             )
             cache_summary = {
                 "record_id": body.response_record_id,
@@ -946,6 +1097,7 @@ reconstructed, questioned, criticized, or endorsed positions."""
             cache_error = str(exc)
     return {
         "grade": grade,
+        "grading_packet": packet,
         "response_cache": cache_summary,
         "response_cache_error": cache_error,
     }
