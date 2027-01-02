@@ -20,15 +20,12 @@ from __future__ import annotations
 
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
 if "chromadb" not in sys.modules:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 
 from app.metadata.metadata_exemplar_retrieval import (
     ChromaMetadataExemplarIndex,

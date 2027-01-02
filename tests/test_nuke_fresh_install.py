@@ -26,16 +26,9 @@ calls the admin nuke route with the live job managers stubbed idle.
 from __future__ import annotations
 
 import sqlite3
-import sys
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-
-from fastapi import HTTPException
-from starlette.responses import Response
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 
 from app import auth
 from app import chroma_store as cs
@@ -44,6 +37,8 @@ from app.auth import DEFAULT_RESEARCHER_CAPABILITIES, AuthStore
 from app.jobs import job_state
 from app.persistence import SQLiteJobRepository, SQLiteSystemRepository
 from app.system_store import SystemStore
+from fastapi import HTTPException
+from starlette.responses import Response
 
 
 def configure_auth(monkeypatch, tmp_path: Path) -> None:

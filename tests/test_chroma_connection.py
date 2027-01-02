@@ -25,15 +25,10 @@ ChromaStore against fake PersistentClient / HttpClient objects.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.chroma_connection import (
     connection_identity,
     http_client_kwargs,

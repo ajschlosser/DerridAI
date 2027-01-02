@@ -42,14 +42,9 @@ the audit's own probe used.
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from typing import Any
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.research import research_threads  # noqa: E402
 from app.research.research_context import select_thread_context  # noqa: E402
 from app.research.research_thread_store import ResearchThreadStore  # noqa: E402

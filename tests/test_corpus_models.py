@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import sys
 import types
-from pathlib import Path
 from typing import Any, get_args
 
 try:
@@ -35,8 +34,6 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 from app.corpus.corpus_metadata import DISCOURSE_ROLES, REGION_TYPES
 from app.corpus.corpus_models import DiscourseMetadataModel
 

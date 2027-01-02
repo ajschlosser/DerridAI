@@ -28,13 +28,8 @@ provenance side effects that need a system store.
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.corpus import corpus_builder as cb  # noqa: E402
 from app.corpus import corpus_review_actions as review_actions  # noqa: E402
 from app.field_assertions import (  # noqa: E402

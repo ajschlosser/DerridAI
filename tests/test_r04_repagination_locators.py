@@ -32,13 +32,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
 from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.corpus.corpus_record_restructure import (  # noqa: E402
     assert_active_source_unit_ownership,
     synchronize_record_source_projection,

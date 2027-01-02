@@ -28,12 +28,8 @@ import hashlib
 import io
 import sys
 import types
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app import document_intelligence as di  # noqa: E402
 from app import document_nlp_packs as packs  # noqa: E402
 from app.jobs import job_state  # noqa: E402

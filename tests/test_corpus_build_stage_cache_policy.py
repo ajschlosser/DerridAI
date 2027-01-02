@@ -44,13 +44,7 @@ policy into the build's ``stage_cache`` summary block.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.corpus import corpus_builder as cb  # noqa: E402
 from app.corpus import stage_cache as sc  # noqa: E402
 from app.models import PdfCorpusBuildCreate  # noqa: E402

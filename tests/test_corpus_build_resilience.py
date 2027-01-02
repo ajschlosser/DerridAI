@@ -28,17 +28,12 @@ chain — the corpus package does not import app.rag, so nothing here needs to b
 from __future__ import annotations
 
 import json
-import sys
 import time
 import types
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app import operation_events
 from app.corpus import corpus_build_manager as cbm
 from app.corpus import corpus_builder as cb
@@ -1114,7 +1109,7 @@ def test_document_intelligence_none_profile_skips_record_annotation(monkeypatch,
     try:
         manager._run_document_intelligence(
             build_id,
-            [{"record_id": "r1", "text": "x"}, {"record_id": "r2", "text": "y"}],
+            [{"record_id": "r1", "record_revision": 1, "text": "x"}, {"record_id": "r2", "record_revision": 1, "text": "y"}],
             {},
             {"document_intelligence_profile": "none"},
         )

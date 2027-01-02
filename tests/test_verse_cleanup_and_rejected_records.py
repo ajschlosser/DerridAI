@@ -23,15 +23,12 @@ How: calls the pure cleanup function and the workflow-refresh helper on dicts.
 
 import sys
 import types
-from pathlib import Path
 
 try:
     import chromadb  # type: ignore  # noqa: F401
 except ModuleNotFoundError:
     sys.modules['chromadb'] = types.SimpleNamespace()
 
-ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'api'))
 from app.corpus import corpus_builder as cb
 
 

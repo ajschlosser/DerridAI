@@ -48,15 +48,10 @@ a controlled clock instead of arbitrary sleeps.
 from __future__ import annotations
 
 import logging
-import sys
 import time
 import types
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.corpus import corpus_build_manager as mgr_mod  # noqa: E402
 from app.corpus import corpus_builder as cb  # noqa: E402
 

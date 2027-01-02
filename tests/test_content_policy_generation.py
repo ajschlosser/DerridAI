@@ -27,15 +27,9 @@ of the target language. No real forbidden term appears in this file.
 from __future__ import annotations
 
 import json
-import sys
-from pathlib import Path
-
-import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 
 import app.content_policy_generation as module  # noqa: E402
+import pytest
 from app.content_filter import normalize_content_policy  # noqa: E402
 from app.content_policy_generation import (  # noqa: E402
     CATEGORIES,

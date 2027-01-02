@@ -15,13 +15,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 import json
-import sys
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app import memory_prefill as mp  # noqa: E402
 from app.corpus.corpus_metadata import DISCOURSE_ROLES  # noqa: E402
 from app.corpus.corpus_publication import serialize_public_record  # noqa: E402

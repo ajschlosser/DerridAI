@@ -15,10 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Text framed line-by-line with pipes still yields paragraphs and page numbers."""
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app.source.source_text import prose_to_blocks, strip_line_frame  # noqa: E402
 

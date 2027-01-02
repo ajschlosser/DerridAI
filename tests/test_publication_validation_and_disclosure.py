@@ -32,14 +32,11 @@ from __future__ import annotations
 import json
 import sys
 import types
-from pathlib import Path
 
 try:
     import chromadb  # type: ignore  # noqa
 except ModuleNotFoundError:
     sys.modules['chromadb'] = types.SimpleNamespace()
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'api'))
 
 import pytest
 from app.celf_conformance import evaluate_celf_conformance

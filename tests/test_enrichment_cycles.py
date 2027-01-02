@@ -39,8 +39,6 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 from app import enrichment_cycles as ec
 from app.config import APP_VERSION
 from app.corpus import corpus_builder as cb
@@ -125,6 +123,7 @@ def make_manager(tmp_path: Path, rows: list[dict], *, real_validation: bool = Fa
     repo.save_build(build)
     for i, row in enumerate(rows, 1):
         row.setdefault("record_id", f"r{i}")
+        row.setdefault("record_revision", 1)
         row.setdefault("text", f"record {i}")
         row.setdefault("metadata_field_status", {})
     repo.save_records(build["build_id"], rows)

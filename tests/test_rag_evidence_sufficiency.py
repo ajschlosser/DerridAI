@@ -18,11 +18,6 @@
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.rag import (
     evidence_sufficiency_issues,
     extract_evidence_ids,

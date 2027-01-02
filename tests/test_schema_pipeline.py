@@ -98,7 +98,7 @@ def test_creating_a_build_copies_the_chosen_schema_onto_it(tmp_path, monkeypatch
 def test_tasks_follow_the_schemas_groups_prompts_and_shapes(tmp_path):
     m, bid = manager(tmp_path, notes_schema())
     schema = m._schema_for(bid)
-    record = {"record_id": "r", "text": "A calm passage.", "source_block_ids": ["b1"], "metadata_field_status": {}}
+    record = {"record_id": "r", "record_revision": 1, "text": "A calm passage.", "source_block_ids": ["b1"], "metadata_field_status": {}}
     tasks, _, _ = m._prepare_metadata_tasks(record, {}, {"enrichment_mode": "deep"}, m._profile_for(bid), {}, {}, "", "", None, schema=schema)
     assert [t[0] for t in tasks] == ["discourse", "ideas"]
     discourse = next(t for t in tasks if t[0] == "discourse")
@@ -111,7 +111,7 @@ def test_tasks_follow_the_schemas_groups_prompts_and_shapes(tmp_path):
 
 def test_the_default_schema_still_runs_the_three_families(tmp_path):
     m, bid = manager(tmp_path)
-    record = {"record_id": "r", "text": 'He said "no" and wrote about hospitality.', "source_block_ids": ["b1"], "metadata_field_status": {}}
+    record = {"record_id": "r", "record_revision": 1, "text": 'He said "no" and wrote about hospitality.', "source_block_ids": ["b1"], "metadata_field_status": {}}
     tasks, _, _ = m._prepare_metadata_tasks(record, {}, {"enrichment_mode": "deep", "semantic_indexing": True}, m._profile_for(bid), {}, {}, "", "", None, schema=m._schema_for(bid))
     assert [t[0] for t in tasks] == ["discourse", "quotation", "indexing"]
 
@@ -120,6 +120,7 @@ def test_deep_mode_skips_quotation_without_a_quotation_signal(tmp_path):
     m, bid = manager(tmp_path)
     record = {
         "record_id": "r",
+        "record_revision": 1,
         "text": "Hospitality and sovereignty remain in tension.",
         "source_block_ids": ["b1"],
         "metadata_field_status": {},
@@ -866,10 +867,10 @@ def test_evidence_mode_defaults_to_with_value_and_rejects_unknown_values(monkeyp
 
 def test_a_field_the_schema_leaves_out_cannot_be_set_by_the_model_or_a_person(tmp_path):
     m, bid = manager(tmp_path, notes_schema())
-    record = {"record_id": "r", "text": "t", "metadata_field_status": {}}
+    record = {"record_id": "r", "record_revision": 1, "text": "t", "metadata_field_status": {}}
     out = m._reconcile_metadata_results(record, m._profile_for(bid), ["b1"], [("discourse", answer(mood="calm", speaker="Derrida"), None)], False, request={"model": "q"}, build_id=bid, schema=m._schema_for(bid))
     assert "speaker" not in out
-    m.repo.save_records(bid, [{"record_id": "r", "text": "t", "metadata_field_status": {}}])
+    m.repo.save_records(bid, [{"record_id": "r", "record_revision": 1, "text": "t", "metadata_field_status": {}}])
     with pytest.raises(ValueError, match="speaker"):
         m.patch_metadata(bid, "r", {"speaker": "Derrida"})
     saved = m.patch_metadata(bid, "r", {"mood": "angry", "year_mentioned": 1795, "ideas": ["hospitality"]})

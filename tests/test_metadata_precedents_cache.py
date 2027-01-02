@@ -29,10 +29,7 @@ embedder for the semantic ranking, and enrichment with a stubbed model.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app.corpus import corpus_builder as cb  # noqa: E402
 from app.corpus.corpus_publication import serialize_public_record  # noqa: E402
@@ -261,18 +258,22 @@ def test_kept_references_read_only_referenced_records_and_source_units(tmp_path,
     ref = record[CACHE_KEY]["fields"]["discourse_role"]["refs"][0]
     assert ref["record_id"] == "p1"
     calls = []
-    original = repo.load_selected_blocks
+    # Precedent resolution reads through load_blocks_for_build — the build's
+    # pinned block-map generation (R04) — not the asset-scoped live map. A
+    # whole-map read (no ids) would mean narrowing stopped working; record
+    # it as such rather than letting it pass as a bounded read.
+    original = repo.load_blocks_for_build
 
-    def selected(asset_id, ids):
-        calls.append(set(ids))
-        return original(asset_id, ids)
+    def pinned_read(build, ids=None):
+        calls.append(None if ids is None else set(ids))
+        return original(build, ids)
 
     def full_read(*args, **kwargs):
         raise AssertionError("kept precedent resolution attempted a corpus-wide read")
 
     monkeypatch.setattr(repo, "load_records", full_read)
     monkeypatch.setattr(repo, "load_blocks", full_read)
-    monkeypatch.setattr(repo, "load_selected_blocks", selected)
+    monkeypatch.setattr(repo, "load_blocks_for_build", pinned_read)
     result = manager.record_precedents(build_id, "t")
     assert result["fields"]["discourse_role"]["items"][0]["record_id"] == "p1"
     assert calls == [{"pb1", "pb2"}]

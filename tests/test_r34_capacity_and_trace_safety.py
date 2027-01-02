@@ -34,13 +34,10 @@ execution and stubbed job persistence, both declared per test.
 from __future__ import annotations
 
 import json
-import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app.concurrency import ConcurrencyCoordinator  # noqa: E402
 from app.jobs import job_rag  # noqa: E402

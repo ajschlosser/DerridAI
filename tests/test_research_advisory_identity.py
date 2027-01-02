@@ -30,16 +30,12 @@ so every route is deterministic. No model calls, no timing races.
 """
 from __future__ import annotations
 
-import sys
 from copy import deepcopy
 from dataclasses import fields
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.persistence import SQLiteSystemRepository  # noqa: E402
 from app.pipelines.defaults import built_in_assignment, built_in_pipeline  # noqa: E402
 from app.pipelines.service import pipeline_hash  # noqa: E402

@@ -36,13 +36,8 @@ policy, and the backward trace stays owner-scoped (D13).
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from typing import Any
-
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "api") not in sys.path:
-    sys.path.insert(0, str(ROOT / "api"))
 
 import app.provenance_memory as memory_module
 import pytest

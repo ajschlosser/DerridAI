@@ -28,12 +28,9 @@ from __future__ import annotations
 import importlib
 import json
 import sys
-from pathlib import Path
 from types import ModuleType
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_translation_pipeline_has_json_repair_bisection_and_plain_text_last_resort(monkeypatch):

@@ -26,15 +26,9 @@ real forbidden term appears in the test source. Uses temp SQLite databases and a
 from __future__ import annotations
 
 import json
-import sys
 import threading
-from pathlib import Path
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.content_filter import (
     contains_disallowed_language,
     enforce_researcher_text,

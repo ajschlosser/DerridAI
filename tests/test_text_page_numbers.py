@@ -21,15 +21,10 @@ and that estimate can be one record per page.
 """
 
 import io
-import sys
 import zipfile
-from pathlib import Path
 
 import httpx
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.corpus.corpus_segmentation import (  # noqa: E402
     _construct_records,
     page_record_boundaries,

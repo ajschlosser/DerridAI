@@ -37,14 +37,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 
 from app.corpus import corpus_build_lifecycle as cbl  # noqa: E402
 

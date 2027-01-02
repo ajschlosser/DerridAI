@@ -24,11 +24,9 @@ How: reads the locale modules with `ast`, and drives SystemStore against a tempo
 from __future__ import annotations
 
 import ast
-import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 
 from app import system_store as store_module  # noqa: E402
 from app.persistence import SQLiteSystemRepository  # noqa: E402

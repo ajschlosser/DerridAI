@@ -15,13 +15,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Schema fields flagged 'applies to the work as a whole' can be filled once, before segmentation."""
-import sys
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.corpus.corpus_manifest_workflow import _validated_work_metadata  # noqa: E402
 from app.corpus.corpus_segmentation import _apply_manifest_metadata  # noqa: E402
 from app.metadata.metadata_schema import SchemaField, default_schema  # noqa: E402

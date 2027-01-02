@@ -30,13 +30,9 @@ re-import). A usable declaration also adds a canonical charset segment to the
 non-pdf asset identity: the decoded text differs, so the asset differs.
 """
 
-import sys
 from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.corpus import corpus_builder as cb  # noqa: E402
 from app.source import source_media as sm  # noqa: E402
 

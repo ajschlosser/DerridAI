@@ -37,17 +37,12 @@ persisted build request rather than silently dropping to one slot.
 from __future__ import annotations
 
 import json
-import sys
 import threading
 from collections import Counter
 from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.concurrency import ConcurrencyCoordinator, bounded_as_completed  # noqa: E402
 from app.corpus import corpus_build_manager as cbm
 from app.corpus import corpus_builder as cb  # noqa: E402

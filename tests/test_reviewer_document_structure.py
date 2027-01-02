@@ -27,11 +27,8 @@ PDF page 3; the LLM (`_chat_json`) is replaced with canned replies.
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
-ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/"api"))
 from app.corpus import corpus_builder as cb
 
 

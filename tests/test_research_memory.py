@@ -28,13 +28,9 @@ How: fake projection indexes over a real temp SQLite repository.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.chroma_store import ChromaStore  # noqa: E402
 from app.persistence import SQLiteSystemRepository  # noqa: E402
 from app.pipelines.defaults import built_in_assignment, built_in_pipeline  # noqa: E402

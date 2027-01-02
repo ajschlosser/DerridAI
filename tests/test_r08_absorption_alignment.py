@@ -27,12 +27,6 @@ unprovable never folds.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.corpus.corpus_record_restructure import safe_neighbor_absorption  # noqa: E402
 
 

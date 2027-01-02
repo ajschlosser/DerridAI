@@ -15,13 +15,8 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Document fields detection missed on source load can be supplied before segmentation, and records say so."""
-import sys
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.corpus.corpus_manifest_workflow import (
     _validated_document_metadata,  # noqa: E402
 )

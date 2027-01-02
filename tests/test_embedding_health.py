@@ -16,13 +16,8 @@
 
 """The Settings embedding default is probed for real, and failures explain themselves."""
 
-import sys
-from pathlib import Path
 
 import httpx
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app import embedding_health as health  # noqa: E402
 from app.system_store import system_store  # noqa: E402
 

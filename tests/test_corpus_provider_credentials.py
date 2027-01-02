@@ -24,12 +24,6 @@ How: calls the resolver with a fake stored profile and checks which key survives
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.routers.corpus_common import _resolve_pdf_corpus_provider  # noqa: E402
 
 

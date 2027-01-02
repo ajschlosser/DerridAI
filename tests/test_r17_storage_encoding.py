@@ -38,16 +38,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT / "api") not in sys.path:
-    sys.path.insert(0, str(ROOT / "api"))
-
 from app import main  # noqa: E402
 from app.auth import SESSION_COOKIE, auth_store  # noqa: E402
 from app.chroma_codecs import (  # noqa: E402

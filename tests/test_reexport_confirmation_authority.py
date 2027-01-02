@@ -41,8 +41,6 @@ try:
     import chromadb  # type: ignore  # noqa
 except ModuleNotFoundError:
     sys.modules['chromadb'] = types.SimpleNamespace()
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'api'))
 
 import pytest
 from app.corpus.corpus_publication import serialize_public_record

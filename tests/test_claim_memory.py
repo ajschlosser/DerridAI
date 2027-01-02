@@ -16,14 +16,9 @@
 
 """Validated-claim memory: human validation feeds a derived, advisory vector projection."""
 
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app import claim_memory  # noqa: E402
 from app.routers import derridai as routes  # noqa: E402
 from app.system_store import system_store  # noqa: E402

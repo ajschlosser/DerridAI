@@ -25,16 +25,11 @@ real enrichment path (`_enrich_record`).
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.corpus import corpus_builder as cb
+from pydantic import ValidationError
 from test_metadata_stage_checkpoints import _install_minimal_build
 
 NULL_DISCOURSE = {name: None for name in cb.DiscourseMetadataModel.model_fields}
