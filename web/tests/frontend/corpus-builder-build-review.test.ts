@@ -367,6 +367,74 @@ describe("Corpus Builder build, review, and finish states", () => {
     expect(wrapper.emitted("publish")).toHaveLength(1);
   });
 
+  it("renders a scoped conformance pass with its tested scope, never the unqualified label", () => {
+    const build: any = {
+      ...buildBase,
+      publication: {
+        publication_id: "pub-1",
+        filename: "book.jsonl.zst",
+        sha256: "digest",
+        record_count: 10,
+        created_at: "",
+        celf_conformant: true,
+        celf_conformance: {
+          spec_version: "1.0",
+          conformant: true,
+          full_conformance: false,
+          tested_scope: {
+            file_level: true,
+            behavioral_evidence: false,
+            deployment_evidence: false,
+          },
+          limitations: [],
+        },
+      },
+    };
+    const wrapper = mount(CorpusFinishWorkspace, { props: { build } });
+    const scoped = wrapper.get("p.conformant");
+    expect(scoped.text()).toContain("file-level verified for the tested scope");
+    expect(scoped.text()).toContain("behavioral and deployment evidence were not evaluated");
+    expect(scoped.text()).not.toContain(": conformant.");
+  });
+
+  it("only renders the unqualified conformance label from full conformance", () => {
+    const build: any = {
+      ...buildBase,
+      publication: {
+        publication_id: "pub-1",
+        filename: "book.jsonl.zst",
+        sha256: "digest",
+        record_count: 10,
+        created_at: "",
+        celf_conformant: true,
+        celf_conformance: {
+          spec_version: "1.0",
+          conformant: true,
+          full_conformance: true,
+        },
+      },
+    };
+    const wrapper = mount(CorpusFinishWorkspace, { props: { build } });
+    expect(wrapper.get("p.conformant").text()).toContain("conformance: conformant.");
+  });
+
+  it("defaults a passing report without scope facts to the scoped label", () => {
+    const build: any = {
+      ...buildBase,
+      publication: {
+        publication_id: "pub-1",
+        filename: "book.jsonl.zst",
+        sha256: "digest",
+        record_count: 10,
+        created_at: "",
+        celf_conformant: true,
+      },
+    };
+    const wrapper = mount(CorpusFinishWorkspace, { props: { build } });
+    expect(wrapper.get("p.conformant").text()).toContain("file-level verified");
+    expect(wrapper.get("p.conformant").text()).not.toContain(": conformant.");
+  });
+
   it("treats an all-rejected corpus as a deliberate no-publication state", async () => {
     const build: any = {
       ...buildBase,

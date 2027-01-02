@@ -861,6 +861,19 @@ export interface CorpusBuild {
     celf_conformance?: {
       spec_version?: string;
       conformant?: boolean;
+      /**
+       * Only an owner-signed release can ever carry full conformance; the
+       * file-level evaluator leaves this false. An unqualified conformance
+       * label must never render from `celf_conformant` alone.
+       */
+      full_conformance?: boolean;
+      /** What was and was not evaluated; must travel with the flag. */
+      tested_scope?: {
+        file_level?: boolean;
+        behavioral_evidence?: boolean;
+        deployment_evidence?: boolean;
+      };
+      limitations?: string[];
       core?: { status?: string; blockers?: Array<Record<string, unknown>> };
       publication?: { status?: string; blockers?: Array<Record<string, unknown>> };
     };
