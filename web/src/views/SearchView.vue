@@ -365,6 +365,32 @@ async function clearAll() {
   searchWorkspace.clearSearchAllFilters();
   await load({ refresh: false, autoRun: false });
 }
+// The off-canvas facet drawer covers the results behind its scrim, so focus
+// that Tabbed past the drawer's last control would land on content that is
+// completely covered. While the drawer is open at drawer widths, wrap focus
+// inside it; the close button and the scrim remain the ways out.
+function handleFacetDrawerKeydown(event: KeyboardEvent) {
+  if (event.key !== "Tab" || !facetDrawerOpen.value) return;
+  if (!window.matchMedia("(max-width: 1050px)").matches) return;
+  const shell = event.currentTarget as HTMLElement | null;
+  if (!shell) return;
+  const nodes = Array.from(
+    shell.querySelectorAll<HTMLElement>(
+      'button:not([disabled]),[href],input:not([disabled]),select:not([disabled]),textarea:not([disabled]),summary,[tabindex]:not([tabindex="-1"])',
+    ),
+  ).filter((node) => node.offsetParent !== null);
+  if (nodes.length < 2) return;
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  if (!first || !last) return;
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
 async function toggleAdvanced(open: boolean) {
   advancedOpen.value = open;
   searchWorkspace.setSearchAdvancedOpen(open);
@@ -872,7 +898,11 @@ onBeforeUnmount(() => {
             class="search-facet-scrim"
             @click="facetDrawerOpen = false"
           ></div>
-          <div class="search-facet-shell" :class="{ open: facetDrawerOpen }">
+          <div
+            class="search-facet-shell"
+            :class="{ open: facetDrawerOpen }"
+            @keydown="handleFacetDrawerKeydown"
+          >
             <button
               type="button"
               class="search-facet-close"

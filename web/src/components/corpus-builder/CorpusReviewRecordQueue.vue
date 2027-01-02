@@ -342,6 +342,13 @@ function recordSelectionChanged(recordId: string, event: Event) {
 .records-pane {
   background: var(--surface-subtle);
   border-inline-end: 1px solid var(--border-subtle);
+  /* The pane head and the pager are sticky bands pinned to the top and bottom
+     of this scrollport. Reserving their height keeps rows that keyboard focus
+     scrolls into view from landing underneath a band, where they would be
+     completely covered (WCAG 2.4.11 Focus Not Obscured). Measured bands: the
+     head is 59px tall and the pager 47px, plus an 8px breathing margin. */
+  scroll-padding-top: 67px;
+  scroll-padding-bottom: 55px;
 }
 .pane-head {
   position: sticky;

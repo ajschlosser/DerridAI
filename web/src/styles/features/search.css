@@ -994,8 +994,20 @@
     transition: transform 0.18s ease;
     box-shadow: var(--shadow-md);
   }
+  /* A closed drawer sits off-canvas, so hiding it (rather than translating it
+     alone) keeps its controls out of the tab order and keyboard focus from
+     landing on entirely invisible content (WCAG 2.4.11). The visibility flip
+     is delayed until the slide-out finishes so the closing animation still
+     plays. */
+  .search-facet-shell:not(.open) {
+    visibility: hidden;
+    transition:
+      transform 0.18s ease,
+      visibility 0s linear 0.18s;
+  }
   .search-facet-shell.open {
     transform: translateX(0);
+    visibility: visible;
   }
   .search-facet-close {
     position: sticky;

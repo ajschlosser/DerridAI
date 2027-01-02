@@ -112,6 +112,12 @@ const tabs: Array<{ id: ReviewInspectorTab; key: string }> = [
   overflow-x: hidden;
   border-inline-start: 1px solid var(--border-subtle);
   background: var(--surface-card);
+  /* The detail-view tabs are a sticky band pinned to the top of this
+     scrollport. Reserving their height keeps controls that keyboard focus
+     scrolls into view from landing underneath the tabs, where they would be
+     completely covered (WCAG 2.4.11 Focus Not Obscured). The tab band is 45px
+     tall, plus an 8px breathing margin. */
+  scroll-padding-top: 53px;
 }
 .eyebrow {
   font-size: 0.8125rem;
