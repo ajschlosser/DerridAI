@@ -5,6 +5,14 @@
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from __future__ import annotations
 
@@ -91,6 +99,53 @@ def test_response_cache_query_filters_metadata_without_hydrating_nonmatches() ->
     hydrate_calls = [call for call in collection.calls if call["ids"] is not None]
     assert len(hydrate_calls) == 1
     assert hydrate_calls[0]["ids"] == ["r2", "r3"]
+
+
+def test_response_cache_owner_filter_scopes_page_and_total() -> None:
+    """Owner ruling D25: a scoped read sees one researcher's responses only.
+
+    The reported total is the owner's count — not the library-wide count —
+    and a record with no recorded owner is excluded rather than attributed
+    to anyone. An unrestricted (administrator) read still sees everything.
+    """
+    collection = _ResponseCacheCollection()
+    collection.rows = [
+        ("r1", "ada's older answer", {"_record_id": "resp-1", "question": "ada old", "owner": "ada", "created_at": "2026-01-01T00:00:00+00:00"}),
+        ("r2", "bo's newest answer", {"_record_id": "resp-2", "question": "bo newest", "owner": "bo", "created_at": "2026-01-04T00:00:00+00:00"}),
+        ("r3", "ada's newer answer", {"_record_id": "resp-3", "question": "ada newer", "owner": "ada", "created_at": "2026-01-03T00:00:00+00:00"}),
+        ("r4", "unattributed answer", {"_record_id": "resp-4", "question": "no owner", "created_at": "2026-01-02T00:00:00+00:00"}),
+    ]
+
+    scoped = _store(collection).get_response_cache_records(limit=10, owner="ada")
+
+    assert scoped["total"] == 2  # ada's records, not the library's four
+    assert scoped["count"] == 2
+    assert [row["record_id"] for row in scoped["records"]] == ["resp-3", "resp-1"]
+    hydrate_calls = [call for call in collection.calls if call["ids"] is not None]
+    assert hydrate_calls[-1]["ids"] == ["r3", "r1"]
+
+    collection.calls.clear()
+    unrestricted = _store(collection).get_response_cache_records(limit=10)
+
+    assert unrestricted["total"] == 4
+    assert [row["record_id"] for row in unrestricted["records"]] == [
+        "resp-2", "resp-3", "resp-4", "resp-1",
+    ]
+
+
+def test_response_cache_owner_filter_combines_with_query() -> None:
+    collection = _ResponseCacheCollection()
+    collection.rows = [
+        ("r1", "ada's older answer", {"_record_id": "resp-1", "question": "ada old", "owner": "ada", "created_at": "2026-01-01T00:00:00+00:00"}),
+        ("r2", "bo's newer answer", {"_record_id": "resp-2", "question": "ada newest", "owner": "bo", "created_at": "2026-01-04T00:00:00+00:00"}),
+    ]
+
+    result = _store(collection).get_response_cache_records(limit=10, query="ada", owner="ada")
+
+    # "ada newest" matches the query but belongs to bo, so it must not appear.
+    assert result["total"] == 1
+    assert result["count"] == 1
+    assert [row["record_id"] for row in result["records"]] == ["resp-1"]
 
 
 def test_response_cache_maintenance_iterator_is_page_bounded() -> None:

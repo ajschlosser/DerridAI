@@ -319,6 +319,7 @@ class ResponseCacheMixin:
         limit: int = 100,
         offset: int = 0,
         query: str | None = None,
+        owner: str | None = None,
     ) -> dict[str, Any]:
         """Read one Response Library page without hydrating the whole cache.
 
@@ -326,10 +327,17 @@ class ResponseCacheMixin:
         bounded pages, retain only the newest ``offset + limit`` identifiers,
         then hydrate just the requested page. The large answer/evidence payloads
         therefore never scale with total response-cache size.
+
+        ``owner`` restricts the page to one researcher's saved responses (owner
+        ruling D25: researchers see their own, administrators see everything).
+        When set, the reported ``total`` is that owner's record count, not the
+        library-wide count, and records without a recorded owner are excluded
+        rather than guessed at. ``None`` means no owner restriction.
         """
 
         bounded_limit = max(1, int(limit))
         bounded_offset = max(0, int(offset))
+        owner_filter = str(owner or "").strip()
         collection = self._response_cache_collection()
         if collection is None:
             return {
@@ -348,6 +356,7 @@ class ResponseCacheMixin:
             keep_count = min(total, bounded_offset + bounded_limit)
             newest: list[tuple[str, str]] = []
             match_count = 0
+            owner_total = 0
             scan_offset = 0
             scan_page = 512
 
@@ -365,6 +374,9 @@ class ResponseCacheMixin:
                 for index, chroma_id in enumerate(ids):
                     metadata = metadatas[index] if index < len(metadatas) else {}
                     metadata = metadata or {}
+                    if owner_filter and str(metadata.get("owner") or "") != owner_filter:
+                        continue
+                    owner_total += 1
                     if needle and needle not in str(metadata.get("question") or "").casefold():
                         continue
                     match_count += 1
@@ -410,7 +422,7 @@ class ResponseCacheMixin:
         return {
             "records": page,
             "count": match_count,
-            "total": total,
+            "total": owner_total if owner_filter else total,
             "limit": bounded_limit,
             "offset": bounded_offset,
             "query": query or "",

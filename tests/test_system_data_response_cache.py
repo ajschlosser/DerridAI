@@ -72,3 +72,49 @@ def test_system_data_clear_empty_cache_does_not_delete_collection(monkeypatch) -
 
     assert result == {"deleted": 0}
     assert calls == []
+
+
+def test_response_library_records_are_owner_scoped_for_non_admins(monkeypatch) -> None:
+    """Owner ruling D25: a researcher's library read is limited to their own saves."""
+    from app.routers import stores as stores_router
+
+    captured: dict[str, object] = {}
+
+    class _Researcher:
+        role = "researcher"
+        username = "ada"
+
+    monkeypatch.setattr(stores_router, "request_user", lambda _request: _Researcher())
+    monkeypatch.setattr(
+        stores_router.store,
+        "get_response_cache_records",
+        lambda **kwargs: captured.update(kwargs) or {"records": []},
+    )
+
+    result = stores_router.get_response_cache_records(object())
+
+    assert result == {"records": []}
+    assert captured["owner"] == "ada"
+
+
+def test_response_library_records_are_unrestricted_for_admins(monkeypatch) -> None:
+    """Owner ruling D25: an administrator browses the whole library."""
+    from app.routers import stores as stores_router
+
+    captured: dict[str, object] = {}
+
+    class _Admin:
+        role = "admin"
+        username = "root"
+
+    monkeypatch.setattr(stores_router, "request_user", lambda _request: _Admin())
+    monkeypatch.setattr(
+        stores_router.store,
+        "get_response_cache_records",
+        lambda **kwargs: captured.update(kwargs) or {"records": []},
+    )
+
+    result = stores_router.get_response_cache_records(object())
+
+    assert result == {"records": []}
+    assert captured["owner"] is None

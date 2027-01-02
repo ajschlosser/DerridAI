@@ -1221,7 +1221,7 @@ FreeLLM/OpenAI-compatible includes model routing, model-kind filtering, output t
 
 ### Response Library
 
-Every successfully completed RAG answer is written to the logical `_response_cache` Chroma collection as an eighth pipeline stage. The cache uses deterministic local vectors so writing a completed answer does not depend on Ollama or another embedding service being online.
+Every successfully completed RAG answer is written to the logical `_response_cache` Chroma collection as an eighth pipeline stage. The cache uses deterministic local vectors so writing a completed answer does not depend on Ollama or another embedding service being online. The Response Library is an administrator surface: its page and maintenance controls are admin-only, and the API behind it lists only the caller's own saved responses for anyone who is not an administrator, so one researcher's saved answers are never listed under another account.
 
 Research memory is stored separately from that deterministic response cache. Two independent Research settings, both off by default, use it:
 

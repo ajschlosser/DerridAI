@@ -279,15 +279,23 @@ def delete_store_work(store_name: str, work: str) -> dict[str, Any]:
 
 @router.get("/api/response-cache/records")
 def get_response_cache_records(
+    request: Request,
     limit: int = Query(default=50, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     query: str | None = Query(default=None),
 ) -> dict[str, Any]:
+    # Response Library access (owner ruling D25): administrators browse the
+    # whole library; every other authenticated user sees only the responses
+    # they saved. Records without a recorded owner stay admin-visible —
+    # ownership is never guessed.
+    user = request_user(request)
+    owner = None if user.role == "admin" else user.username
     try:
         return store.get_response_cache_records(
             limit=limit,
             offset=offset,
             query=query,
+            owner=owner,
         )
     except Exception as exc:
         raise _store_error_response(exc) from exc
