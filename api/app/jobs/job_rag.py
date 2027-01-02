@@ -1158,8 +1158,15 @@ class RAGJobManager(PersistentJobStateMixin):
                 provider_permit.release()
             with self._lock:
                 self._threads.pop(job_id, None)
-                finished = self._copy(self._jobs[job_id], include_result=False)
-            research_threads.sync_turn_from_job(finished)
+                record = self._jobs[job_id]
+                finished = self._copy(record, include_result=False)
+                # The bounded delivery copy excludes the result, but the turn
+                # mirror still needs the run's standalone retrieval query.
+                # Carry it explicitly rather than widening the delivery.
+                contextualized_query = (
+                    (record.get("result") or {}).get("query_metadata") or {}
+                ).get("prompt_query")
+            research_threads.sync_turn_from_job(finished, contextualized_query=contextualized_query)
             self._persist_job(job_id)
 
     def list(self) -> JobPayloadList:

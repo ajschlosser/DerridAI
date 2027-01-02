@@ -179,7 +179,7 @@ def bind_job(turn_id: str, owner: str, job_id: str, *, attempt: int | None = Non
     )
 
 
-def sync_turn_from_job(job: dict[str, Any]) -> bool:
+def sync_turn_from_job(job: dict[str, Any], *, contextualized_query: str | None = None) -> bool:
     """Mirror a finished job's outcome onto its turn. Never raises into the job.
 
     The delivery is fenced to one attempt: it applies only while the job
@@ -188,6 +188,12 @@ def sync_turn_from_job(job: dict[str, Any]) -> bool:
     attempt — and the turn is still active. A terminal event from a
     superseded attempt changes nothing, and an identical duplicate delivery
     is a no-op rather than a rewrite of identities a newer attempt may own.
+
+    ``contextualized_query`` carries the run's standalone retrieval query
+    when the delivered payload excludes the job result — the worker's
+    terminal delivery is a bounded copy without it. The reconcile path
+    delivers the full job and needs no override: the result-derived value
+    wins whenever it is present.
 
     Returns whether the turn was actually updated, so reconciliation can tell
     a settled turn from a delivery it correctly ignored.
@@ -216,12 +222,13 @@ def sync_turn_from_job(job: dict[str, Any]) -> bool:
         if status == "completed":
             cache = job.get("response_cache")
             record_id = cache.get("record_id") if isinstance(cache, dict) else None
+            derived_query = ((job.get("result") or {}).get("query_metadata") or {}).get("prompt_query")
             applied = store.complete_turn(
                 turn_id,
                 owner,
                 research_run_id=job_id,
                 response_record_id=str(record_id or job_id),
-                contextualized_query=((job.get("result") or {}).get("query_metadata") or {}).get("prompt_query"),
+                contextualized_query=derived_query if derived_query is not None else contextualized_query,
                 fence=fence,
             )
         else:

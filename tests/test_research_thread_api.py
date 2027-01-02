@@ -22,14 +22,9 @@ How: real SQLite thread store, a fake job manager standing in for ``RAGJobManage
 """
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.models import RAGRunRequest  # noqa: E402
 from app.research import research_threads  # noqa: E402
 from app.research.research_thread_store import (  # noqa: E402
@@ -538,3 +533,93 @@ def test_patch_pins_only_the_owners_thread(store, monkeypatch):
     with pytest.raises(HTTPException) as exc:
         routes.patch_thread(thread_id, routes.ThreadPatch(pinned=False), None)
     assert exc.value.status_code == 404 and store.get_thread(thread_id, "alice")["pinned_at"]
+
+
+def test_mirror_prefers_the_delivered_result_and_falls_back_to_the_explicit_query(store) -> None:
+    """The reconcile shape derives the retrieval query from the job result; the
+    worker's bounded delivery carries it explicitly.
+
+    Why: the worker's terminal delivery excludes the job result, so the mirror
+    could not see query_metadata.prompt_query and production turns kept the
+    column NULL — only a reconcile-driven sync (which delivers the full job)
+    ever filled it. The delivery now carries the query explicitly.
+    """
+    jobs = FakeJobs()
+    job = research_threads.start_run(jobs, _body(), owner="alice")
+    research_threads.sync_turn_from_job({
+        **job, "status": "completed",
+        "result": {"query_metadata": {"prompt_query": "standalone from the result"}},
+    })
+    assert store.get_turn(job["turn_id"], "alice")["contextualized_query"] == "standalone from the result"
+
+    second = research_threads.start_run(jobs, _body("And Levinas?"), owner="alice", thread_id=job["thread_id"])
+    research_threads.sync_turn_from_job(
+        {**second, "status": "completed"},
+        contextualized_query="standalone from the delivery",
+    )
+    assert store.get_turn(second["turn_id"], "alice")["contextualized_query"] == "standalone from the delivery"
+
+
+def test_worker_terminal_delivery_mirrors_the_retrieval_query(store, monkeypatch) -> None:
+    """A real worker's bounded terminal delivery still mirrors the retrieval query.
+
+    How: a real RAGJobManager runs its real worker on a stubbed pipeline, the
+    turn is bound through the real store, and the mirrored column must equal
+    the pipeline's standalone retrieval question — the production path the
+    column-NULL gap lived in.
+    """
+    from app.concurrency import ConcurrencyCoordinator
+    from app.jobs import job_rag
+    from app.jobs.job_rag import RAGJobManager
+
+    monkeypatch.setattr(job_rag, "capacity_coordinator", ConcurrencyCoordinator())
+    manager = RAGJobManager(SimpleNamespace(), ollama_max_concurrent=1)
+    monkeypatch.setattr(manager, "_persist_job", lambda job_id: None)
+
+    query = "What does Derrida mean by the trace?"
+    monkeypatch.setattr(job_rag, "run_rag_pipeline", lambda body, store_arg, **kwargs: {
+        "answer": "Synthetic answer grounded in the retrieved evidence.",
+        "query_metadata": {"prompt_query": query, "prompt_query_fr": None},
+        "warnings": [],
+        "stages": [],
+    })
+    monkeypatch.setattr(
+        job_rag, "build_research_trace",
+        lambda **kwargs: SimpleNamespace(model_dump=lambda **_kwargs: {"trace": "stub"}),
+    )
+
+    class HealthyStore:
+        def cache_rag_response(self, **kwargs):
+            return {"record_id": "rec-mirror"}
+
+    manager._store = HealthyStore()
+
+    thread = store.create_thread("alice")
+    turn, _ = store.append_turn(thread["thread_id"], "alice", "Q")
+    job_id = "mirror-job"
+    body = _body(
+        "Q", provider="openai", model="test-model", source_collection="corpus",
+        locales=["en"], search_types=["lexical"], k=1, fetch_k=1,
+        reranker="none", query_decomposition=False, provider_profile_id="profile-mirror",
+    )
+    research_threads.bind_job(turn["turn_id"], "alice", job_id)
+    with manager._lock:
+        manager._jobs[job_id] = {
+            "id": job_id, "type": "rag", "mode": "rag",
+            "provider": body.provider, "model": body.model,
+            "provider_profile_id": body.provider_profile_id,
+            "source_collection": body.source_collection, "prompt": body.prompt,
+            "owner": "alice", "turn_id": turn["turn_id"],
+            "status": "queued", "created_at": "2027-01-01T00:00:00+00:00",
+            "started_at": None, "finished_at": None,
+            "total": 8, "completed": 0, "failed": 0,
+            "cancel_requested": False, "cancel_requested_at": None,
+            "stage": "queued", "stage_detail": "",
+            "request": {}, "scheduling": {}, "events": [], "result": None,
+        }
+
+    manager._run(job_id, body)
+
+    done = store.get_turn(turn["turn_id"], "alice")
+    assert done["status"] == "completed"
+    assert done["contextualized_query"] == query
