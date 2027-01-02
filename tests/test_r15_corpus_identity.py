@@ -44,7 +44,10 @@ sys.path.insert(0, str(ROOT / "api"))
 
 import pytest
 from app import site_publication
-from app.celf_conformance import PUBLICATION_SCHEMA_VERSION
+from app.celf_conformance import (
+    PUBLICATION_SCHEMA_VERSION,
+    build_conformance_claim_package,
+)
 from app.corpus import corpus_build_manager as corpus_build_manager_module
 from app.corpus import corpus_builder as cb
 from app.derridai_ledger import iter_jsonl_zst
@@ -255,6 +258,21 @@ def test_manifest_retains_identity_versions_time_predecessor_and_references(tmp_
     }
     # The scoped conformance report rides with the manifest (R16 surface).
     assert manifest["celf_conformance"]["report_schema"] == "derridai-celf-conformance-report-v1"
+    # The claim package rides beside it (R16 remainder): the evidence travels
+    # with the artifact, so a reviewer holding only the sidecar can verify
+    # which claims were permitted without recomputing anything.
+    package = manifest["celf_claim_package"]
+    assert package["schema"] == "derridai-celf-claim-package-v1"
+    assert package["reference_report"] == manifest["celf_conformance"]
+    recomputed = build_conformance_claim_package(manifest["celf_conformance"])
+    assert (
+        package["lossless_mapping"]["reference_report_digest"]
+        == recomputed["lossless_mapping"]["reference_report_digest"]
+    )
+    full_claim = next(
+        entry for entry in package["candidate_claims"] if entry["claim_id"] == "full-conformance"
+    )
+    assert full_claim["status"] == "deferred"
 
 
 def test_publication_dict_projects_labeled_digests_and_identity(tmp_path: Path):

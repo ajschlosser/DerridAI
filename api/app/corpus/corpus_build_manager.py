@@ -52,6 +52,7 @@ from pydantic import BaseModel
 from ..autonomous import Policy as AutonomousPolicy
 from ..celf_conformance import (
     PUBLICATION_SCHEMA_VERSION,
+    build_conformance_claim_package,
     evaluate_celf_conformance,
 )
 from ..concurrency import (
@@ -5779,6 +5780,11 @@ is not permitted to see are filtered exactly as they are in the interactive revi
                 ],
                 "review_mode": review_mode,
                 "celf_conformance": conformance,
+                # The claim package travels with the artifact: a reviewer
+                # holding only this sidecar can verify which claims the
+                # publisher was permitted to make, and against which report
+                # digest, without recomputing anything (R16 remainder).
+                "celf_claim_package": build_conformance_claim_package(conformance),
             }
             _write_json_sidecar(manifest_path, manifest)
         except BaseException:
