@@ -537,8 +537,17 @@ def apply_claim_validation(
     return {"claim": claim, "projection": projection}
 
 
-def _revision_warning(bound_revision: Any, record: dict[str, Any]) -> str | None:
+def _revision_warning_facts(
+    bound_revision: Any, record: dict[str, Any]
+) -> tuple[str | None, str | None, int | None]:
     """Whether the cited Record's current revision contradicts the bound pin.
+
+    Returns ``(warning, kind, current_revision)``. ``kind`` is ``"moved"`` when
+    the Record was revised after validation, ``"undeclared"`` when it declares
+    no current revision, and ``None`` when there is no warning. The structured
+    pair lets consumers (the Record Review UI) render the warning in their own
+    locale instead of quoting this English prose; ``current_revision`` is the
+    parsed current value the prose names, or ``None`` when undeclared.
 
     Record Review shows validated claims next to the Record they cite. A
     claim bound to an earlier revision must say so here as explicitly as the
@@ -552,7 +561,7 @@ def _revision_warning(bound_revision: Any, record: dict[str, Any]) -> str | None
     except (TypeError, ValueError):
         bound = None
     if bound is None:
-        return None
+        return None, None, None
     raw_current = record.get("record_revision")
     try:
         current = int(raw_current) if raw_current is not None else None
@@ -561,14 +570,23 @@ def _revision_warning(bound_revision: Any, record: dict[str, Any]) -> str | None
     if current is None:
         return (
             f"The cited Record declares no current revision; the pinned "
-            f"revision {bound} cannot be confirmed current."
+            f"revision {bound} cannot be confirmed current.",
+            "undeclared",
+            None,
         )
     if current != bound:
         return (
             f"The cited Record was revised after this claim was validated "
-            f"(pinned revision {bound}, current revision {current})."
+            f"(pinned revision {bound}, current revision {current}).",
+            "moved",
+            current,
         )
-    return None
+    return None, None, None
+
+
+def _revision_warning(bound_revision: Any, record: dict[str, Any]) -> str | None:
+    """The English prose half of :func:`_revision_warning_facts`."""
+    return _revision_warning_facts(bound_revision, record)[0]
 
 
 def validated_claims_citing(system_store: Any, record: dict[str, Any], *, limit: int = 50) -> list[dict[str, Any]]:
@@ -607,6 +625,9 @@ def validated_claims_citing(system_store: Any, record: dict[str, Any], *, limit:
         except Exception:  # noqa: BLE001 - malformed history stays visible as unresolved
             status = "unresolved"
         citation = raw.get("citation") if isinstance(raw.get("citation"), dict) else {}
+        revision_warning, revision_warning_kind, current_record_revision = _revision_warning_facts(
+            raw.get("record_revision"), resolver_record
+        )
         out.append({
             "claim_id": claim.get("claim_id"),
             "claim_text": claim.get("claim_text"),
@@ -618,7 +639,9 @@ def validated_claims_citing(system_store: Any, record: dict[str, Any], *, limit:
             "citation": {key: citation.get(key) for key in ("inline", "full") if citation.get(key)},
             "binding_status": "current" if status == "validated" else status,
             "quotation_status": quotation_status,
-            "revision_warning": _revision_warning(raw.get("record_revision"), resolver_record),
+            "revision_warning": revision_warning,
+            "revision_warning_kind": revision_warning_kind,
+            "current_record_revision": current_record_revision,
         })
         if len(out) >= limit:
             break

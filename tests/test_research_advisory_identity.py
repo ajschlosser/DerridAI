@@ -408,15 +408,22 @@ def test_record_review_surfaces_revision_warnings() -> None:
     assert moved["binding_status"] == "stale"
     assert "pinned revision 1" in moved["revision_warning"]
     assert "current revision 9" in moved["revision_warning"]
+    # The structured facts let the UI render the warning in its own locale
+    # instead of quoting the English prose.
+    assert moved["revision_warning_kind"] == "moved"
+    assert moved["current_record_revision"] == 9
 
     undeclared = _citing(_ReviewStore([]), {"record_id": "r1", "source_document_id": "doc-a",
                                             "text": "Hospitality is never simple."}, binding)
     assert undeclared["binding_status"] == "stale"
     assert "declares no current revision" in undeclared["revision_warning"]
+    assert undeclared["revision_warning_kind"] == "undeclared"
+    assert undeclared["current_record_revision"] is None
 
     current = _citing(_ReviewStore([]), record, {**binding, "record_revision": 9})
     assert current["binding_status"] == "current"
     assert current["revision_warning"] is None
+    assert current["revision_warning_kind"] is None
 
     unpinned = _citing(_ReviewStore([]), record, {key: value for key, value in binding.items()
                                                   if key != "record_revision"})
@@ -424,3 +431,4 @@ def test_record_review_surfaces_revision_warnings() -> None:
     # No pin was recorded: currency is the resolver's separate question, and
     # the revision note must not blur it.
     assert unpinned["revision_warning"] is None
+    assert unpinned["revision_warning_kind"] is None

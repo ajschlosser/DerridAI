@@ -104,3 +104,39 @@ export const QuotationStatus: Story = {
     }),
   },
 };
+
+// A revision contradiction states itself beside the stale badge, in the UI's
+// locale: a moved Record names both revisions; a Record that declares no
+// current revision is a visible failure (D26), never a silent pass.
+export const RevisionWarning: Story = {
+  args: {
+    load: async () => ({
+      items: [
+        {
+          claim_id: "c-1",
+          claim_text: "Unconditional hospitality exceeds every law of hospitality.",
+          relation: "supports",
+          record_revision: 2,
+          validated_by: "ann",
+          citation: { inline: "(Derrida, Of Hospitality, 25)" },
+          binding_status: "stale",
+          revision_warning: "The cited Record was revised after this claim was validated.",
+          revision_warning_kind: "moved",
+          current_record_revision: 5,
+        },
+        {
+          claim_id: "c-2",
+          claim_text: "The host becomes hostage.",
+          relation: "contextualizes",
+          record_revision: 2,
+          validated_by: "ann",
+          citation: {},
+          binding_status: "stale",
+          revision_warning: "The cited Record declares no current revision.",
+          revision_warning_kind: "undeclared",
+          current_record_revision: null,
+        },
+      ],
+    }),
+  },
+};

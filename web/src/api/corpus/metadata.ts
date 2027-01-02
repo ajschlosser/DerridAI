@@ -141,6 +141,20 @@ export interface RecordResearchClaim {
    * the check did not run: an unchecked quotation is never a match.
    */
   quotation_status?: "unchecked" | "matched" | "failed" | "indeterminate";
+  /**
+   * Backend English prose for a revision contradiction (W8b). The UI renders
+   * its own locale text from ``revision_warning_kind`` and the revisions
+   * instead of quoting this string.
+   */
+  revision_warning?: string | null;
+  /**
+   * Structured half of the revision warning: ``"moved"`` when the cited
+   * Record was revised after validation, ``"undeclared"`` when it declares
+   * no current revision (D26: a visible failure, never a silent pass).
+   */
+  revision_warning_kind?: "moved" | "undeclared" | null;
+  /** The cited Record's parsed current revision, or null when undeclared. */
+  current_record_revision?: number | null;
 }
 
 const recordUrl = (buildId: string, recordId: string) =>

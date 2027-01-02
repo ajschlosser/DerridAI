@@ -94,6 +94,24 @@ function quotationBadge(item: RecordResearchClaim) {
     };
   return null;
 }
+
+// A revision contradiction renders in the UI's locale from the structured
+// facts (W8b deferral): the backend's English prose stays in the payload for
+// API consumers, but a fr-CA reviewer must never be shown English. An
+// unrecognised kind with a warning present still renders the generic
+// statement rather than dropping it.
+function revisionWarningText(item: RecordResearchClaim) {
+  if (item.revision_warning_kind === "moved")
+    return i18n.tf("pdf_corpus.research_claim_revision_moved", {
+      pinned: item.record_revision ?? "—",
+      current: item.current_record_revision ?? "—",
+    });
+  if (item.revision_warning_kind === "undeclared")
+    return i18n.tf("pdf_corpus.research_claim_revision_undeclared", {
+      pinned: item.record_revision ?? "—",
+    });
+  return i18n.t("pdf_corpus.research_claim_revision_unconfirmed");
+}
 </script>
 
 <template>
@@ -130,6 +148,9 @@ function quotationBadge(item: RecordResearchClaim) {
             }}</span>
           </div>
           <p class="record-research-claims-text">{{ item.claim_text }}</p>
+          <p v-if="item.revision_warning" class="record-research-claims-warning">
+            {{ revisionWarningText(item) }}
+          </p>
           <p class="record-research-claims-meta">
             <span v-if="item.citation.inline">{{ item.citation.inline }} · </span>
             {{
@@ -188,6 +209,16 @@ function quotationBadge(item: RecordResearchClaim) {
 .record-research-claims-text {
   margin: 0;
   font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.record-research-claims-warning {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--tone-warn-border);
+  border-radius: var(--radius-card);
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-fg);
+  font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
 </style>

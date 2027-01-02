@@ -101,3 +101,40 @@ describe("Record Review research-claim quotation status", () => {
     expect(wrapper.findAll(".ui-status-badge")).toHaveLength(1);
   });
 });
+
+describe("Record Review research-claim revision warning", () => {
+  // A revision contradiction is rendered from the structured facts in the
+  // UI's locale (W8b deferral); the backend's English prose stays in the
+  // payload for API consumers and never reaches the screen.
+  it("renders a moved revision with both revisions in the UI locale", async () => {
+    const wrapper = await mountWith([
+      claim({
+        binding_status: "stale",
+        revision_warning: "backend prose must not render",
+        revision_warning_kind: "moved",
+        current_record_revision: 7,
+      }),
+    ]);
+    expect(wrapper.text()).toContain("revised after this claim was validated");
+    expect(wrapper.text()).toContain("pinned revision 3, current revision 7");
+    expect(wrapper.text()).not.toContain("backend prose must not render");
+  });
+
+  it("states an undeclared current revision as a visible failure", async () => {
+    const wrapper = await mountWith([
+      claim({
+        binding_status: "stale",
+        revision_warning: "backend prose must not render",
+        revision_warning_kind: "undeclared",
+      }),
+    ]);
+    expect(wrapper.text()).toContain("declares no current revision");
+    expect(wrapper.text()).toContain("pinned revision 3");
+    expect(wrapper.text()).not.toContain("backend prose must not render");
+  });
+
+  it("renders no warning when no revision contradiction travels", async () => {
+    const wrapper = await mountWith([claim({})]);
+    expect(wrapper.find(".record-research-claims-warning").exists()).toBe(false);
+  });
+});
