@@ -180,6 +180,146 @@ def _validated_document_metadata(raw: Any) -> dict[str, Any]:
     return {name: validated[name] for name in supplied}
 
 
+def _record_stale_locators(record: dict[str, Any]) -> list[str]:
+    """Every source locator a Record holds: topology IDs, legacy block IDs, evidence spans."""
+    locators = [str(value) for value in record_source_unit_ids(record)]
+    locators.extend(
+        str(value)
+        for value in record.get("source_block_ids") or []
+        if str(value)
+    )
+    evidence = (
+        record.get("metadata_evidence")
+        if isinstance(record.get("metadata_evidence"), dict)
+        else {}
+    )
+    for info in evidence.values():
+        if isinstance(info, dict):
+            for key in ("block_ids", "external_block_ids"):
+                locators.extend(
+                    str(value)
+                    for value in info.get(key) or []
+                    if str(value)
+                )
+    return list(dict.fromkeys(locators))
+
+
+def _stale_block_map_validation(
+    records: list[dict[str, Any]],
+    *,
+    source_units: list[dict[str, Any]] | None,
+    source_block_count: int,
+    build_generation: int | None,
+    current_generation: int | None,
+    proven: bool | None,
+) -> dict[str, Any]:
+    """An explicit stale-source-map validation result (R04).
+
+    When a build's source block map cannot be proven — because the asset was
+    repaginated after the build was created, or because the generation its
+    locators name is unavailable — every locator the build holds is reported
+    stale. No fidelity, order, or coverage claim is made against a map whose
+    positional IDs mean different text, and publication stays blocked with a
+    visible reason instead of silently redirecting locators.
+    """
+    reason = (
+        "The asset's extraction block map changed after this build was created; "
+        "positional locators were minted against an earlier pagination and must "
+        "not be resolved against the current map. Rebuild the corpus from the "
+        "current source map to publish."
+    )
+    stale_by_record: dict[str, list[str]] = {}
+    for record in records:
+        record_id = str(record.get("record_id") or "")
+        locators = _record_stale_locators(record)
+        if locators:
+            stale_by_record[record_id] = locators
+    stale_units = sorted(
+        str(unit.get("source_unit_id") or unit.get("unit_id") or "")
+        for unit in source_units or []
+        if unit.get("stale_source_map")
+        and str(unit.get("source_unit_id") or unit.get("unit_id") or "")
+    )
+    reference_errors = [
+        {
+            "record_id": record_id,
+            "field": ", ".join(locators[:12]) + (" …" if len(locators) > 12 else ""),
+            "reason": reason,
+        }
+        for record_id, locators in sorted(stale_by_record.items())
+    ]
+    issues: list[dict[str, str]] = [
+        {
+            "code": "source_stale_map",
+            "record_id": record_id,
+            "field": "",
+            "reason": (
+                f"{len(locators)} source locator(s) were minted against block-map "
+                f"generation {build_generation if build_generation is not None else 'unknown'}, "
+                f"but the asset is at generation "
+                f"{current_generation if current_generation is not None else 'unknown'}; "
+                "the pinned map is unproven, so the locators are reported stale "
+                "rather than resolved against a different map."
+            ),
+        }
+        for record_id, locators in sorted(stale_by_record.items())
+    ]
+    if not issues:
+        issues.append(
+            {
+                "code": "source_stale_map",
+                "record_id": "",
+                "field": "",
+                "reason": (
+                    "The build's source block map cannot be proven"
+                    + (
+                        f": {len(stale_units)} source unit(s) lost their map."
+                        if stale_units
+                        else "."
+                    )
+                ),
+            }
+        )
+    return {
+        "source_block_count": source_block_count,
+        "source_unit_count": len(active_source_unit_map(source_units or [])),
+        "used_block_count": 0,
+        "used_source_unit_count": 0,
+        "coverage": 0.0,
+        "missing_block_ids": [],
+        "missing_source_unit_ids": [],
+        "duplicate_block_ids": [],
+        "duplicate_source_unit_ids": [],
+        "unknown_source_unit_ids": [],
+        "source_reference_errors": reference_errors,
+        "source_conservation_errors": [],
+        "text_fidelity_errors": [],
+        "source_order_errors": [],
+        "page_mapping_errors": [],
+        "printed_page_label_errors": [],
+        "metadata_evidence_errors": [],
+        "metadata_schema_errors": [],
+        "relationship_errors": [],
+        "human_ownership_errors": [],
+        "record_content_errors": [],
+        "citation_errors": [],
+        "validation_issues": issues,
+        "suspicious_record_sizes": [],
+        "source_valid": False,
+        "metadata_valid": False,
+        "valid": False,
+        "stale_source_map": {
+            "build_block_map_generation": build_generation,
+            "asset_block_map_generation": current_generation,
+            "proven": proven,
+            "stale_locator_count": sum(
+                len(locators) for locators in stale_by_record.values()
+            ),
+            "stale_source_unit_ids": stale_units,
+        },
+    }
+
+
 class ManifestWorkflowMixin:
     """Mixin members declared here exist on PdfCorpusBuildManager, not on this mixin itself.
 
@@ -353,7 +493,22 @@ CURRENT REVIEWED RECORD TEXT:
         """The build's profile, with the fields a person must review taken from its schema."""
         base = CORPUS_PROFILES.get(str(build.get("profile_id") or PROFILE_VERSION), CORPUS_PROFILES[PROFILE_VERSION])
         schema = self._schema_of_build(build)
-        return {**base, "review_metadata_fields": schema.review_fields(), "attribution_evidence_fields": sorted(schema.attribution_fields()), "schema_field_names": schema.field_names()}
+        profile = {**base, "review_metadata_fields": schema.review_fields(), "attribution_evidence_fields": sorted(schema.attribution_fields()), "schema_field_names": schema.field_names()}
+        # Block-map generation context for stale-map detection (R04): validation
+        # compares the generation the build's locators were minted against with the
+        # asset's current generation, and refuses to resolve them against a map that
+        # means different text. The keys are advisory; a repository that cannot
+        # answer simply omits them and validation behaves as before.
+        try:
+            state = self.repo.build_block_map_state(build)
+        except (KeyError, OSError, ValueError, TypeError):
+            state = {}
+        if state:
+            profile["_block_map_generation"] = state["current_generation"]
+            profile["_build_block_map_proven"] = bool(state["proven"])
+            if state["pinned_generation"] is not None:
+                profile["_build_block_map_generation"] = state["pinned_generation"]
+        return profile
 
 
     def _profile_for(self, build_id: str) -> dict[str, Any]:
@@ -575,6 +730,39 @@ CURRENT REVIEWED RECORD TEXT:
                 for value in record.get("source_block_ids") or []
                 if str(value)
             ]
+
+        # R04: a build's locators were minted against one specific asset block map.
+        # Positional block IDs mean different text under different paginations, so
+        # when the map cannot be proven — or the asset has moved to a new generation
+        # — validation reports the locators stale instead of resolving them against
+        # the current map, which would silently redirect them to different paragraphs.
+        current_generation = profile.get("_block_map_generation")
+        pinned_generation = profile.get("_build_block_map_generation")
+        proven = profile.get("_build_block_map_proven")
+        map_unproven = proven is False or (
+            isinstance(pinned_generation, int)
+            and not isinstance(pinned_generation, bool)
+            and isinstance(current_generation, int)
+            and not isinstance(current_generation, bool)
+            and pinned_generation != current_generation
+        )
+        if map_unproven:
+            return _stale_block_map_validation(
+                records,
+                source_units=source_units,
+                source_block_count=len(source_ids),
+                build_generation=(
+                    pinned_generation
+                    if isinstance(pinned_generation, int) and not isinstance(pinned_generation, bool)
+                    else None
+                ),
+                current_generation=(
+                    current_generation
+                    if isinstance(current_generation, int) and not isinstance(current_generation, bool)
+                    else None
+                ),
+                proven=bool(proven) if proven is not None else None,
+            )
 
         roots_cache: dict[str, list[str]] = {}
 

@@ -260,15 +260,22 @@ ATTRIBUTION_EVIDENCE_FIELDS = {
 
 EVIDENCE_REQUIRED_FIELDS = ATTRIBUTION_EVIDENCE_FIELDS | set(HYBRID_REQUIRED_FIELDS)
 
+# Record keys that carry the Record's identity, source text, source binding or
+# physical location. Kept complete against the keys segmentation actually writes
+# and the store write path treats as immutable; the reserved-name registry in
+# field_assertions.RESERVED_RECORD_KEYS is the authoritative list for schema and
+# projection enforcement (R06), this set describes the source-bound subset.
 SOURCE_BOUND_FIELDS = {
     "record_id", "record_revision", "text", "text_length", "page_start", "page_end", "pdf_file",
-    "pdf_pages", "source_asset_id", "source_block_ids", "source_spans",
+    "pdf_page", "pdf_pages", "source_asset_id", "source_document_id", "source_block_ids",
+    "source_unit_ids", "source_units", "source_spans", "source_extracted_text",
 }
 
 ALLOWED_METADATA_FIELDS = {
     "work", "document_title", "short_title", "original_title", "document_author",
     "edition", "year", "publication_year", "publisher", "publication_place", "isbn",
-    "language", "document_language", "original_language", "document_is_translation", "translator", "region_type",
+    "language", "document_language", "original_language", "document_is_translation",
+    "translation_method", "translator", "region_type",
     "region_author", "primary_text", "speaker", "position_holder", "target",
     "discourse_role", "proposition_status", "semantic_function", "stance",
     "claim_scope", "is_direct_quote", "quoted_speaker", "quoted_author",
@@ -296,7 +303,7 @@ MANIFEST_INHERITED_FIELDS = {
     "work", "document_title", "short_title", "original_title", "canonical_work_id",
     "document_author", "translator", "edition", "year", "publication_year", "publisher",
     "publication_place", "isbn", "document_language", "original_language",
-    "document_is_translation",
+    "document_is_translation", "translation_method",
 }
 
 # Runtime schema policy is intentionally smaller than the legacy compatibility

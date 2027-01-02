@@ -28,12 +28,11 @@ import pytest
 from app.corpus.corpus_run_config import (
     HEADLESS_CORPUS_PIPELINE_FEATURES,
     CorpusRunConfigV2,
+    default_run_envelope,
     dump_run_config,
     load_run_config,
-    migrate_v1_config,
 )
 from app.corpus_cli import ExitCode, main
-from app.corpus_cli_config import CorpusProcessingConfig, load_processing_config
 from app.pipelines.execution_resolution import (
     RUN_PIPELINE_BINDINGS_KEY,
     resolve_execution_pipeline,
@@ -41,40 +40,46 @@ from app.pipelines.execution_resolution import (
 from pydantic import ValidationError
 
 
-def test_minimal_yaml_uses_versioned_defaults(tmp_path):
-    """A v1 document can be minimal while still resolving deterministic defaults."""
-    path = tmp_path / "corpus-processing.yaml"
-    path.write_text("version: 1\n", encoding="utf-8")
+def test_default_envelope_resolves_versioned_defaults():
+    """The v2 run envelope resolves deterministic section defaults."""
+    config = default_run_envelope()
 
-    config = load_processing_config(path)
-
-    assert config.version == 1
+    assert config.format == "derridai-corpus-run"
+    assert config.version == 2
     assert config.publication.profile == "research"
     assert config.processing.segmentation.mode == "semantic"
     assert config.review.mode == "automatic"
 
 
+def test_legacy_v1_yaml_is_rejected_and_left_untouched(tmp_path):
+    """Owner ruling D22: v1 processing files are refused clearly, never migrated."""
+    path = tmp_path / "corpus-processing.yaml"
+    original = "version: 1\n"
+    path.write_text(original, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="unsupported run-contract version"):
+        load_run_config(path)
+
+    assert path.read_text(encoding="utf-8") == original
+
+
 def test_unknown_yaml_keys_are_rejected(tmp_path):
     """Misspelled settings fail before source extraction instead of being ignored."""
-    path = tmp_path / "corpus-processing.yaml"
-    path.write_text("version: 1\nprocessing:\n  profle_id: typo\n", encoding="utf-8")
+    path = tmp_path / "corpus-run.yaml"
+    path.write_text(
+        dump_run_config(default_run_envelope()) + "surprise: true\n",
+        encoding="utf-8",
+    )
 
     with pytest.raises(ValidationError):
-        load_processing_config(path)
+        load_run_config(path)
 
 
 def test_provider_secret_is_resolved_from_environment_without_entering_snapshot():
     """API keys may enter the runtime request but never the retained YAML snapshot."""
-    config = CorpusProcessingConfig.model_validate(
-        {
-            "version": 1,
-            "provider": {
-                "type": "openai",
-                "model": "example-model",
-                "api_key_env": "DERRIDAI_TEST_KEY",
-            },
-        }
-    )
+    payload = default_run_envelope().public_snapshot()
+    payload["provider"]["api_key_env"] = "DERRIDAI_TEST_KEY"
+    config = CorpusRunConfigV2.model_validate(payload)
 
     request = config.build_request(environ={"DERRIDAI_TEST_KEY": "top-secret"})
     snapshot = config.public_snapshot()
@@ -85,43 +90,36 @@ def test_provider_secret_is_resolved_from_environment_without_entering_snapshot(
 
 def test_missing_configured_provider_secret_is_a_configuration_error():
     """A named credential environment variable must exist before a build starts."""
-    config = CorpusProcessingConfig.model_validate(
-        {"version": 1, "provider": {"api_key_env": "DERRIDAI_MISSING_KEY"}}
-    )
+    payload = default_run_envelope().public_snapshot()
+    payload["provider"]["api_key_env"] = "DERRIDAI_MISSING_KEY"
+    config = CorpusRunConfigV2.model_validate(payload)
 
     with pytest.raises(ValueError, match="DERRIDAI_MISSING_KEY"):
         config.build_request(environ={})
 
 
-def test_build_request_maps_yaml_to_existing_corpus_engine_vocabulary():
-    """The CLI adapter uses existing Corpus Builder request names rather than a fork."""
-    config = CorpusProcessingConfig.model_validate(
-        {
-            "version": 1,
-            "processing": {
-                "segmentation": {
-                    "mode": "source_units",
-                    "source_units_per_record": 2,
-                    "preferred_record_chars": 1200,
-                    "record_length_tolerance": 100,
-                    "long_record_chars": 2000,
-                    "absolute_record_chars": 3000,
-                },
-                "text": {"clean": True},
-            },
-            "metadata": {
-                "schema_id": "philosophy",
-                "guidance": {
-                    "position_holder": {
-                        "look_for": ["Kant", "Kant"],
-                        "instructions": " distinguish attribution ",
-                    }
-                },
-            },
-            "provider": {"model": "qwen3:14b", "concurrency": 3},
-            "enrichment": {"mode": "deep", "passes": 2},
-        }
-    )
+def test_build_request_maps_envelope_to_existing_corpus_engine_vocabulary():
+    """The run envelope uses existing Corpus Builder request names rather than a fork."""
+    payload = default_run_envelope().public_snapshot()
+    payload["processing"]["segmentation"] = {
+        "mode": "source_units",
+        "source_units_per_record": 2,
+        "preferred_record_chars": 1200,
+        "record_length_tolerance": 100,
+        "long_record_chars": 2000,
+        "absolute_record_chars": 3000,
+    }
+    payload["processing"]["text"]["clean"] = True
+    payload["metadata"]["schema_id"] = "philosophy"
+    payload["metadata"]["guidance"]["position_holder"] = {
+        "look_for": ["Kant", "Kant"],
+        "instructions": " distinguish attribution ",
+    }
+    payload["provider"]["model"] = "qwen3:14b"
+    payload["provider"]["concurrency"] = 3
+    payload["enrichment"]["mode"] = "deep"
+    payload["enrichment"]["passes"] = 2
+    config = CorpusRunConfigV2.model_validate(payload)
 
     request = config.build_request(environ={})
 
@@ -141,16 +139,21 @@ def test_build_request_maps_yaml_to_existing_corpus_engine_vocabulary():
 
 def test_cli_validate_can_emit_machine_readable_configuration(tmp_path, capsys):
     """Config validation is already usable from the eventual compiled entry point."""
-    path = tmp_path / "corpus-processing.yaml"
-    path.write_text("version: 1\npublication:\n  profile: celf\n", encoding="utf-8")
+    payload = default_run_envelope().public_snapshot()
+    payload["publication"]["profile"] = "celf"
+    path = tmp_path / "corpus-run.yaml"
+    path.write_text(
+        dump_run_config(CorpusRunConfigV2.model_validate(payload)),
+        encoding="utf-8",
+    )
 
     code = main(["config", "validate", "--config", str(path), "--json"])
     captured = capsys.readouterr()
 
     assert code == ExitCode.OK
-    payload = json.loads(captured.out)
-    assert payload["version"] == 1
-    assert payload["publication"]["profile"] == "celf"
+    validated = json.loads(captured.out)
+    assert validated["version"] == 2
+    assert validated["publication"]["profile"] == "celf"
     assert captured.err == ""
 
 
@@ -166,26 +169,35 @@ def test_cli_validate_returns_stable_config_error_code(tmp_path, capsys):
     assert "Configuration error:" in captured.err
 
 
-def test_v1_config_migrates_to_pipeline_bound_v2_envelope(tmp_path):
-    config = CorpusProcessingConfig.model_validate(
-        {
-            "version": 1,
-            "provider": {"model": "qwen3:14b"},
-            "publication": {"profile": "celf"},
-        }
-    )
+def test_cli_validate_rejects_legacy_v1_file(tmp_path, capsys):
+    """Owner ruling D22: the CLI refuses legacy v1 files with a config error."""
+    source = tmp_path / "legacy.yaml"
+    source.write_text("version: 1\nprovider:\n  model: qwen3:14b\n", encoding="utf-8")
 
-    migrated = migrate_v1_config(config)
+    code = main(["config", "validate", "--config", str(source)])
+    captured = capsys.readouterr()
 
-    assert migrated.format == "derridai-corpus-run"
-    assert migrated.version == 2
-    assert migrated.pipeline_contract_version >= 1
-    assert migrated.provider.model == "qwen3:14b"
-    assert migrated.publication.profile == "celf"
-    assert set(migrated.pipelines.assignments) == set(
+    assert code == ExitCode.USAGE_OR_CONFIG
+    assert "Configuration error:" in captured.err
+
+
+def test_cli_config_migrate_command_is_retired(tmp_path):
+    """The v1 migration command no longer exists (owner ruling D22)."""
+    with pytest.raises(SystemExit):
+        main(["config", "migrate", "--config", str(tmp_path / "legacy.yaml")])
+
+
+def test_default_run_envelope_is_pipeline_bound_and_round_trips(tmp_path):
+    """The default v2 envelope binds every headless feature and survives a round trip."""
+    envelope = default_run_envelope()
+
+    assert envelope.format == "derridai-corpus-run"
+    assert envelope.version == 2
+    assert envelope.pipeline_contract_version >= 1
+    assert set(envelope.pipelines.assignments) == set(
         HEADLESS_CORPUS_PIPELINE_FEATURES
     )
-    for binding in migrated.pipelines.assignments.values():
+    for binding in envelope.pipelines.assignments.values():
         assert len(binding.pipeline_hash) == 64
         assert binding.required_strategies
         assert set(binding.required_strategies) == {
@@ -193,15 +205,30 @@ def test_v1_config_migrates_to_pipeline_bound_v2_envelope(tmp_path):
         }
 
     path = tmp_path / "corpus-run.yaml"
-    path.write_text(dump_run_config(migrated), encoding="utf-8")
+    path.write_text(dump_run_config(envelope), encoding="utf-8")
     loaded = load_run_config(path)
     assert isinstance(loaded, CorpusRunConfigV2)
-    assert loaded.public_snapshot() == migrated.public_snapshot()
+    assert loaded.public_snapshot() == envelope.public_snapshot()
+
+
+def test_default_envelope_native_bindings_ignore_server_persistence(monkeypatch):
+    """Code-owned default bindings compile without consulting server persistence."""
+    import app.pipelines.manager as manager_module
+
+    def unexpected_resolve(_feature):
+        raise AssertionError("native bindings must not consult server persistence")
+
+    monkeypatch.setattr(manager_module.pipeline_manager, "resolve", unexpected_resolve)
+
+    envelope = default_run_envelope(use_system_assignments=False)
+
+    assert set(envelope.pipelines.assignments) == set(
+        HEADLESS_CORPUS_PIPELINE_FEATURES
+    )
 
 
 def test_v2_config_rejects_newer_pipeline_contract():
-    migrated = migrate_v1_config(CorpusProcessingConfig.model_validate({"version": 1}))
-    payload = migrated.public_snapshot()
+    payload = default_run_envelope().public_snapshot()
     payload["pipeline_contract_version"] += 1
 
     with pytest.raises(ValidationError, match="newer than this DerridAI runtime"):
@@ -209,8 +236,7 @@ def test_v2_config_rejects_newer_pipeline_contract():
 
 
 def test_v2_config_without_contract_version_reads_as_initial_contract():
-    migrated = migrate_v1_config(CorpusProcessingConfig.model_validate({"version": 1}))
-    payload = migrated.public_snapshot()
+    payload = default_run_envelope().public_snapshot()
     payload.pop("pipeline_contract_version")
 
     loaded = CorpusRunConfigV2.model_validate(payload)
@@ -219,38 +245,12 @@ def test_v2_config_without_contract_version_reads_as_initial_contract():
 
 
 def test_v2_config_rejects_tampered_pipeline_hash():
-    migrated = migrate_v1_config(CorpusProcessingConfig.model_validate({"version": 1}))
-    payload = migrated.public_snapshot()
+    payload = default_run_envelope().public_snapshot()
     feature = HEADLESS_CORPUS_PIPELINE_FEATURES[0]
     payload["pipelines"]["assignments"][feature]["pipeline_hash"] = "0" * 64
 
     with pytest.raises(ValidationError, match="Pipeline hash mismatch"):
         CorpusRunConfigV2.model_validate(payload)
-
-
-def test_cli_migrate_emits_v2_yaml(tmp_path, capsys, monkeypatch):
-    source = tmp_path / "legacy.yaml"
-    source.write_text("version: 1\nprovider:\n  model: qwen3:14b\n", encoding="utf-8")
-
-    import app.pipelines.manager as manager_module
-
-    monkeypatch.setattr(
-        manager_module.pipeline_manager,
-        "resolve",
-        lambda _feature: (_ for _ in ()).throw(
-            AssertionError("native migration must not consult server persistence")
-        ),
-    )
-
-    code = main(["config", "migrate", "--config", str(source)])
-    captured = capsys.readouterr()
-
-    assert code == ExitCode.OK
-    migrated_path = tmp_path / "migrated.yaml"
-    migrated_path.write_text(captured.out, encoding="utf-8")
-    migrated = load_run_config(migrated_path)
-    assert isinstance(migrated, CorpusRunConfigV2)
-    assert migrated.provider.model == "qwen3:14b"
 
 
 def test_cli_pipeline_capabilities_reports_contract_identity(capsys):
@@ -287,8 +287,7 @@ def test_cli_doctor_reports_native_runtime_capabilities(tmp_path, capsys, monkey
 
 
 def test_v2_config_requires_every_headless_pipeline_binding():
-    migrated = migrate_v1_config(CorpusProcessingConfig.model_validate({"version": 1}))
-    payload = migrated.public_snapshot()
+    payload = default_run_envelope().public_snapshot()
     payload["pipelines"]["assignments"].pop("corpus_segmentation")
 
     with pytest.raises(ValidationError, match="missing required Corpus Builder pipeline"):
@@ -296,8 +295,7 @@ def test_v2_config_requires_every_headless_pipeline_binding():
 
 
 def test_v2_config_rejects_unknown_embedded_pipeline_fields():
-    migrated = migrate_v1_config(CorpusProcessingConfig.model_validate({"version": 1}))
-    payload = migrated.public_snapshot()
+    payload = default_run_envelope().public_snapshot()
     feature = HEADLESS_CORPUS_PIPELINE_FEATURES[0]
     payload["pipelines"]["assignments"][feature]["definition"]["surprise"] = True
 
@@ -306,8 +304,7 @@ def test_v2_config_rejects_unknown_embedded_pipeline_fields():
 
 
 def test_v2_config_rejects_strategy_version_drift():
-    migrated = migrate_v1_config(CorpusProcessingConfig.model_validate({"version": 1}))
-    payload = migrated.public_snapshot()
+    payload = default_run_envelope().public_snapshot()
     feature = "corpus_metadata_enrichment"
     requirements = payload["pipelines"]["assignments"][feature]["required_strategies"]
     strategy_id = next(iter(requirements))
@@ -317,13 +314,12 @@ def test_v2_config_rejects_strategy_version_drift():
         CorpusRunConfigV2.model_validate(payload)
 
 
-
 def test_frozen_run_binding_executes_without_consulting_active_assignment(monkeypatch):
     import app.pipelines.manager as manager_module
 
-    migrated = migrate_v1_config(CorpusProcessingConfig.model_validate({"version": 1}))
+    envelope = default_run_envelope()
     request = {
-        RUN_PIPELINE_BINDINGS_KEY: migrated.execution_pipeline_bindings(),
+        RUN_PIPELINE_BINDINGS_KEY: envelope.execution_pipeline_bindings(),
     }
 
     def unexpected_resolve(_feature):
@@ -332,15 +328,15 @@ def test_frozen_run_binding_executes_without_consulting_active_assignment(monkey
     monkeypatch.setattr(manager_module.pipeline_manager, "resolve", unexpected_resolve)
     resolved = resolve_execution_pipeline("corpus_metadata_enrichment", request)
 
-    binding = migrated.pipelines.assignments["corpus_metadata_enrichment"]
+    binding = envelope.pipelines.assignments["corpus_metadata_enrichment"]
     assert resolved["pipeline"]["pipeline_id"] == binding.definition.pipeline_id
     assert resolved["pipeline_hash"] == binding.pipeline_hash
     assert resolved["source"] == "run_envelope"
 
 
 def test_frozen_run_binding_applies_typed_overrides():
-    migrated = migrate_v1_config(CorpusProcessingConfig.model_validate({"version": 1}))
-    payload = migrated.public_snapshot()
+    envelope = default_run_envelope()
+    payload = envelope.public_snapshot()
     binding = payload["pipelines"]["assignments"]["corpus_metadata_enrichment"]
     definition = binding["definition"]
     binding["overrides"] = {

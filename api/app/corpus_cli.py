@@ -29,12 +29,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from .config import APP_VERSION
-from .corpus.corpus_run_config import (
-    CorpusRunConfigV2,
-    dump_run_config,
-    load_run_config,
-    migrate_v1_config,
-)
+from .corpus.corpus_run_config import load_run_config
 
 
 class ExitCode(IntEnum):
@@ -60,34 +55,18 @@ def _parser() -> argparse.ArgumentParser:
 
     config = commands.add_parser(
         "config",
-        help="Validate, inspect, and migrate corpus run configuration.",
+        help="Validate and inspect corpus run configuration.",
     )
     config_commands = config.add_subparsers(dest="config_command", required=True)
     validate = config_commands.add_parser(
         "validate",
-        help="Validate a v1 processing file or v2 corpus-run envelope.",
+        help="Validate a v2 corpus-run envelope.",
     )
     validate.add_argument("--config", required=True, type=Path)
     validate.add_argument(
         "--json",
         action="store_true",
         help="Write the validated, secret-free configuration as JSON.",
-    )
-
-    migrate = config_commands.add_parser(
-        "migrate",
-        help="Migrate legacy v1 processing YAML to the v2 pipeline-bound run envelope.",
-    )
-    migrate.add_argument("--config", required=True, type=Path)
-    migrate.add_argument(
-        "--output",
-        type=Path,
-        help="Write the migrated configuration here instead of stdout.",
-    )
-    migrate.add_argument(
-        "--json",
-        action="store_true",
-        help="Emit JSON instead of YAML.",
     )
 
     pipeline = commands.add_parser(
@@ -184,54 +163,7 @@ def _validate_config(path: Path, *, as_json: bool) -> int:
     if as_json:
         print(json.dumps(config.public_snapshot(), ensure_ascii=False, sort_keys=True))
     else:
-        kind = (
-            f"{config.format} v{config.version}"
-            if isinstance(config, CorpusRunConfigV2)
-            else f"legacy v{config.version}"
-        )
-        print(f"Configuration is valid ({kind}).")
-    return int(ExitCode.OK)
-
-
-def _migrate_config(
-    path: Path,
-    *,
-    output: Path | None,
-    as_json: bool,
-) -> int:
-    try:
-        loaded = load_run_config(path)
-        config = (
-            loaded
-            if isinstance(loaded, CorpusRunConfigV2)
-            else migrate_v1_config(loaded, use_system_assignments=False)
-        )
-    except (ValueError, ValidationError) as exc:
-        print(f"Configuration error: {exc}", file=sys.stderr)
-        return int(ExitCode.USAGE_OR_CONFIG)
-
-    rendered = (
-        json.dumps(
-            config.public_snapshot(),
-            ensure_ascii=False,
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n"
-        if as_json
-        else dump_run_config(config)
-    )
-    if output is None:
-        sys.stdout.write(rendered)
-        return int(ExitCode.OK)
-
-    try:
-        output.parent.mkdir(parents=True, exist_ok=True)
-        output.write_text(rendered, encoding="utf-8")
-    except OSError as exc:
-        print(f"Output error: {exc}", file=sys.stderr)
-        return int(ExitCode.OUTPUT_IO)
-    print(str(output))
+        print(f"Configuration is valid ({config.format} v{config.version}).")
     return int(ExitCode.OK)
 
 
@@ -401,14 +333,7 @@ def _error_code(category: str) -> ExitCode:
 
 def _build_corpus(args: argparse.Namespace) -> int:
     try:
-        loaded = load_run_config(args.config)
-        # Legacy v1 files remain accepted, but execution always freezes the
-        # current corpus pipeline bundle into the v2 run contract first.
-        config = (
-            loaded
-            if isinstance(loaded, CorpusRunConfigV2)
-            else migrate_v1_config(loaded, use_system_assignments=False)
-        )
+        config = load_run_config(args.config)
         # Resolve required secret environment variables before reading/extracting
         # a potentially large source file.
         config.build_request()
@@ -456,12 +381,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.command == "config" and args.config_command == "validate":
         return _validate_config(args.config, as_json=args.json)
-    if args.command == "config" and args.config_command == "migrate":
-        return _migrate_config(
-            args.config,
-            output=args.output,
-            as_json=args.json,
-        )
     if args.command == "pipeline" and args.pipeline_command == "capabilities":
         return _pipeline_capabilities(as_json=args.json)
     if args.command == "pipeline" and args.pipeline_command == "export":

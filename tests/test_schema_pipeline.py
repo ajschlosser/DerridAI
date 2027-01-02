@@ -190,9 +190,18 @@ def test_strong_memory_prefills_skip_the_automatic_indexing_model_call(tmp_path)
             field,
             value,
             schema=schema,
-            confidence=0.9,
             reason="Two reviewed precedents agree.",
-            evidence=[{"block_ids": ["b1"], "confidence": 0.9, "reason": "memory match"}],
+            evidence=[{"block_ids": ["b1"], "confidence": None, "reason": "memory match"}],
+            legacy_metadata={
+                "memory_prefill": {
+                    "similarity": 0.95,
+                    "best_similarity": 0.95,
+                    "support": 2,
+                    "similarity_threshold": 0.88,
+                    "conflict_margin": 0.05,
+                    "exemplar_ids": ["m1", "m2"],
+                },
+            },
         )
         record[field] = value
     project_record_assertions(record)
@@ -450,9 +459,18 @@ def test_partial_memory_prefills_shrink_the_automatic_indexing_contract(tmp_path
             field,
             value,
             schema=schema,
-            confidence=0.9,
             reason="Two reviewed precedents agree.",
-            evidence=[{"block_ids": ["b1"], "confidence": 0.9, "reason": "memory match"}],
+            evidence=[{"block_ids": ["b1"], "confidence": None, "reason": "memory match"}],
+            legacy_metadata={
+                "memory_prefill": {
+                    "similarity": 0.95,
+                    "best_similarity": 0.95,
+                    "support": 2,
+                    "similarity_threshold": 0.88,
+                    "conflict_margin": 0.05,
+                    "exemplar_ids": ["m1", "m2"],
+                },
+            },
         )
     project_record_assertions(record)
     pass_learning = {

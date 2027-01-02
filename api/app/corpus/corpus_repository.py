@@ -158,6 +158,33 @@ def _migrate_status_vocabulary(value: Any) -> Any:
     return value
 
 
+def _block_map_digest(blocks: list[dict[str, Any]]) -> str:
+    """Content identity of an extraction block map, for tamper-evident archives."""
+    return hashlib.sha256(
+        json.dumps(blocks, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def _block_maps_equivalent(
+    current: list[dict[str, Any]], proposed: list[dict[str, Any]]
+) -> bool:
+    """Whether repagination would leave the locator-relevant topology unchanged.
+
+    Comparison covers the facts a saved locator depends on — block identity, text, and
+    page — in document order. A reconfirmation that recomputes the same map is not a
+    topology repair and must not advance the block-map generation (owner ruling D02
+    separates cosmetic no-ops from repairs that can invalidate evidence).
+    """
+
+    def identity(blocks: list[dict[str, Any]]) -> list[tuple[str, str, Any]]:
+        return [
+            (str(block.get("block_id") or ""), str(block.get("text") or ""), block.get("page"))
+            for block in blocks
+        ]
+
+    return identity(current) == identity(proposed)
+
+
 class RecordStateConflict(ValueError):
     """A conditional Record write lost a concurrent canonical-state race."""
 
@@ -220,6 +247,15 @@ class PdfCorpusRepository:
 
     def asset_blocks_path(self, asset_id: str) -> Path:
         return self.root / "assets" / f"{asset_id}.blocks.jsonl"
+
+    def asset_block_map_archive_path(self, asset_id: str, generation: int) -> Path:
+        """The preserved copy of a superseded extraction block map.
+
+        Repagination re-mints every positional block ID, so the map that earlier locators
+        were minted against is archived here before it is replaced. Archives are immutable
+        once written and are deleted with the asset.
+        """
+        return self.root / "assets" / f"{asset_id}.blockmap.gen-{int(generation)}.json"
 
     def asset_content_path(self, asset_id: str, suffix: str = ".pdf") -> Path:
         suffix = suffix if str(suffix).startswith(".") else f".{suffix}"
@@ -341,6 +377,9 @@ class PdfCorpusRepository:
                 "deterministic_checked_at": checked_at,
                 "extraction_provenance": provenance,
                 "catalog_metadata": dict(catalog_metadata or {}),
+                # The extraction map starts at generation 1; a repagination that changes
+                # locator-relevant topology supersedes it and advances the generation.
+                "block_map_generation": 1,
                 **({} if not source_url else {"source_url": source_url}),
                 **extracted,
             }
@@ -439,6 +478,12 @@ class PdfCorpusRepository:
                 return self.get_asset(derived_id)
             blocks = self._load_block_rows(origin_id)
             derived_blocks, remap = apply_unit_policy(blocks, resolved)
+            # A split child is a sub-paragraph unit: the paragraph identity belongs
+            # to the source paragraph, not to each of its fragments, so children
+            # drop it (R04 keeps paragraph_index a one-block-one-paragraph fact).
+            for block in derived_blocks:
+                if block.get("parent_block_id"):
+                    block.pop("paragraph_index", None)
             children: dict[str, list[str]] = {
                 str(block.get("block_id")): remap[index] for index, block in enumerate(blocks)
             }
@@ -475,6 +520,12 @@ class PdfCorpusRepository:
                 "included_block_count": len(derived_blocks) - excluded,
                 "excluded_block_count": excluded,
                 "source_quality": page_source_quality_report(derived_blocks, pages),
+                # A derived asset is a new block map, not a continuation of the
+                # origin's: it starts at generation 1 with no repagination history.
+                # Inheriting origin's counter/history would point this asset's
+                # locators at archives that describe a different map (R04).
+                "block_map_generation": 1,
+                "block_map_history": [],
             }
             with self.asset_blocks_path(derived_id).open("w", encoding="utf-8") as handle:
                 for block in derived_blocks:
@@ -579,6 +630,106 @@ class PdfCorpusRepository:
                     blocks.append(json.loads(line))
         return blocks
 
+    def block_map_generation(self, asset_id: str) -> int:
+        """The asset's current extraction block-map generation.
+
+        Generation 1 is the map produced by extraction. Every repagination that changes
+        the locator-relevant topology supersedes the map and advances the generation; the
+        superseded map is preserved as an archive (owner ruling D02: preserve the old map
+        when a repair can invalidate evidence).
+        """
+        meta = _json_read(self.asset_meta_path(asset_id))
+        if not isinstance(meta, dict):
+            raise KeyError(asset_id)
+        return int(meta.get("block_map_generation") or 1)
+
+    def _archived_block_map(self, meta: dict[str, Any], generation: int) -> list[dict[str, Any]] | None:
+        """The preserved block map for one superseded generation, or None when unprovable.
+
+        An archive is only trusted when it parses, its generation matches, and its blocks
+        digest matches the recorded history entry. A missing or tampered archive makes the
+        generation unprovable: callers must then report locators stale instead of resolving
+        them against a different map.
+        """
+        entry = next(
+            (
+                item
+                for item in meta.get("block_map_history") or []
+                if isinstance(item, dict) and int(item.get("generation") or 0) == generation
+            ),
+            None,
+        )
+        if entry is None:
+            return None
+        archive_path = self.root / str(entry.get("archive") or "")
+        archive = _json_read(archive_path)
+        if not isinstance(archive, dict) or int(archive.get("generation") or 0) != generation:
+            return None
+        blocks = archive.get("blocks")
+        if not isinstance(blocks, list) or any(not isinstance(block, dict) for block in blocks):
+            return None
+        expected = str(entry.get("blocks_sha256") or "")
+        if expected and expected != _block_map_digest(blocks):
+            return None
+        return blocks
+
+    def build_block_map_state(self, build: dict[str, Any]) -> dict[str, Any]:
+        """Which extraction block map a build's locators resolve against.
+
+        ``pinned_generation`` is the asset generation the build's locators were minted
+        against (``None`` when the build predates pinning). ``current_generation`` is the
+        asset's present generation. ``proven`` says whether the pinned map is still
+        available: the live block file when the generations match, a preserved archive
+        otherwise. An unproven build must report its locators stale rather than resolve
+        them against a map that means something else.
+
+        A build without a pin is proven only while the asset has exactly one map ever
+        (generation 1 and no history): with no repagination in the asset's life, the live
+        map is the only map the build could have been minted against. Once an asset has
+        been repaginated, an unpinned build cannot prove which map its locators name.
+        """
+        asset_id = str(build.get("asset_id") or "")
+        meta = _json_read(self.asset_meta_path(asset_id))
+        if not isinstance(meta, dict):
+            raise KeyError(asset_id)
+        current = int(meta.get("block_map_generation") or 1)
+        pinned_raw = build.get("block_map_generation")
+        pinned = (
+            int(pinned_raw)
+            if isinstance(pinned_raw, int) and not isinstance(pinned_raw, bool)
+            else None
+        )
+        history = [
+            item for item in meta.get("block_map_history") or [] if isinstance(item, dict)
+        ]
+        if pinned is None:
+            proven = current == 1 and not history
+        elif pinned == current:
+            proven = True
+        else:
+            proven = 1 <= pinned < current and self._archived_block_map(meta, pinned) is not None
+        return {"pinned_generation": pinned, "current_generation": current, "proven": proven}
+
+    def _resolve_build_block_map(
+        self, build: dict[str, Any]
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """The extraction block map a build's locators were minted against.
+
+        Returns ``(blocks, state)``. When ``state["proven"]`` is False the blocks are
+        empty: an unprovable map must never be substituted with the current one, because
+        positional block IDs mean different text under different paginations.
+        """
+        state = self.build_block_map_state(build)
+        if not state["proven"]:
+            return [], state
+        asset_id = str(build.get("asset_id") or "")
+        pinned = state["pinned_generation"]
+        if pinned is None or pinned == state["current_generation"]:
+            return self._load_block_rows(asset_id), state
+        meta = _json_read(self.asset_meta_path(asset_id))
+        blocks = self._archived_block_map(meta if isinstance(meta, dict) else {}, int(pinned))
+        return (blocks if blocks is not None else []), state
+
     def _with_extraction_quality(self, meta: dict[str, Any]) -> dict[str, Any]:
         """Score extraction quality when the PDF is first loaded, including older assets."""
         if (isinstance(meta.get("extraction_noise"), dict) and isinstance(meta.get("source_quality"), dict)) or not meta.get("asset_id"):
@@ -652,7 +803,17 @@ class PdfCorpusRepository:
         return asset
 
     def apply_page_estimate(self, asset_id: str, *, words_per_page: int, one_record_per_page: bool) -> dict[str, Any]:
-        """Rebuild estimated pages from a reviewer-chosen word length. Printed pages are left alone."""
+        """Rebuild estimated pages from a reviewer-chosen word length. Printed pages are left alone.
+
+        Repagination re-mints every positional block ID, so a repagination that changes
+        the map is an intentional versioned topology repair, not a cosmetic edit (owner
+        ruling D02): the superseded block map and page structure are preserved as an
+        archive generation before they are replaced, and the asset's block-map generation
+        advances. Builds keep the generation their locators were minted against, so an
+        old locator still resolves to the paragraph it named — or is reported stale when
+        its map cannot be proven. Reconfirming an estimate that recomputes the same map
+        changes nothing and does not advance the generation.
+        """
         from ..source.source_text import (
             MAX_WORDS_PER_PAGE,
             MIN_WORDS_PER_PAGE,
@@ -700,6 +861,39 @@ class PdfCorpusRepository:
                 "one_record_per_page": bool(one_record_per_page),
                 "confirmed": True,
             }
+            current_rows = self._load_block_rows(asset_id)
+            current_generation = int(asset.get("block_map_generation") or 1)
+            superseded_generation: int | None = None
+            if not _block_maps_equivalent(current_rows, blocks):
+                # Versioned topology repair: preserve the superseded map before replacing
+                # it, so locators minted against it stay resolvable or provably stale.
+                archived_at = iso_now()
+                archive_path = self.asset_block_map_archive_path(asset_id, current_generation)
+                _json_write(archive_path, {
+                    "generation": current_generation,
+                    "archived_at": archived_at,
+                    "reason": "repagination",
+                    "replaced_by_words_per_page": int(words_per_page),
+                    "page_count": len(asset.get("pages") or []),
+                    "block_count": len(current_rows),
+                    "blocks_sha256": _block_map_digest(current_rows),
+                    "blocks": current_rows,
+                    "pages": asset.get("pages") or [],
+                })
+                history = [
+                    item for item in asset.get("block_map_history") or [] if isinstance(item, dict)
+                ]
+                history.append({
+                    "generation": current_generation,
+                    "archived_at": archived_at,
+                    "archive": str(archive_path.relative_to(self.root)),
+                    "words_per_page": int(words_per_page),
+                    "block_count": len(current_rows),
+                    "blocks_sha256": _block_map_digest(current_rows),
+                })
+                asset["block_map_history"] = history
+                asset["block_map_generation"] = current_generation + 1
+                superseded_generation = current_generation
             asset["pages"] = pages
             asset["page_count"] = len(pages)
             asset["block_count"] = len(blocks)
@@ -711,8 +905,54 @@ class PdfCorpusRepository:
                     handle.write(json.dumps(block, ensure_ascii=False) + "\n")
             _atomic_replace(tmp, self.asset_blocks_path(asset_id))
             _json_write(self.asset_meta_path(asset_id), asset)
+        if superseded_generation is not None:
+            self._mark_builds_source_map_stale(
+                asset_id, superseded_generation, int(asset["block_map_generation"])
+            )
         self._invalidate_asset_metadata_exemplars(asset_id)
         return asset
+
+    def _mark_builds_source_map_stale(self, asset_id: str, previous_generation: int, current_generation: int) -> None:
+        """Invalidate cached validation for builds whose locators named the superseded map.
+
+        A cached validation verdict describes the block map that existed when it was
+        computed. Repagination supersedes that map (R04), so the verdict may no longer
+        license publication: every build on the asset receives an explicit stale-source-map
+        validation marker. The next validation pass recomputes against the generation the
+        build's locators were pinned to, and an unprovable pin reports stale locators
+        instead of resolving them against the new map.
+        """
+        reason = (
+            f"The asset's block map was repaginated (generation {previous_generation} -> "
+            f"{current_generation}) after this build was created; its cached validation "
+            "describes the superseded map. Revalidate the build before publication."
+        )
+        marker = {
+            "valid": False,
+            "source_valid": False,
+            "metadata_valid": False,
+            "source_reference_errors": [{"record_id": "", "field": "", "reason": reason}],
+            "validation_issues": [{"code": "source_stale_map", "record_id": "", "field": "", "reason": reason}],
+            "stale_source_map": {
+                "previous_generation": previous_generation,
+                "asset_block_map_generation": current_generation,
+                "marked_at": iso_now(),
+            },
+        }
+        offset = 0
+        while True:
+            listing = self.list_builds(offset=offset, limit=100, asset_id=asset_id)
+            for item in listing["items"]:
+                build_id = str(item["build_id"])
+                try:
+                    build = self._read_build_snapshot(build_id)
+                except KeyError:
+                    continue
+                build["validation"] = json.loads(json.dumps(marker))
+                self.save_build(build)
+            offset += len(listing["items"])
+            if offset >= listing["total"]:
+                break
 
     def _invalidate_asset_metadata_exemplars(self, asset_id: str) -> None:
         offset = 0
@@ -1074,27 +1314,48 @@ class PdfCorpusRepository:
         build = self.get_build(build_id)
         return bool((build.get("source_unit_projection") or {}).get("dirty"))
 
+    def _source_units_for_build(
+        self, build: dict[str, Any], rows: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Normalize unit rows against the extraction map the build's locators name.
+
+        Resolution is generation-aware: a build's units merge only with blocks from the
+        asset generation they were minted against, which repagination preserves. When the
+        pinned map cannot be proven, units are returned flagged ``stale_source_map``
+        instead of being merged with a map that means different text under the same IDs.
+        """
+        blocks, state = self._resolve_build_block_map(build)
+        from .corpus_record_restructure import normalize_source_units
+
+        proven = bool(state["proven"])
+        pinned = state["pinned_generation"]
+        return normalize_source_units(
+            rows,
+            blocks,
+            source_document_id=str(build["asset_id"]),
+            block_map_generation=(
+                None if not proven
+                else (pinned if pinned is not None else state["current_generation"])
+            ),
+            stale_source_map=not proven,
+        )
+
     def load_source_units(self, build_id: str) -> list[dict[str, Any]]:
-        """Load authoritative source units, migrating legacy blocks on demand."""
+        """Load authoritative source units, resolved against the build's pinned block map.
+
+        The load is read-only: normalizing on read never persists. Materializing units
+        into the build's store is an explicit :meth:`save_source_units` operation, which
+        keeps read-only normalization separate from intentional versioned repair (R04).
+        """
         build = self.get_build(build_id)
         path = self.build_source_units_path(build_id)
         rows: list[dict[str, Any]] = []
         if path.exists():
             with path.open("r", encoding="utf-8") as handle:
                 rows = [json.loads(line) for line in handle if line.strip()]
-        blocks = self.load_blocks(str(build["asset_id"]))
-        from .corpus_record_restructure import normalize_source_units
+        return self._source_units_for_build(build, rows)
 
-        normalized = normalize_source_units(
-            rows,
-            blocks,
-            source_document_id=str(build["asset_id"]),
-        )
-        if normalized != rows:
-            self.save_source_units(build_id, normalized)
-        return normalized
-
-    def source_units_for_validation(self, build_id: str) -> list[dict[str, Any]]:
+    def source_units_for_validation(self, build_id: str) -> list[dict[str, Any]] | None:
         """Read an existing SourceUnit topology without migrating legacy builds.
 
         Validation callbacks may run optimistically while review writes commit.
@@ -1104,21 +1365,24 @@ class PdfCorpusRepository:
         concurrent review candidate. Only builds with an explicit SourceUnit store
         use SourceUnit-aware validation; older builds stay on source_block_ids until
         an explicit structural/migration operation creates that store.
+
+        A missing store returns ``None`` (the legacy source_block_ids path). A store
+        that is present — even if empty — is normalized instead: ``normalize_source_units``
+        synthesizes a compatibility unit per block, so an empty store still resolves to
+        units rather than falling back silently while its records claim unit ids.
+
+        For builds that do have a unit store, resolution is generation-aware: units are
+        normalized against the block-map generation the build's locators were minted
+        against, and an unprovable map flags them ``stale_source_map`` rather than
+        merging them with incompatible new block IDs (R04).
         """
         build = self.get_build(build_id)
         path = self.build_source_units_path(build_id)
         if not path.exists():
-            return []
+            return None
         with path.open("r", encoding="utf-8") as handle:
             rows = [json.loads(line) for line in handle if line.strip()]
-        blocks = self.load_blocks(str(build["asset_id"]))
-        from .corpus_record_restructure import normalize_source_units
-
-        return normalize_source_units(
-            rows,
-            blocks,
-            source_document_id=str(build["asset_id"]),
-        )
+        return self._source_units_for_build(build, rows)
 
     def normalize_source_units(self, build_id: str) -> list[dict[str, Any]]:
         """Public migration helper for builds created before source units existed."""
@@ -1451,6 +1715,14 @@ class PdfCorpusRepository:
             "error": None,
             **payload,
         }
+        # Pin the asset's block-map generation the build's locators are minted against.
+        # A later repagination supersedes the map but preserves it, so these locators
+        # stay resolvable through the pinned generation — or provably stale (R04).
+        asset_id = str(payload.get("asset_id") or "")
+        if asset_id and "block_map_generation" not in build:
+            meta = _json_read(self.asset_meta_path(asset_id))
+            if isinstance(meta, dict):
+                build["block_map_generation"] = int(meta.get("block_map_generation") or 1)
         _json_write(self.build_path(build_id), build)
         return build
 
@@ -1567,10 +1839,16 @@ class PdfCorpusRepository:
         if (self._payload_digest(payload), signature) in self._migration_fixed_points:
             return record
         migrated = migrate_record_assertions(_migrate_status_vocabulary(record), schema)
-        # Both the stored form and its migrated form are stable under migration (it is
-        # idempotent), so neither needs migrating again until the schema changes.
-        self._remember_fixed_point(payload, signature)
-        self._remember_fixed_point(json.dumps(migrated, ensure_ascii=False), signature)
+        # A stored form is a fixed point only when migration leaves it
+        # unchanged. A payload that needed migration must never be returned
+        # unmigrated on a later read: cold and warm reads of one payload have
+        # to agree (finding R18). It is therefore re-migrated on every read —
+        # migration is idempotent — and its (unmigrated) bytes, as well as the
+        # migrated form's fresh timestamps, are deliberately not memoized.
+        # The normal write path persists the migrated form, whose digest was
+        # memoized at write time, so ordinary reads still skip migration.
+        if json.dumps(migrated, ensure_ascii=False) == payload:
+            self._remember_fixed_point(payload, signature)
         return migrated
 
     def _encode_migrated(
@@ -1633,6 +1911,19 @@ class PdfCorpusRepository:
         file. This is critical while progressive review and metadata checkpoints
         are both active.
         """
+        # Reject duplicate keys before anything is written: one Record key may
+        # identify exactly one Record, and a wholesale write that carries the
+        # same key twice would otherwise replace the JSONL file before the
+        # database rejects the collision.
+        seen_record_ids: set[str] = set()
+        for record in records:
+            record_id = str(record.get("record_id") or "")
+            if record_id and record_id in seen_record_ids:
+                raise ValueError(
+                    f"Duplicate record_id {record_id!r} in the saved record set."
+                )
+            if record_id:
+                seen_record_ids.add(record_id)
         schema = self._record_schema(build_id)
         signature = self._schema_signature(schema)
         encoded = [self._encode_migrated(record, schema, signature) for record in records]
@@ -1714,11 +2005,29 @@ class PdfCorpusRepository:
                 connection.execute("BEGIN IMMEDIATE")
                 self._ensure_review_projection(connection, build_id)
                 row = connection.execute(
-                    "SELECT ordinal FROM corpus_records WHERE record_id = ?",
+                    "SELECT ordinal, payload FROM corpus_records WHERE record_id = ?",
                     (record_id,),
                 ).fetchone()
                 if row is None:
                     raise KeyError(record_id)
+                # A stored Record key belongs to one source document. An update
+                # claiming a different document is a divergent upsert: another
+                # Record's identity, not an edit. Refuse it before any mutation.
+                incoming_scope = str(record.get("source_document_id") or "").strip()
+                stored_scope = ""
+                try:
+                    stored_payload = json.loads(str(row[1]))
+                except (TypeError, ValueError):
+                    stored_payload = {}
+                if isinstance(stored_payload, dict):
+                    stored_scope = str(stored_payload.get("source_document_id") or "").strip()
+                if incoming_scope and stored_scope and incoming_scope != stored_scope:
+                    raise ValueError(
+                        f"Record {record_id} is stored under source document "
+                        f"{stored_scope!r}; the update claims {incoming_scope!r}. "
+                        "Divergent upserts are rejected so one document cannot "
+                        "replace another's Record."
+                    )
                 if expected_queue_version is not None:
                     version = connection.execute(
                         "SELECT state_version FROM review_queue_rows WHERE record_id=?", (record_id,),
@@ -2285,12 +2594,24 @@ class PdfCorpusRepository:
         return records
 
     def publication_path(self, publication_id: str) -> Path:
-        """Return the immutable publication path, preserving legacy JSONL snapshots."""
+        """Return the immutable compressed publication path.
+
+        The ``.jsonl.zst`` archive is the only publication format (owner
+        ruling D19: current format only, no compatibility layer). A legacy
+        plaintext ``.jsonl`` snapshot left on disk is preserved but never
+        read; requesting a legacy-only publication fails clearly instead of
+        silently returning a path the compressed reader cannot decompress.
+        """
         compressed = self.root / "publications" / f"{publication_id}.jsonl.zst"
         legacy = self.root / "publications" / f"{publication_id}.jsonl"
-        if compressed.exists() or not legacy.exists():
-            return compressed
-        return legacy
+        if not compressed.exists() and legacy.exists():
+            raise ValueError(
+                f"Publication {publication_id} exists only as a legacy "
+                "plaintext .jsonl snapshot, which DerridAI no longer reads. "
+                "Rebuild or republish the corpus to produce a .jsonl.zst "
+                "archive."
+            )
+        return compressed
 
     def publication_integrity_path(self, publication_id: str) -> Path:
         """Return the SHA-512 sidecar path for a publication artifact."""

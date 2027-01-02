@@ -42,6 +42,7 @@ sys.path.insert(0, str(ROOT / "api"))
 
 from app.corpus import corpus_builder as cb
 from app.corpus import corpus_review_actions as review_actions
+from app.field_assertions import current_assertion_by_name
 
 pytestmark = pytest.mark.usefixtures("isolated_metadata_projection")
 
@@ -165,8 +166,15 @@ def test_metadata_decision_returns_current_operational_version(tmp_path, absent)
         manager._executor.shutdown(wait=True)
 
 
-def test_set_disposition_persists_promoted_metadata_memory(tmp_path: Path, monkeypatch):
-    """Legacy acceptance must feed the same durable metadata-memory path as Accept & next."""
+def test_set_disposition_accepts_the_record_without_confirming_its_fields(tmp_path: Path, monkeypatch):
+    """Accepting a Record is a disposition decision, never a field confirmation (R12).
+
+    The legacy acceptance path promoted every unreviewed model value on the
+    Record and fed the durable metadata-memory path with them. Acceptance now
+    touches only the disposition: the model-proposed value stays unreviewed.
+    The same durable metadata-memory path is exercised by an explicit field
+    decision, which is where field confirmation belongs (owner ruling A3).
+    """
 
     record = rec("r1", "b1")
     record["metadata_field_status"]["discourse_role"] = {
@@ -202,9 +210,23 @@ def test_set_disposition_persists_promoted_metadata_memory(tmp_path: Path, monke
         expected_revision=1,
     )
 
-    assert result["metadata_field_status"]["discourse_role"]["status"] == "human_confirmed"
+    # The Record is accepted; its model-proposed field stays unreviewed and
+    # nothing is written to the durable metadata-memory path.
+    assert result["review_disposition"] == "accepted"
+    assert result["metadata_field_status"]["discourse_role"]["status"] == "model_inferred"
+    assertion = current_assertion_by_name(result, "discourse_role")
+    assert assertion is not None and assertion.authority_status == "unreviewed"
+    assert persisted == []
+    assert scheduled == []
+
+    # Confirming the same value explicitly is the field-level human act, and
+    # it feeds the same durable metadata-memory path the UI uses.
+    decided = manager.metadata_decision(
+        build["build_id"], "r1", "discourse_role", "analysis", expected_revision=2,
+    )
     assert persisted == [("r1", "discourse_role", "analysis")]
     assert scheduled == [build["build_id"]]
+    assert decided["record"]["metadata_field_status"]["discourse_role"]["status"] == "human_confirmed"
 
 
 def test_human_evidence_edit_reprojects_trusted_metadata_memory(tmp_path: Path, monkeypatch):
@@ -461,6 +483,31 @@ def test_reviewer_knowledge_is_recorded_as_such_without_a_span(tmp_path, monkeyp
     entry = result["metadata_evidence"]["discourse_role"]
     assert entry["source_kind"] == "reviewer_knowledge" and entry["block_ids"] == []
     assert entry["reviewed_by"] == "human"
+
+
+def test_unscored_evidence_patch_does_not_fabricate_confidence(tmp_path, monkeypatch):
+    """D06: confidence is never fabricated — an unscored binding stays unscored.
+
+    The evidence patch used to default to full confidence (1.0) and stamp it
+    on every binding, making an unscored reviewer binding indistinguishable
+    from measured certainty. Omitted confidence is stored as None; an
+    explicitly supplied score is clamped and kept.
+    """
+    manager, build = _evidence_fixture(tmp_path, monkeypatch)
+    unscored = manager.patch_evidence(
+        build["build_id"], "r1", "discourse_role", ["b1"], expected_revision=1,
+    )
+    entry = unscored["metadata_evidence"]["discourse_role"]
+    assert entry["confidence"] is None
+
+    revision = int(
+        manager.repo.get_record(build["build_id"], "r1").get("record_revision") or 1
+    )
+    scored = manager.patch_evidence(
+        build["build_id"], "r1", "discourse_role", ["b1"], confidence=0.7,
+        expected_revision=revision,
+    )
+    assert scored["metadata_evidence"]["discourse_role"]["confidence"] == 0.7
 
 
 def test_external_evidence_must_come_from_the_builds_own_source(tmp_path, monkeypatch):

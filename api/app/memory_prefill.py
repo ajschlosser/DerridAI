@@ -371,7 +371,8 @@ def prefill_records(
                     if group["surfaces"]:
                         group["value"] = _display_value(schema, field, group["surfaces"])
                 profile = _profile(schema, field)
-                choice, hints = _decide(groups, float(getattr(profile, "min_similarity", 0.0) or 0.0), plan)
+                min_similarity = float(getattr(profile, "min_similarity", 0.0) or 0.0)
+                choice, hints = _decide(groups, min_similarity, plan)
                 group_count += len(groups)
                 hint_count += len(hints)
                 if hints:
@@ -380,18 +381,35 @@ def prefill_records(
                 if choice is None or not _can_fill(record, field, schema):
                     continue
                 mean = sum(choice["sims"]) / len(choice["sims"])
+                # Exemplar similarity, support count and the conflict margin are
+                # retrieval diagnostics, not confidence: no independent
+                # confidence method is approved for prefill, so neither the
+                # assertion nor its evidence carries a score (cELF remediation
+                # R30, ruling A5). The old synthesized 0.9 cap was exactly the
+                # fabricated certainty this removes. Similarity is reported at
+                # six-decimal precision (0.892857 for distance 0.12).
                 evidence = {
-                    "block_ids": [choice["span"]], "confidence": round(min(0.9, mean), 3),
+                    "block_ids": [choice["span"]], "confidence": None,
                     "reason": "The source span matches evidence reviewers accepted for this value.",
                     "reviewed_by": "memory", "reviewed_at": None,
                 }
                 create_memory_assertion(
-                    record, field, choice["value"], schema=schema, confidence=round(min(0.9, mean), 3),
+                    record, field, choice["value"], schema=schema,
                     reason=(
                         f"Suggested by {choice['support']} reviewed precedents whose evidence matches this source span "
                         f"(mean similarity {mean:.2f}); exemplars {', '.join(choice['exemplar_ids'][:3])}."
                     ),
                     evidence=[evidence], model=str(model or "") or None,
+                    legacy_metadata={
+                        "memory_prefill": {
+                            "similarity": round(mean, 6),
+                            "best_similarity": round(float(choice["best"]), 6),
+                            "support": int(choice["support"]),
+                            "similarity_threshold": round(max(OBVIOUS_SIMILARITY, min_similarity), 6),
+                            "conflict_margin": CONFLICT_MARGIN,
+                            "exemplar_ids": [str(item) for item in choice["exemplar_ids"][:5]],
+                        },
+                    },
                 )
                 record[field] = choice["value"]
                 record.setdefault("metadata_evidence", {})[field] = evidence

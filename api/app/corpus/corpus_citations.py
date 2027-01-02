@@ -28,6 +28,21 @@ from ..research.research_semantics import (
     source_author,
     source_work_label,
 )
+from .corpus_models import translation_disclosure, translation_disclosure_text
+
+
+def _translation_disclosure_note(record: dict[str, Any]) -> str:
+    """The documentary translation disclosure as one deterministic sentence.
+
+    Owner ruling D20 preserves the disclosure from import through evidence
+    selection, publication and citation: a citation of a disclosed translation
+    carries what the Record itself declares about how its text came to be in
+    its current language. The resolver and renderer are the contract functions
+    in ``corpus_models`` — the citation surface only renders them, so every
+    consumer states the same disclosure. An undeclared Record renders nothing
+    (omitted is not a state), and a declared method is never invented.
+    """
+    return translation_disclosure_text(translation_disclosure(record))
 
 
 def _citation_strings(record: dict[str, Any]) -> tuple[str, str]:
@@ -70,12 +85,16 @@ def _citation_strings(record: dict[str, Any]) -> tuple[str, str]:
         f"{parts[-1]}, {' '.join(parts[:-1])}"
         if len(parts) > 1 else author
     )
+    # The disclosure rides the full citation (D20): the in-text form stays
+    # compact, as MLA in-text citations carry no notes.
+    disclosure_note = _translation_disclosure_note(record)
     full = (
         # No author is assumed: when the record names none, the citation simply omits it.
         f"{reversed_name + '. ' if reversed_name else ''}{work}."
         f"{f' {translator} trans.' if translator else ''}"
         f"{f' {edition}.' if edition else ''}"
         f"{f' {year}.' if year else ''}"
+        f"{f' {disclosure_note}' if disclosure_note else ''}"
     )
     return inline.strip(), re.sub(r"\s+", " ", full).strip()
 
@@ -114,8 +133,12 @@ def mla_works_cited_entry(record: dict[str, Any]) -> str:
     """One MLA 9 Works Cited entry from recorded metadata; titles carry Markdown italics.
 
     Values are formatted, never corrected: a wrong recorded year stays visible for review.
+    A disclosed translation adds its documentary disclosure note (D20): the method,
+    the declared translator and the original reference ride the entry that cites the work.
     """
-    return re.sub(r"\s+", " ", _mla_citation(_mla_metadata(record), emphasis=_markdown_italic)).strip()
+    entry = re.sub(r"\s+", " ", _mla_citation(_mla_metadata(record), emphasis=_markdown_italic)).strip()
+    disclosure_note = _translation_disclosure_note(record)
+    return f"{entry} {disclosure_note}" if disclosure_note else entry
 
 
 def _mla_locator(record: dict[str, Any]) -> str:

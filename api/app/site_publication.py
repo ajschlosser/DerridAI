@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from .celf_conformance import CELF_SPECIFICATION_VERSION
 from .corpus.corpus_publication import (
     serialize_public_record,
     validate_publication_record,
@@ -448,13 +449,63 @@ def build_site_bundle(
             "text_field": vector_contract.get("text_field") or "text",
         }
     )
+    site_layer_conformance = celf_conformance(record_profile, full_records, public_records)
     manifest = {
         "format": SITE_FORMAT,
         "publication_id": publication_id,
         "corpus_id": str(store_name).strip(),
+        # A static site is a stateless derivative projection (owner ruling D21):
+        # every bundle is version 1 of its own publication_id. There is no
+        # version chain to climb; identity is corpus_id + publication_id + this
+        # version, all recoverable from the bundle itself (D16).
         "publication_version": 1,
-        "celf_version": "1.0",
-        "celf_conformance": celf_conformance(record_profile, full_records, public_records),
+        "celf_version": CELF_SPECIFICATION_VERSION,
+        # R16: the site's conformance block states its tested scope, contract
+        # versions, per-rule outcomes and limitations. The layer description
+        # from the record profile is kept verbatim; the added fields keep a
+        # file-level pass from reading as a full conformance claim. A static
+        # site is a projection, not a release (D21), so the claim stays scoped
+        # and the archive-coverage difference is declared.
+        "celf_conformance": {
+            **site_layer_conformance,
+            "tested_scope": {
+                "file_level": True,
+                "behavioral_evidence": False,
+                "deployment_evidence": False,
+            },
+            "contract_versions": {
+                "celf_specification": CELF_SPECIFICATION_VERSION,
+                "site_format": SITE_FORMAT,
+            },
+            "rules": [
+                {
+                    "code": "core_record_fields_present",
+                    "profile": "core",
+                    "outcome": "pass" if site_layer_conformance["core_record"] else "fail",
+                },
+                {
+                    # Reached only when every selected record passed
+                    # validate_publication_record above; invalid records abort
+                    # site creation instead.
+                    "code": "publication_record_valid",
+                    "profile": "corpus_publication",
+                    "outcome": "pass",
+                },
+            ],
+            "limitations": [
+                "Static sites are derivative projections of a corpus, not "
+                "releases; no release-grade conformance is claimed.",
+                "Coverage is limited to the selected works and can differ from "
+                "the canonical corpus archive's coverage.",
+                "Only file-level checks were performed: Record shape, Core "
+                "fields and publication validation. Behavioral and deployment "
+                "evidence were not evaluated.",
+                "The full conformance report for the canonical corpus "
+                "publication lives with that publication; this site block is a "
+                "scoped projection using the same reporting vocabulary.",
+            ],
+            "full_conformance": False,
+        },
         "created_at": created_at,
         "title": title,
         "description": description,

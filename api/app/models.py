@@ -188,36 +188,112 @@ class DeriveLanguageStoresRequest(BaseModel):
     overwrite: bool = True
 
 
+def _record_field_name(value: str) -> str:
+    """Validate a Record-payload field-name slot (document, id, or embedding).
+
+    These names select storage roles; underscore-prefixed names belong to
+    internal bookkeeping and must not be reachable through the public envelope.
+    """
+    name = str(value or "").strip()
+    if not name:
+        raise ValueError("Field names must contain at least one character.")
+    if name.startswith("_"):
+        raise ValueError(
+            "Underscore-prefixed field names are reserved for internal storage bookkeeping."
+        )
+    return name
+
+
+class RecordAuditEntry(BaseModel):
+    """One reviewer delta carried by a store record write.
+
+    Why: the server, not the client, owns who performed an edit. This shape
+    matches the audit history the browser already writes, so ordinary client
+    flows keep working, while malformed or forged entries are refused at the
+    boundary instead of reaching durable history.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    field_name: str = Field(min_length=1, max_length=200)
+    old_value: Any = None
+    new_value: Any = None
+    timestamp: str | None = Field(default=None, max_length=64)
+    source: str = Field(default="manual", min_length=1, max_length=100)
+    batch_id: str | None = Field(default=None, max_length=200)
+    # Optional from the client. The write path refuses a value that disagrees
+    # with the authenticated administrator and stamps the entry when absent.
+    initiated_by: str | None = Field(default=None, max_length=200)
+    model: str | None = Field(default=None, max_length=200)
+    reason: str | None = Field(default=None, max_length=2000)
+
+
 class RecordUpsert(BaseModel):
+    """Create or replace one Record through the store API.
+
+    The Record payload is schema-driven and stays a dynamic mapping; the write
+    contract is enforced server-side before any storage change (see
+    ``chroma_writes.store_record_write_errors``). Audit history is
+    server-managed: an ``updates`` list in the payload is discarded, and the
+    write path preserves or appends history on its own.
+    """
+
     record: dict[str, Any]
-    document_field: str = "text"
-    id_field: str = "record_id"
-    embedding_field: str = "embedding"
-    id_prefix: str | None = None
-    include_updates: bool = False
+    document_field: str = Field(default="text", min_length=1, max_length=128)
+    id_field: str = Field(default="record_id", min_length=1, max_length=128)
+    embedding_field: str = Field(default="embedding", min_length=1, max_length=128)
+    id_prefix: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("document_field", "id_field", "embedding_field")
+    @classmethod
+    def _validate_field_names(cls, value: str) -> str:
+        return _record_field_name(value)
 
 
 class StoredRecordPatch(BaseModel):
+    """Edit selected fields of one stored Record.
+
+    ``changes`` may not touch identity, source-provenance, audit-history, or
+    assertion keys; the merged Record is validated as a whole before the
+    write. ``expected_record_revision`` optionally pins the revision the
+    editor saw; a mismatch is a conflict rather than a silent overwrite.
+    """
+
     changes: dict[str, Any] = Field(default_factory=dict)
-    audit_entries: list[dict[str, Any]] = Field(default_factory=list, max_length=500)
-    document_field: str = "text"
-    embedding_field: str = "embedding"
+    audit_entries: list[RecordAuditEntry] = Field(default_factory=list, max_length=500)
+    document_field: str = Field(default="text", min_length=1, max_length=128)
+    embedding_field: str = Field(default="embedding", min_length=1, max_length=128)
+    expected_record_revision: int | None = Field(default=None, ge=1)
+
+    @field_validator("document_field", "embedding_field")
+    @classmethod
+    def _validate_field_names(cls, value: str) -> str:
+        return _record_field_name(value)
 
 
 class BulkUpsertItem(BaseModel):
+    """One Record in a bulk store write, with its own audit deltas."""
+
     record: dict[str, Any]
     chroma_id: str | None = None
-    audit_entries: list[dict[str, Any]] = Field(default_factory=list, max_length=5000)
-    replace_updates: list[dict[str, Any]] | None = None
+    audit_entries: list[RecordAuditEntry] = Field(default_factory=list, max_length=5000)
+    replace_updates: list[RecordAuditEntry] | None = None
     updates_count: int | None = Field(default=None, ge=0)
 
 
 class BulkUpsert(BaseModel):
+    """A batch of Record writes; the batch is validated and committed together."""
+
     items: list[BulkUpsertItem] = Field(min_length=1)
-    document_field: str = "text"
-    id_field: str = "record_id"
-    embedding_field: str = "embedding"
-    id_prefix: str | None = None
+    document_field: str = Field(default="text", min_length=1, max_length=128)
+    id_field: str = Field(default="record_id", min_length=1, max_length=128)
+    embedding_field: str = Field(default="embedding", min_length=1, max_length=128)
+    id_prefix: str | None = Field(default=None, min_length=1, max_length=128)
+
+    @field_validator("document_field", "id_field", "embedding_field")
+    @classmethod
+    def _validate_field_names(cls, value: str) -> str:
+        return _record_field_name(value)
 
 
 class UpsertJobItem(BaseModel):
@@ -966,7 +1042,9 @@ class PdfAudioVoiceAssignments(BaseModel):
 class PdfCorpusEvidencePatch(BaseModel):
     field: str = Field(min_length=1, max_length=120)
     block_ids: list[str] = Field(default_factory=list, max_length=500)
-    confidence: float = Field(default=1.0, ge=0.0, le=1.0)
+    # D06: confidence is never fabricated. Omitted confidence stays unscored
+    # (None), distinct from a genuine 0.0/1.0 endpoint.
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     reason: str = Field(default="", max_length=2000)
     expected_revision: int | None = Field(default=None, ge=1)
     source_kind: Literal["source_span", "reviewer_knowledge"] = "source_span"

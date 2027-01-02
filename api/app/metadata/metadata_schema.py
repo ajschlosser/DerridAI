@@ -63,6 +63,7 @@ from ..corpus.corpus_metadata import (
     SOURCE_BOUND_FIELDS,
     STANCE_VALUES,
 )
+from ..field_assertions import RESERVED_RECORD_KEYS, is_reserved_field_name
 from ..semantic_identity import CollectionSemantics, EquivalenceMode, EquivalenceProfile
 
 __all__ = ["CollectionSemantics", "EquivalenceMode", "EquivalenceProfile"]
@@ -120,12 +121,14 @@ DEFAULT_EQUIVALENCE_PROFILES: dict[str, EquivalenceProfile] = {
     "derridai.primary_text": EquivalenceProfile(mode="exact"),
 }
 
-# Names a schema may not use: the core, the record's own source fields, the document-level fields records inherit, and
-# fields DerridAI computes itself.
+# Names a schema may not use: the core, the record's own source fields, the document-level fields records inherit,
+# fields DerridAI computes itself, and the reserved-name registry (R06) — every Record key DerridAI's machinery owns
+# for identity, source, provenance, revision, audit and assertion state. Custom fields must never shadow those, or
+# their projected values would silently replace machine state.
 RESERVED_NAMES = (
     set(CORE_FIELDS) | set(SOURCE_BOUND_FIELDS) | set(MANIFEST_INHERITED_FIELDS)
-    | {"language", "needs_review", "review_reason", "attribution_confidence", "semantic_classification_confidence", "extraction_quality",
-       "inline_citation", "full_citation", "metadata", "field_evidence", "field_assessments", "queue_state_version"}
+    | set(RESERVED_RECORD_KEYS)
+    | {"language", "metadata"}
 )
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]{1,39}$")
 MAX_FIELDS = 60
@@ -143,12 +146,15 @@ DocumentRequirement = Literal["evidence", "publication"]
 
 # Bibliographic facts about a source. DerridAI owns their names, meaning and how records inherit them (see
 # corpus_segmentation._apply_manifest_metadata); a schema only configures their policy. The value is the stable identity.
+# ``translation_method`` carries the closed documentary-translation vocabulary defined by the manifest contract
+# (corpus_models.TRANSLATION_METHODS): values are validated at the manifest boundary, and a schema configures only
+# the field's policy. An undeclared method stays unknown — it is never a required value.
 DOCUMENT_FIELDS: dict[str, str] = {
     name: f"derridai.document.{name}"
     for name in (
         "title", "short_title", "original_title", "document_author", "translator", "publisher",
         "publication_place", "publication_year", "edition", "isbn", "language", "original_language",
-        "document_is_translation", "document_type",
+        "document_is_translation", "translation_method", "document_type",
     )
 }
 _DEFAULT_REQUIRED_DOCUMENT_FIELDS = {"title", "document_author"}
@@ -246,6 +252,13 @@ class SchemaMember(BaseModel):
     def _name(cls, value: str) -> str:
         if not NAME_RE.match(value):
             raise ValueError("A member name is lower-case letters, digits and underscores.")
+        if is_reserved_field_name(value):
+            # Members live inside repeatable instances, but a member labelled with
+            # a Record key DerridAI owns would repurpose reserved identity, source,
+            # provenance or assertion semantics inside the record's structure (R06).
+            raise ValueError(
+                f"'{value}' is a Record key DerridAI reserves for itself and cannot be a member name."
+            )
         return value
 
     @model_validator(mode="after")
@@ -330,7 +343,11 @@ class SchemaField(BaseModel):
         if not NAME_RE.match(value):
             raise ValueError("A field name is lower-case letters, digits and underscores, starting with a letter (2 to 40 characters).")
         if value in RESERVED_NAMES:
-            raise ValueError(f"'{value}' is used by DerridAI itself and cannot be a field name.")
+            raise ValueError(
+                f"'{value}' is used by DerridAI itself — a Record key it reserves for its own "
+                "identity, source, provenance, revision, audit or assertion state — and cannot "
+                "be a field name."
+            )
         return value
 
     @model_validator(mode="after")
@@ -676,12 +693,65 @@ class SchemaImportError(ValueError):
     pass
 
 
+def find_reserved_name_collisions(body: Any) -> list[str]:
+    """Report reserved-name collisions in a raw, unvalidated schema body (R06).
+
+    Returns one message per colliding name, located by its path in the body, for
+    three sources a name can come from: a field's own name, a repeatable member's
+    name, and a repeatable group key (the short-lived format-3 shape migrates that
+    key into a field name). Scanning happens before validation so a crafted import
+    is rejected with every collision named — generic validation errors are shown
+    truncated — and so saved schemas can be inventoried for adjudication before
+    they are renamed or published.
+    """
+    if not isinstance(body, dict):
+        return []
+    collisions: list[str] = []
+    fields = body.get("fields") if isinstance(body.get("fields"), list) else []
+    for index, field in enumerate(fields):
+        if not isinstance(field, dict):
+            continue
+        name = str(field.get("name") or "")
+        if is_reserved_field_name(name):
+            collisions.append(
+                f"fields[{index}]: '{name}' is a reserved Record key and cannot be a field name"
+            )
+        members = field.get("members") if isinstance(field.get("members"), list) else []
+        for member_index, member in enumerate(members):
+            if not isinstance(member, dict):
+                continue
+            member_name = str(member.get("name") or "")
+            if is_reserved_field_name(member_name):
+                collisions.append(
+                    f"fields[{index}].members[{member_index}]: '{member_name}' is a reserved "
+                    "Record key and cannot be a member name"
+                )
+    groups = body.get("groups") if isinstance(body.get("groups"), list) else []
+    for index, group in enumerate(groups):
+        if not isinstance(group, dict) or not group.get("repeatable"):
+            continue
+        key = str(group.get("key") or "")
+        if is_reserved_field_name(key):
+            collisions.append(
+                f"groups[{index}]: '{key}' is a reserved Record key and cannot become a repeatable field name"
+            )
+    return collisions
+
+
 def import_schema(payload: Any) -> MetadataSchema:
     """Validate an exported schema. The hash catches a file edited or damaged after export; it is not a signature."""
     if not isinstance(payload, dict) or "derridai_metadata_schema" not in payload or not isinstance(payload.get("schema"), dict):
         raise SchemaImportError("This is not a DerridAI metadata schema file.")
     if payload["derridai_metadata_schema"] not in READABLE_FORMAT_VERSIONS:
         raise SchemaImportError(f"This schema file is format {payload['derridai_metadata_schema']}; this DerridAI reads format {FORMAT_VERSION}.")
+    # R06: reject reserved-name collisions before anything else can act on them,
+    # so a crafted schema fails at import and can never reach projection.
+    collisions = find_reserved_name_collisions(payload["schema"])
+    if collisions:
+        raise SchemaImportError(
+            "The schema claims names DerridAI reserves for its own Record state; "
+            "rename or remove them before importing: " + "; ".join(collisions[:5])
+        )
     try:
         schema = MetadataSchema.model_validate({**payload["schema"], "id": ""})
     except ValidationError as exc:

@@ -355,19 +355,43 @@ def select_prior_responses(
         "observations": observations,
     }
 
-def _evidence_records(evidence: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
+def _evidence_records(evidence: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Index evidence by ``(source document, Record ID)``.
+
+    A bare Record ID is not a logical identity across documents: legacy or
+    foreign data can reuse one key under two sources. Keeping the document
+    scope beside the key lets support resolution match each citation to its
+    own document's evidence instead of the first row that happens to share
+    the identifier.
+    """
+    out: dict[tuple[str, str], dict[str, Any]] = {}
     for item in evidence or []:
         record = item.get("record") if isinstance(item.get("record"), dict) else {}
         record_id = str(record.get("record_id") or "")
-        if record_id and record_id not in out:
-            out[record_id] = {"evidence_id": item.get("evidence_id"), "record_revision": record.get("record_revision")}
+        scope = str(record.get("source_document_id") or "")
+        if record_id and (scope, record_id) not in out:
+            out[(scope, record_id)] = {"evidence_id": item.get("evidence_id"), "record_revision": record.get("record_revision")}
     return out
 
 
-def _support_status(support: dict[str, Any], in_evidence: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _support_status(support: dict[str, Any], in_evidence: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any]:
     """Where a validated claim's cited Record stands relative to this run's evidence."""
-    current = in_evidence.get(str(support.get("record_id") or ""))
+    record_id = str(support.get("record_id") or "")
+    scope = str(support.get("source_document_id") or "")
+    if scope:
+        current = in_evidence.get((scope, record_id))
+    else:
+        # Without a declared document scope the bare key is ambiguous as soon
+        # as more than one source document claims it. Never silently borrow
+        # one document's evidence; report the support as absent instead.
+        matching = [
+            value for (key_scope, key_id), value in in_evidence.items()
+            if key_id == record_id
+        ]
+        distinct_scopes = {
+            key_scope for (key_scope, key_id) in in_evidence if key_id == record_id
+        }
+        current = matching[0] if len(distinct_scopes) == 1 else None
     if current is None:
         return {**support, "evidence_id": None, "status": "not_in_current_evidence"}
     bound, now = support.get("record_revision"), current.get("record_revision")

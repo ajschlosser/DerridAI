@@ -27,10 +27,15 @@ from typing import Any
 from ..language_segmentation import looks_like_speaker_start
 from .source_safety import check_size, safe_xml, validate_docx, validate_rtf
 
+# translation_method is the documentary translation disclosure field (Q27/D20):
+# the source-level intake surface may declare how the text came to be in its
+# current language. The request model and repository read this tuple at runtime,
+# so the reviewer patch accepts the field through this list; values are
+# validated against the closed vocabulary at the manifest boundary.
 MANIFEST_FIELDS = (
     "title", "document_author", "speaker", "language", "publisher",
     "publication_year", "document_type", "translator", "edition",
-    "publication_place", "isbn",
+    "publication_place", "isbn", "translation_method",
 )
 _LABEL_FIELDS = {
     "title": {"title", "titre"},
@@ -464,14 +469,30 @@ def blocks_from_word_groups(
     extraction_method: str,
     confidence: float = 0.99,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Mint page blocks from paragraph groups, with pagination-invariant identities.
+
+    Every minted block carries ``paragraph_index``: the paragraph's ordinal in source
+    extraction order. Block IDs (``p{page}-b{number}``) are positional and change whenever
+    the words-per-page estimate changes, but the paragraph ordinal does not, because
+    repagination conserves text and order. Carrying an existing index from a source
+    paragraph through repagination lets a saved locator be proven to name the same source
+    paragraph even after the page map it was minted against has been superseded.
+    """
     blocks: list[dict[str, Any]] = []
     pages: list[dict[str, Any]] = []
+    paragraph_index = 0
     for index, group in enumerate(groups, 1):
         ids: list[str] = []
         for number, paragraph in enumerate(group, 1):
             block_id = f"p{index:05d}-b{number:04d}"
             text = str(paragraph.get("text") or "").strip()
             speaker = paragraph.get("speaker") or leading_speaker(text)
+            carried = paragraph.get("paragraph_index")
+            if isinstance(carried, int) and not isinstance(carried, bool) and carried >= 0:
+                stable_index = carried
+            else:
+                stable_index = paragraph_index
+            paragraph_index += 1
             blocks.append({
                 "block_id": block_id,
                 "page": index,
@@ -480,6 +501,7 @@ def blocks_from_word_groups(
                 "bbox": [0, 0, 0, 0],
                 "type": "paragraph",
                 "text": text,
+                "paragraph_index": stable_index,
                 "extraction_method": paragraph.get("extraction_method") or extraction_method,
                 "confidence": paragraph.get("confidence") if paragraph.get("confidence") is not None else confidence,
                 **({"speaker": speaker} if speaker else {}),

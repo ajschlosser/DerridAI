@@ -28,10 +28,10 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from pathlib import Path
 from typing import Any
 
 from ..field_assertions import (
+    HUMAN_ACTOR_TYPE,
     create_deterministic_assertion,
     create_human_assertion,
     create_inherited_assertion,
@@ -1064,7 +1064,14 @@ def _construct_records(asset: dict[str, Any], blocks: list[dict[str, Any]], boun
     if current:
         groups.append(current)
     records: list[dict[str, Any]] = []
-    prefix = re.sub(r"[^a-z0-9]+", "-", Path(asset["filename"]).stem.casefold()).strip("-")[:28] or "pdf"
+    # Record identity is namespaced by the content-addressed source asset, never by
+    # the filename: two documents with equal stems (Book.pdf and Book.txt) or stems
+    # that collapse under casefolding (accents, non-Latin scripts) must not share a
+    # logical key. The asset identifier is already the document scope carried on
+    # every span, so embedding it keeps every Record-addressable join scope-safe.
+    namespace = str(asset.get("asset_id") or "").strip()
+    if not namespace:
+        raise ValueError("Record allocation requires a source asset identifier.")
     for index, group in enumerate(groups, 1):
         text = "\n\n".join(block["text"].strip() for block in group if block.get("text", "").strip())
         audio = asset.get("media_kind") == "audio" or any(block.get("locator_kind") == "time" for block in group)
@@ -1079,7 +1086,6 @@ def _construct_records(asset: dict[str, Any], blocks: list[dict[str, Any]], boun
         uniform_voice = speakers[0] if speakers and len(set(speakers)) == 1 and (not audio or len(speakers) == len(group)) else None
         assigned = voice_assignments.get(uniform_voice) if uniform_voice else None
         assigned_name = str(assigned.get("display_name") or "").strip() if isinstance(assigned, dict) else ""
-        assigned_reviewer = str(assigned.get("reviewer") or "").strip() if isinstance(assigned, dict) else ""
         uniform_speaker = assigned_name or uniform_voice
         source_spans = []
         for block in group:
@@ -1109,7 +1115,7 @@ def _construct_records(asset: dict[str, Any], blocks: list[dict[str, Any]], boun
                 span["locator_kind"] = "time"
             source_spans.append(span)
         record = {
-            "record_id": f"{prefix}-{index:05d}",
+            "record_id": f"{namespace}-{index:05d}",
             "record_revision": 1,
             **({"media_kind": "audio", "source_extracted_text": text} if audio else {}),
             "text": text,
@@ -1159,7 +1165,9 @@ def _construct_records(asset: dict[str, Any], blocks: list[dict[str, Any]], boun
                     "speaker",
                     uniform_speaker,
                     override=True,
-                    actor=assigned_reviewer or None,
+                    # D08: the assertion records the decision ROLE, never the
+                    # reviewer's identity; identity stays in internal stores.
+                    actor=HUMAN_ACTOR_TYPE,
                     method="human_voice_assignment",
                     reason=f"Reviewer assigned the diarized voice {uniform_voice}.",
                 )
@@ -1301,6 +1309,7 @@ def _apply_manifest_metadata(record: dict[str, Any], manifest: dict[str, Any]) -
         inherited("original_language", [str(original_language)])
     if manifest.get("document_is_translation") is not None:
         inherited("document_is_translation", bool(manifest.get("document_is_translation")))
+    inherited("translation_method", manifest.get("translation_method"))
 
     start_page = manifest.get("main_text_start_page")
     end_page = manifest.get("main_text_end_page")

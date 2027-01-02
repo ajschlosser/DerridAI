@@ -84,7 +84,7 @@ def test_pipeline_keeps_original_question_current_evidence_and_visible_fallback(
     record = {"record_id": "r1", "source_document_id": "doc1", "record_revision": 1,
               "text": "Current documentary evidence", "work": "Current Work",
               "document_author": "Current Author", "page_start": 12, "page_end": 12}
-    monkeypatch.setattr(rag, "_selected_evidence_candidates", lambda *_: [{"record": record, "collection": "corpus", "selected_evidence": True}])
+    monkeypatch.setattr(rag, "_selected_evidence_candidates", lambda *_: ([{"record": record, "collection": "corpus", "selected_evidence": True}], []))
     monkeypatch.setattr(rag, "memory_guidance", lambda *a, **k: ("RESPONSE MEMORY", "CLAIM MEMORY", {"warnings": []}))
     calls = []
     def structured(**kwargs):

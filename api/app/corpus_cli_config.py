@@ -23,13 +23,9 @@ the YAML format must not drift simply because a web form changes.
 
 from __future__ import annotations
 
-import os
 import re
-from collections.abc import Mapping
-from pathlib import Path
 from typing import Any, Literal
 
-import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
@@ -162,94 +158,3 @@ class AutomaticReviewConfig(_StrictConfigModel):
 class PublicationConfig(_StrictConfigModel):
     profile: Literal["research", "celf"] = "research"
     compression: Literal["zstd"] = "zstd"
-
-
-class CorpusProcessingConfig(_StrictConfigModel):
-    """Top-level v1 YAML processing contract."""
-
-    version: Literal[1]
-    source: SourceConfig = Field(default_factory=SourceConfig)
-    processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
-    metadata: MetadataConfig = Field(default_factory=MetadataConfig)
-    enrichment: EnrichmentConfig = Field(default_factory=EnrichmentConfig)
-    provider: ProviderConfig = Field(default_factory=ProviderConfig)
-    review: AutomaticReviewConfig = Field(default_factory=AutomaticReviewConfig)
-    publication: PublicationConfig = Field(default_factory=PublicationConfig)
-
-    def build_request(self, *, environ: Mapping[str, str] | None = None) -> dict[str, Any]:
-        """Project YAML settings into the shared Corpus Builder request vocabulary.
-
-        Source ingestion settings are intentionally not included here; the headless
-        runner applies them while registering the source, then adds asset_id.
-        """
-        environment = os.environ if environ is None else environ
-        segmentation = self.processing.segmentation
-        guidance = {
-            name: item.model_dump(mode="json")
-            for name, item in self.metadata.guidance.items()
-        }
-        request: dict[str, Any] = {
-            "profile_id": self.processing.profile_id,
-            "provider": self.provider.type,
-            "model": self.provider.model,
-            "base_url": self.provider.base_url,
-            "max_concurrent_requests": self.provider.concurrency,
-            "record_sizing": {
-                "preferred_record_chars": segmentation.preferred_record_chars,
-                "record_length_tolerance": segmentation.record_length_tolerance,
-                "long_record_chars": segmentation.long_record_chars,
-                "absolute_record_chars": segmentation.absolute_record_chars,
-            },
-            "topology_policy": {
-                "mode": segmentation.mode,
-                "source_units_per_record": segmentation.source_units_per_record,
-                "records_per_page": segmentation.records_per_page,
-            },
-            "schema_id": self.metadata.schema_id,
-            "run_guidance": guidance,
-            "auto_clean_text": self.processing.text.clean,
-            "llm_touchup_during_enrichment": self.processing.text.llm_touchup,
-            "enrichment_mode": self.enrichment.mode,
-            "semantic_indexing": self.enrichment.semantic_indexing,
-            "document_intelligence_profile": self.processing.document_intelligence.profile,
-            "document_nlp_provider": self.processing.document_intelligence.provider,
-            "document_nlp_include_events": self.processing.document_intelligence.include_events,
-            "work_metadata": dict(self.metadata.work),
-            "document_metadata": dict(self.metadata.document),
-            "autonomous": {
-                "enabled": True,
-                "passes": self.enrichment.passes,
-                "min_confidence": self.review.min_confidence,
-                "unresolved": self.review.unresolved,
-                "accept_records": True,
-                "publish": False,
-            },
-        }
-        if self.provider.api_key_env:
-            api_key = str(environment.get(self.provider.api_key_env) or "").strip()
-            if not api_key:
-                raise ValueError(
-                    f"Provider credential environment variable "
-                    f"{self.provider.api_key_env!r} is not set"
-                )
-            request["api_key"] = api_key
-        return {key: value for key, value in request.items() if value is not None}
-
-    def public_snapshot(self) -> dict[str, Any]:
-        """Return the reproducibility-safe configuration with no resolved secret."""
-        return self.model_dump(mode="json")
-
-
-def load_processing_config(path: str | Path) -> CorpusProcessingConfig:
-    """Load and validate one YAML configuration file."""
-    config_path = Path(path)
-    try:
-        payload = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    except OSError as exc:
-        raise ValueError(f"Unable to read configuration {config_path}: {exc}") from exc
-    except yaml.YAMLError as exc:
-        raise ValueError(f"Invalid YAML in {config_path}: {exc}") from exc
-
-    if not isinstance(payload, dict):
-        raise ValueError("Corpus processing configuration must be a YAML mapping")
-    return CorpusProcessingConfig.model_validate(payload)

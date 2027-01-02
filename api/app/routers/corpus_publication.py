@@ -53,18 +53,25 @@ def publish_pdf_corpus_build(build_id: str, body: PdfCorpusPublishRequest) -> di
 
 @router.get("/api/pdf/publications/{publication_id}/download")
 def download_pdf_corpus_publication(publication_id: str) -> FileResponse:
-    path = pdf_corpus_repository.publication_path(publication_id)
+    try:
+        path = pdf_corpus_repository.publication_path(publication_id)
+    except ValueError as exc:
+        # A legacy plaintext-only publication is clearly rejected rather than
+        # served (owner ruling D19: current compressed format only).
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not path.exists():
         raise HTTPException(status_code=404, detail="Publication not found")
-    if path.name.endswith(".jsonl.zst"):
-        return FileResponse(path, media_type="application/zstd", filename=f"{publication_id}.jsonl.zst")
-    return FileResponse(path, media_type="application/x-ndjson", filename=f"{publication_id}.jsonl")
+    return FileResponse(path, media_type="application/zstd", filename=f"{publication_id}.jsonl.zst")
 
 
 @router.get("/api/pdf/publications/{publication_id}/integrity")
 def download_pdf_corpus_publication_integrity(publication_id: str) -> FileResponse:
-    path = pdf_corpus_repository.publication_path(publication_id)
-    integrity = pdf_corpus_repository.publication_integrity_path(publication_id)
+    try:
+        path = pdf_corpus_repository.publication_path(publication_id)
+        integrity = pdf_corpus_repository.publication_integrity_path(publication_id)
+    except ValueError as exc:
+        # Legacy plaintext-only publication: clearly rejected (owner ruling D19).
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not path.exists() or not integrity.exists():
         raise HTTPException(status_code=404, detail="Publication integrity file not found")
     return FileResponse(integrity, media_type="text/plain", filename=f"{publication_id}.sha512")

@@ -71,7 +71,62 @@ def provenance_warnings(
     return build_wide, per_record
 
 
-def validate_publication_record(record: dict[str, Any]) -> list[str]:
+# Record-level metadata types, mirroring the declared shapes of
+# `corpus_models.RecordMetadataModel`. The publication gate enforces them
+# explicitly so a wrong-typed value is rejected, never coerced: pydantic's lax
+# mode would silently turn the string "true" into a Boolean, and the locked
+# core policy forbids coercing truthy strings (see the quarantine contract).
+_RECORD_STRING_FIELDS = (
+    "language", "region_author", "speaker", "position_holder", "target",
+    "stance", "claim_scope", "proposition_status",
+    "quoted_speaker", "quoted_author", "quoted_work", "quoted_position_holder",
+    "quoted_addressee", "quoted_referent",
+)
+_RECORD_LIST_FIELDS = (
+    "semantic_function", "quotation_chain", "topics", "concepts",
+    "persons", "works_referenced",
+)
+
+# Span members that together locate a passage inside its source document. A
+# span naming only its document carries no locator and cannot be published
+# (R13, P03).
+_SPAN_LOCATOR_KEYS = (
+    "source_unit_id", "block_id", "page", "pdf_page",
+    "physical_page_start", "physical_page_end", "printed_page",
+    "char_start", "char_end", "printed_page_label",
+)
+
+
+def _strict_choice_vocabulary(schema: Any) -> dict[str, set[str]]:
+    """Field name -> allowed values for every strict choice field a pinned schema declares.
+
+    A strict choice is the schema's statement that its values are the only
+    permitted ones; publication enforces that statement instead of treating
+    the vocabulary as advisory (R13, P32). Non-strict choices stay advisory:
+    a person may still enter another value.
+    """
+    vocabulary: dict[str, set[str]] = {}
+    fields = schema.get("fields") if isinstance(schema, dict) else None
+    if not isinstance(fields, list):
+        return vocabulary
+    for field in fields:
+        if not isinstance(field, dict) or field.get("type") != "choice" or not field.get("strict"):
+            continue
+        name = str(field.get("name") or "")
+        values = field.get("values")
+        if not name or not isinstance(values, list):
+            continue
+        allowed: set[str] = set()
+        for item in values:
+            candidate = item.get("value") if isinstance(item, dict) else item
+            if candidate is not None and str(candidate).strip():
+                allowed.add(str(candidate))
+        if allowed:
+            vocabulary[name] = allowed
+    return vocabulary
+
+
+def validate_publication_record(record: dict[str, Any], schema: Any = None) -> list[str]:
     errors: list[str] = []
     record_id = str(record.get("record_id") or "").strip()
 
@@ -93,13 +148,15 @@ def validate_publication_record(record: dict[str, Any]) -> list[str]:
         add("source_spans is required")
     else:
         source_document_id = str(record.get("source_document_id") or "")
-        for span in spans:
+        for index, span in enumerate(spans):
             if not isinstance(span, dict):
-                add("source_spans must contain objects")
+                add(f"source_spans[{index}] must be an object")
                 continue
             span_source_id = str(span.get("source_document_id") or source_document_id)
             if span_source_id != source_document_id:
-                add("source_spans must resolve to source_document_id")
+                add(f"source_spans[{index}] must resolve to source_document_id")
+            if not any(span.get(key) not in (None, "") for key in _SPAN_LOCATOR_KEYS):
+                add(f"source_spans[{index}] lacks a usable locator (unit, block, page or character span)")
     region = record.get("region_type")
     role = record.get("discourse_role")
     primary = record.get("primary_text")
@@ -109,97 +166,199 @@ def validate_publication_record(record: dict[str, Any]) -> list[str]:
         add(f"discourse_role is not a supported enum value: {role}")
     if primary is not None and not isinstance(primary, bool):
         add("primary_text must be boolean when present")
+    for field in _RECORD_STRING_FIELDS:
+        value = record.get(field)
+        if value is not None and not isinstance(value, str):
+            add(f"{field} must be a string when present")
+    for field in _RECORD_LIST_FIELDS:
+        value = record.get(field)
+        if value is not None and (
+            not isinstance(value, list) or not all(isinstance(item, str) for item in value)
+        ):
+            add(f"{field} must be a list of strings when present")
+    direct_quote = record.get("is_direct_quote")
+    if direct_quote is not None and not isinstance(direct_quote, bool):
+        add("is_direct_quote must be boolean when present")
+    for name, allowed in _strict_choice_vocabulary(schema).items():
+        value = record.get(name)
+        if value is None or value == "":
+            continue
+        if str(value) not in allowed:
+            add(f"{name} is outside the strict vocabulary of the pinned schema")
+    discarded = record.get("field_assertion_errors")
+    if isinstance(discarded, list) and discarded:
+        # Normalization dropped malformed assertion input (including a
+        # selected assertion that could not be carried). Publishing that
+        # Record silently would conceal the invalid input, so the gate
+        # refuses it instead (R13, P40).
+        add(
+            f"field assertion normalization discarded {len(discarded)} malformed "
+            "input(s); the Record cannot receive a clean verdict"
+        )
     return errors
 
 
+# Internal Record keys that must never reach a public projection (R14). The
+# list covers build/provenance plumbing, review aids, rebuildable projections
+# and workflow state; declared scholarly provenance (record_revision,
+# publication_review_status, assertion history) stays public by contract.
+_INTERNAL_PUBLICATION_FIELDS = frozenset({
+    "accepted",
+    "rejected",
+    "review_disposition",
+    "build_id",
+    "publication_id",
+    "app_version",
+    "schema_version",
+    "profile_id",
+    "profile_version",
+    "provider_profile_id",
+    "provider",
+    "model",
+    "document_prompt_version",
+    "segmentation_prompt_version",
+    "metadata_prompt_version",
+    "record_sizing_policy",
+    "topology_quality",
+    "source_asset_id",
+    "source_unit_ids",
+    "source_block_ids",
+    "source_extracted_text",
+    "pdf_pages",
+    "topology_index",
+    "topology_count",
+    "queue_state_version",
+    "boundary_review",
+    "boundary_suspicion",
+    "metadata_field_status",
+    "metadata_evidence",
+    "metadata_guidance_matches",
+    "metadata_decisions",
+    "metadata_stage_status",
+    "metadata_execution_ledger",
+    "metadata_incomplete_fields",
+    "metadata_review_fields",
+    "metadata_attention_reasons",
+    "metadata_needs_attention",
+    "metadata_complete",
+    "metadata_enrichment_state",
+    "metadata_enrichment_history",
+    "metadata_disputes",
+    # Review aid: references to other records' reviewed precedents, not scholarly metadata.
+    "metadata_precedents_cache",
+    # Same boundary: memory-prefill similarity hints derived from other
+    # records' exemplars are a review aid, never published metadata.
+    "memory_hints",
+    # Rebuildable linguistic projections stay outside canonical publication JSONL.
+    "nlp_candidates",
+    "document_intelligence",
+    # record_revision is deliberately NOT excluded: evidence pins and
+    # publication rows must carry the revision they were bound to (R02).
+    "review_state",
+    "can_accept",
+    "text_review_status",
+    "text_revision_history",
+    "source_quality_issues",
+    "resolved_source_quality_issues",
+    "text_noise",
+    "inline_citation",
+    "full_citation",
+    "text_length",
+    "corpus_build_details",
+    # Operational cache telemetry (§4.9, PUB-ID-004): the bounded
+    # stage-cache summary belongs to build.json alone. The block is
+    # build-level today; this entry keeps a record-level copy from ever
+    # reaching a publication payload.
+    "stage_cache",
+    # R14: draft and operational payloads. A pending touch-up proposal can
+    # carry draft replacements, source text and provider details; review
+    # events and second opinions carry reviewer identities; enrichment
+    # flags and review state are workflow telemetry. None is declared
+    # scholarly provenance, so none may ride along with a public Record.
+    "text_touchup_proposal",
+    # The same boundary covers automatic cleanup: its report is a review aid
+    # whose removed lines and change log carry source-text fragments, and its
+    # status is build workflow state. Reviewers compare originals against
+    # cleaned text inside the review workspace, not through a publication.
+    "text_cleanup_status",
+    "text_cleanup_report",
+    "metadata_enrichment_finished",
+    "review_events",
+    "second_opinion",
+    "review_reason",
+    "needs_review",
+    "reviewed_by",
+    "accepted_by",
+    "autonomous_decision",
+})
+
+# Assertion containers are declared provenance with a schema-controlled key
+# set, so the deep scrub carries them through untouched (R14 positive
+# control: selected authority and evidence must survive exactly).
+_ASSERTION_CONTAINERS = frozenset({"field_assertions", "current_field_assertions"})
+
+
+# Internal telemetry namespace (server-internal storage bookkeeping, e.g. the
+# source-sync fingerprint an upsert job stamps on a stored row). It is stripped
+# at any nesting depth even though it is not in the named exclusion set: the
+# namespace belongs to storage machinery, never to scholarly content. The
+# browser comparison applies the same rule (web/src/domain/recordValues.ts).
+_INTERNAL_TELEMETRY_PREFIX = "__derridai_"
+
+
+def _strip_internal_fields(value: Any, internal_fields: frozenset[str]) -> Any:
+    """Remove internal workflow keys at any nesting depth (R14).
+
+    A canary hidden in a nested list or a repeatable row must not escape
+    merely because the exclusion list was only applied to the top level.
+    """
+    if isinstance(value, dict):
+        return {
+            key: _strip_internal_fields(item, internal_fields)
+            for key, item in value.items()
+            if key not in internal_fields
+            and not (isinstance(key, str) and key.startswith(_INTERNAL_TELEMETRY_PREFIX))
+        }
+    if isinstance(value, list):
+        return [_strip_internal_fields(item, internal_fields) for item in value]
+    return value
+
+
 def serialize_public_record(record: dict[str, Any]) -> dict[str, Any]:
-    public_record = dict(record)
+    # Deep-copy first: normalization below mutates nested assertion state in
+    # place, and a shallow copy would let serialization rewrite the caller's
+    # in-memory Record through shared nested state (cELF remediation R11:
+    # the caller's input must be unchanged by the projection).
+    public_record = copy.deepcopy(record)
     migrate_record_assertions(public_record)
     if not public_record.get("source_document_id") and public_record.get("source_asset_id"):
         public_record["source_document_id"] = public_record["source_asset_id"]
     source_document_id = public_record.get("source_document_id")
     if source_document_id and isinstance(public_record.get("source_spans"), list):
-        public_record["source_spans"] = [
-            {
-                **span,
-                "source_document_id": span.get("source_document_id") or source_document_id,
-                "source_unit_id": span.get("source_unit_id") or span.get("block_id"),
-            }
-            for span in public_record["source_spans"]
-            if isinstance(span, dict)
-        ]
-    internal_fields = {
-        "accepted",
-        "rejected",
-        "review_disposition",
-        "build_id",
-        "publication_id",
-        "app_version",
-        "schema_version",
-        "profile_id",
-        "profile_version",
-        "provider_profile_id",
-        "provider",
-        "model",
-        "document_prompt_version",
-        "segmentation_prompt_version",
-        "metadata_prompt_version",
-        "record_sizing_policy",
-        "topology_quality",
-        "source_asset_id",
-        "source_unit_ids",
-        "source_block_ids",
-        "source_extracted_text",
-        "pdf_pages",
-        "topology_index",
-        "topology_count",
-        "queue_state_version",
-        "boundary_review",
-        "boundary_suspicion",
-        "metadata_field_status",
-        "metadata_evidence",
-        "metadata_guidance_matches",
-        "metadata_decisions",
-        "metadata_stage_status",
-        "metadata_execution_ledger",
-        "metadata_incomplete_fields",
-        "metadata_review_fields",
-        "metadata_attention_reasons",
-        "metadata_needs_attention",
-        "metadata_complete",
-        "metadata_enrichment_state",
-        "metadata_enrichment_history",
-        "metadata_disputes",
-        # Review aid: references to other records' reviewed precedents, not scholarly metadata.
-        "metadata_precedents_cache",
-        # Same boundary: memory-prefill similarity hints derived from other
-        # records' exemplars are a review aid, never published metadata.
-        "memory_hints",
-        # Rebuildable linguistic projections stay outside canonical publication JSONL.
-        "nlp_candidates",
-        "document_intelligence",
-        "record_revision",
-        "review_state",
-        "can_accept",
-        "text_review_status",
-        "text_revision_history",
-        "source_quality_issues",
-        "resolved_source_quality_issues",
-        "text_noise",
-        "inline_citation",
-        "full_citation",
-        "text_length",
-        "corpus_build_details",
-        # Operational cache telemetry (§4.9, PUB-ID-004): the bounded
-        # stage-cache summary belongs to build.json alone. The block is
-        # build-level today; this entry keeps a record-level copy from ever
-        # reaching a publication payload.
-        "stage_cache",
+        preserved_spans: list[Any] = []
+        for span in public_record["source_spans"]:
+            if not isinstance(span, dict):
+                # A malformed member stays visible so the publication gate
+                # rejects the Record instead of the serializer quietly
+                # dropping it and publishing a lossy prefix (R13, P04).
+                preserved_spans.append(span)
+                continue
+            preserved_spans.append(
+                {
+                    **span,
+                    "source_document_id": span.get("source_document_id") or source_document_id,
+                    "source_unit_id": span.get("source_unit_id") or span.get("block_id"),
+                }
+            )
+        public_record["source_spans"] = preserved_spans
+    public_record = {
+        key: value
+        for key, value in public_record.items()
+        if key not in _INTERNAL_PUBLICATION_FIELDS and not key.startswith("_")
     }
     return {
-        k: v
-        for k, v in public_record.items()
-        if k not in internal_fields and not k.startswith("_")
+        key: value if key in _ASSERTION_CONTAINERS else _strip_internal_fields(value, _INTERNAL_PUBLICATION_FIELDS)
+        for key, value in public_record.items()
     }
 
 

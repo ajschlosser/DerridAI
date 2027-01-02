@@ -40,6 +40,11 @@ sys.path.insert(0, str(ROOT / "api"))
 
 from app.config import APP_VERSION
 from app.corpus import corpus_builder as cb
+from app.field_assertions import (
+    create_human_assertion,
+    current_assertion_by_name,
+    project_record_assertions,
+)
 
 
 def install_review_build(tmp_path: Path, record: dict):
@@ -138,16 +143,33 @@ def test_human_text_correction_reopens_previously_accepted_record(tmp_path: Path
 def test_manifest_metadata_can_be_overridden_at_record_scope_without_future_overwrite():
     """A record-level author override survives later manifest changes.
 
-    The manifest author is inherited first (status "inherited"); after a human override,
-    changing the manifest author does not replace it.
+    The manifest author is inherited first (status "inherited"); after a human
+    record-level override — recorded through the assertion contract, exactly as
+    the review action does it — changing the manifest author does not replace it.
+    A hand-edited legacy status mirror is not an override channel: since
+    remediation R11 a selected assertion carrying a value is authoritative, and
+    a legacy status map alone cannot demote or replace it.
     """
     record = {"metadata_field_status": {}, "pdf_pages": [10]}
     manifest = {"title": "Document title", "document_author": "Jacques Derrida", "main_text_start_page": 5, "main_text_end_page": 20}
     cb._apply_manifest_metadata(record, manifest)
     assert record["document_author"] == "Jacques Derrida"
     assert record["metadata_field_status"]["document_author"]["status"] == "inherited"
-    record["document_author"] = "Different record author"
-    record["metadata_field_status"]["document_author"] = {"status": "human_override", "method": "human_record_override"}
+
+    inherited = current_assertion_by_name(record, "document_author")
+    assert inherited is not None
+    create_human_assertion(
+        record,
+        "document_author",
+        "Different record author",
+        supersedes=inherited,
+        override=True,
+        method="human_record_override",
+        reason="Human record-level override of inherited document metadata.",
+    )
+    project_record_assertions(record)
+    assert record["document_author"] == "Different record author"
+
     cb._apply_manifest_metadata(record, {**manifest, "document_author": "Changed manifest author"})
     assert record["document_author"] == "Different record author"
 

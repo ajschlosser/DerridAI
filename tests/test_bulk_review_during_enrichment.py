@@ -41,6 +41,7 @@ sys.path.insert(0,str(ROOT/'api'))
 from app.config import APP_VERSION
 from app.corpus import corpus_builder as cb
 from app.corpus import corpus_review_actions as review_actions
+from app.field_assertions import current_assertion_by_name
 
 pytestmark = pytest.mark.usefixtures("isolated_metadata_projection")
 
@@ -111,14 +112,22 @@ def test_review_while_suspended_keeps_the_build_lifecycle(tmp_path: Path, suspen
     assert after["rejected_count"] == 1, "record-level facts must still update while suspended"
 
 
-def test_bulk_accept_persists_promoted_metadata_memory(tmp_path:Path, monkeypatch):
-    """Bulk acceptance is a human confirmation and must feed semantic-memory projection."""
+def test_bulk_accept_decides_records_without_confirming_fields(tmp_path:Path, monkeypatch):
+    """Bulk acceptance decides the selected Records, never their fields (R12 / owner ruling A3).
+
+    The legacy bulk path promoted every unreviewed model value on acceptance and
+    fed semantic-memory projection with it (audit C29). Bulk acceptance now
+    changes dispositions only: the model-inferred field stays unreviewed, and
+    no metadata-memory decision is persisted. Field confirmation is an
+    explicit per-field human act.
+    """
 
     repo,build=install(tmp_path)
     rows=repo.load_records(build['build_id'])
     for row in rows:
         # Keep the acceptance fixture structurally valid. The behavior under test
-        # is promotion of the model-inferred review field, not required-core blocking.
+        # is that bulk acceptance leaves the model-inferred review field alone,
+        # not required-core blocking.
         row['region_type']='main_text'
         row['primary_text']=True
         row['discourse_role']='analysis'
@@ -148,11 +157,12 @@ def test_bulk_accept_persists_promoted_metadata_memory(tmp_path:Path, monkeypatc
     result=manager.bulk_disposition(build['build_id'],'accepted',record_ids=['r1','r2'])
 
     assert result['changed']==2
-    assert persisted==[
-        ('r1','discourse_role','analysis'),
-        ('r2','discourse_role','analysis'),
-    ]
-    assert scheduled==[build['build_id']]
+    assert persisted==[]
+    assert scheduled==[]
+    for row in repo.load_records(build['build_id']):
+        assert row['review_disposition']=='accepted'
+        assertion=current_assertion_by_name(row,'discourse_role')
+        assert assertion is not None and assertion.authority_status=='unreviewed'
 
 
 

@@ -41,8 +41,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
-from ..enrichment_ledger import ACCEPTED
 from ..field_assertions import (
+    HUMAN_ACTOR_TYPE,
     FieldAssertion,
     confirm_absence,
     confirm_assertion,
@@ -99,6 +99,14 @@ from .corpus_segmentation import (
     _apply_boundary_adjudication_to_records,
     _apply_manifest_metadata,
 )
+
+# The actor recorded on a human decision. Owner decision D08 makes the reviewer
+# distinction a TYPE distinction, not an identity: what matters is human versus
+# machine, not which human. Assertion containers are declared scholarly
+# provenance that publication carries through untouched, so the actor recorded
+# there must never be a reviewer identity; identity stays in internal stores
+# (the enrichment ledger, review history) where it is not published.
+HUMAN_DECISION_ACTOR = HUMAN_ACTOR_TYPE
 
 
 def _metadata_enrichment_active(
@@ -185,7 +193,6 @@ def _project_voice_assignment(
     asset_id: str,
     resolved: dict[str, str],
     schema: MetadataSchema | None,
-    reviewer: str,
     changed: list[int],
 ) -> None:
     """Reconcile callback: project reviewed diarized-voice names onto eligible records.
@@ -194,6 +201,10 @@ def _project_voice_assignment(
     (plan W4's bounded delta). Eligibility is recomputed against the current
     rows, so a record that changed since the reviewer started is judged on its
     current state and skipped when it is no longer eligible.
+
+    The speaker assertion records the human actor TYPE, never the reviewer
+    identity: assertions are declared provenance that publication carries
+    through (owner decision D08).
     """
     for record in records:
         if str(record.get("source_asset_id") or record.get("source_document_id") or "") != asset_id:
@@ -205,14 +216,19 @@ def _project_voice_assignment(
             if not voice_id:
                 continue
             voices.append(voice_id)
-            name = resolved.get(voice_id, "")
+        # Eligibility is decided before any mutation. ``spans`` is a shallow
+        # copy: writing resolved names during the scan would edit ineligible
+        # (for example mixed-voice) records in place without committing their
+        # revision — a silent span-attribution change reported as zero edits.
+        if not voices or len(voices) != len(spans) or len(set(voices)) != 1:
+            continue
+        voice_id = voices[0]
+        name = resolved.get(voice_id, "")
+        for span in spans:
             if name:
                 span["resolved_speaker"] = name
             else:
                 span.pop("resolved_speaker", None)
-        if not voices or len(voices) != len(spans) or len(set(voices)) != 1:
-            continue
-        voice_id = voices[0]
         value = resolved.get(voice_id) or voice_id
         prior = current_assertion_by_name(record, "speaker")
         create_human_assertion(
@@ -222,7 +238,7 @@ def _project_voice_assignment(
             schema=schema,
             supersedes=prior,
             override=True,
-            actor=reviewer,
+            actor=HUMAN_DECISION_ACTOR,
             method="human_voice_assignment",
             reason=f"Reviewer assigned the diarized voice {voice_id}.",
         )
@@ -423,6 +439,16 @@ class ReviewActionsMixin:
 
     @_serialize_record_mutation
     def set_disposition(self, build_id: str, record_id: str, disposition: str, reason: str = "", expected_revision: int | None = None) -> dict[str, Any]:
+        """Decide the Record's review disposition without confirming any of its fields.
+
+        Accepting a Record is a decision about the Record: it is ready for
+        publication. It is not a decision about any individual field value. A
+        field the model proposed and no person has reviewed stays unreviewed
+        through acceptance; confirming values is a separate, explicit human act
+        (the metadata decision paths), recorded with its own actor, scope and
+        prior derivation. This separation is the cELF remediation R12 ruling
+        (owner decision A3): acceptance must never imply field confirmation.
+        """
         if disposition not in {"pending", "accepted", "rejected"}:
             raise ValueError("Unsupported review disposition.")
         target = self.repo.get_record(build_id, record_id)
@@ -439,37 +465,6 @@ class ReviewActionsMixin:
         # acceptance raises here, and an undo entry for it would later be
         # applied as a no-op revision bump.
         self._push_record_review_history(build_id, action="disposition", record_id=record_id, previous_record=previous_record)
-        promoted_fields: list[str] = []
-        if disposition == "accepted":
-            schema = self._schema_for(build_id)
-            migrate_record_assertions(target, schema)
-            status_map = target.get("metadata_field_status") if isinstance(target.get("metadata_field_status"), dict) else {}
-            for field in schema.review_fields():
-                assertion = current_assertion_by_name(target, field)
-                if assertion is None or assertion.derivation_method != "model" or assertion.authority_status != "unreviewed":
-                    continue
-                info = status_map.get(field) if isinstance(status_map.get(field), dict) else {}
-                if assertion.model or info.get("model"):
-                    self._ledger.append(
-                        ACCEPTED,
-                        model=str(assertion.model or info.get("model") or ""),
-                        field=field,
-                        build_id=build_id,
-                        record_id=str(target.get("record_id") or ""),
-                        confidence=assertion.confidence,
-                        autofilled=bool(info.get("autofilled")),
-                        value=target.get(field),
-                        new_value=target.get(field),
-                        **(info.get("conditions") or {}),
-                    )
-                confirm_assertion(
-                    target,
-                    assertion,
-                    reason="Confirmed when the reviewer accepted the record.",
-                )
-                promoted_fields.append(field)
-            project_record_assertions(target)
-            target["metadata_reviewed_at"] = iso_now()
         target["review_disposition"] = disposition
         target["accepted"] = disposition == "accepted"
         target["rejected"] = disposition == "rejected"
@@ -485,11 +480,6 @@ class ReviewActionsMixin:
         _mark_human_touch(target, ["__review__"])
         target["record_revision"] = current_revision + 1
         self._rewrite_targeted_record(build_id, target, previous_record, validate_record=False)
-        if promoted_fields:
-            self._persist_review_audit_bindings(
-                build_id,
-                {record_id: promoted_fields},
-            )
         return target
 
 
@@ -499,6 +489,10 @@ class ReviewActionsMixin:
 
         This is the UI-facing review command. It avoids the previous client-side
         accept -> refresh build -> refresh queue race that could look like a no-op.
+
+        Acceptance decides the Record, not its fields: unreviewed model values
+        stay unreviewed (R12 / owner decision A3). Field confirmation is an
+        explicit metadata decision made through the metadata decision paths.
         """
         if disposition not in {"accepted", "rejected"}:
             raise ValueError("Unsupported review decision.")
@@ -523,22 +517,6 @@ class ReviewActionsMixin:
             }
         current_revision = self._assert_record_revision(target, expected_revision)
         self._push_record_review_history(build_id, action=f"review_{disposition}", record_id=record_id, previous_record=previous_record)
-        promoted_fields: list[str] = []
-        if disposition == "accepted":
-            schema = self._schema_for(build_id)
-            migrate_record_assertions(target, schema)
-            for field in schema.review_fields():
-                assertion = current_assertion_by_name(target, field)
-                if assertion is None or assertion.derivation_method != "model" or assertion.authority_status != "unreviewed":
-                    continue
-                confirm_assertion(
-                    target,
-                    assertion,
-                    reason="Confirmed when the reviewer accepted the record.",
-                )
-                promoted_fields.append(field)
-            project_record_assertions(target)
-            target["metadata_reviewed_at"] = iso_now()
         target["review_disposition"] = disposition
         target["accepted"] = disposition == "accepted"
         target["rejected"] = disposition == "rejected"
@@ -547,11 +525,6 @@ class ReviewActionsMixin:
         _mark_human_touch(target, ["__review__"])
         target["record_revision"] = current_revision + 1
         build = self._rewrite_targeted_record(build_id, target, previous_record, validate_record=False)
-        if promoted_fields:
-            self._persist_review_audit_bindings(
-                build_id,
-                {record_id: promoted_fields},
-            )
         counts, next_record = self.repo.review_queue_summary(build_id, record_id, review_queue)
         return {"applied": True, "blocked": False, "record": _decorate_review_state(target), "next_record": next_record, "build": build, "queue_counts": counts}
 
@@ -562,6 +535,13 @@ class ReviewActionsMixin:
 
     @_serialize_record_mutation
     def bulk_disposition(self, build_id: str, disposition: str, reason: str = "", needs_review: bool | None = None, query: str = "", filter_disposition: str | None = None, review_queue: str | None = None, record_ids: list[str] | None = None) -> dict[str, Any]:
+        """Apply one disposition to a selected set of Records.
+
+        Like the single-record paths, bulk acceptance decides the Records, not
+        their fields: no model value is confirmed by a bulk disposition (R12 /
+        owner decision A3, audit C29). Rows blocked by source or metadata work
+        are counted and skipped, never confirmed.
+        """
         self._assert_human_review_available(build_id, structural=False)
         if disposition not in {"pending", "accepted", "rejected"}:
             raise ValueError("Unsupported review disposition.")
@@ -573,13 +553,11 @@ class ReviewActionsMixin:
         # the counters describe the attempt that commits.
         counters = {"changed": 0, "blocked_metadata": 0}
         blocked_record_ids: list[str] = []
-        promoted_by_record: dict[str, list[str]] = {}
 
         def apply_disposition(rows: list[dict[str, Any]]) -> None:
             counters["changed"] = 0
             counters["blocked_metadata"] = 0
             blocked_record_ids.clear()
-            promoted_by_record.clear()
             for record in rows:
                 if selected_ids and str(record.get("record_id") or "") not in selected_ids:
                     continue
@@ -600,24 +578,6 @@ class ReviewActionsMixin:
                         blocked_record_ids.append(str(record.get("record_id") or ""))
                     continue
                 current_revision = int(record.get("record_revision") or 1)
-                if disposition == "accepted":
-                    schema = self._schema_for(build_id)
-                    migrate_record_assertions(record, schema)
-                    promoted_fields: list[str] = []
-                    for field in schema.review_fields():
-                        assertion = current_assertion_by_name(record, field)
-                        if assertion is None or assertion.derivation_method != "model" or assertion.authority_status != "unreviewed":
-                            continue
-                        confirm_assertion(
-                            record,
-                            assertion,
-                            reason="Confirmed when the reviewer accepted the record.",
-                        )
-                        promoted_fields.append(field)
-                    project_record_assertions(record)
-                    if promoted_fields:
-                        promoted_by_record[str(record.get("record_id") or "")] = promoted_fields
-                    record["metadata_reviewed_at"] = iso_now()
                 record["review_disposition"] = disposition
                 record["accepted"] = disposition == "accepted"
                 record["rejected"] = disposition == "rejected"
@@ -635,9 +595,37 @@ class ReviewActionsMixin:
                 counters["changed"] += 1
 
         self._bounded_review_delta(build_id, apply_disposition)
-        self._persist_review_audit_bindings(build_id, promoted_by_record)
         persisted = self.repo.load_records(build_id)
         return {"changed": counters["changed"], "disposition": disposition, "blocked_metadata": counters["blocked_metadata"], "blocked_record_ids": blocked_record_ids, "queue_counts": _queue_counts(persisted)}
+
+
+    def _restamp_bulk_snapshot(self, build_id: str, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Re-stamp a restored bulk snapshot so no revision number is reused.
+
+        Bulk undo/redo restores whole record sets captured before a bulk action.
+        An intervening single edit may already have advanced some of those
+        Records past the snapshot's numbers, so handing the snapshot's revisions
+        back would let a later edit reuse a number already assigned to different
+        content. Every restored Record whose content differs from the live one
+        therefore receives a fresh revision (live revision + 1), exactly like the
+        single-record undo path. A Record whose content already matches keeps its
+        revision, so repeating a true no-op creates no phantom version. Records
+        absent from the live set keep their snapshot revision: that number
+        identified exactly this content when it was captured.
+        """
+        live = {
+            str(record.get("record_id") or ""): record
+            for record in self.repo.load_records(build_id)
+        }
+        restored: list[dict[str, Any]] = []
+        for record in records:
+            copied = dict(record)
+            current = live.get(str(copied.get("record_id") or ""))
+            if current is not None:
+                if json.dumps(copied, sort_keys=True, default=str) != json.dumps(current, sort_keys=True, default=str):
+                    copied["record_revision"] = int(current.get("record_revision") or 1) + 1
+            restored.append(copied)
+        return restored
 
 
     @_serialize_record_mutation
@@ -658,7 +646,8 @@ class ReviewActionsMixin:
                 "created_at": iso_now(),
             })
             restored = json.loads(json.dumps(entry["previous_record"]))
-            restored["record_revision"] = int(current.get("record_revision") or 1) + 1
+            if json.dumps(restored, sort_keys=True, default=str) != json.dumps(current, sort_keys=True, default=str):
+                restored["record_revision"] = int(current.get("record_revision") or 1) + 1
             self._rewrite_targeted_record(build_id, restored, current)
             self.repo.save_checkpoint(build_id, "review_history", {"undo": undo, "redo": redo[-40:]})
             self._invalidate_metadata_exemplar_projection(
@@ -673,7 +662,7 @@ class ReviewActionsMixin:
             "created_at": iso_now(), "records": json.loads(json.dumps(current)),
             "source_units": json.loads(json.dumps(self.repo.load_source_units(build_id))),
         })
-        records = entry["records"]
+        records = self._restamp_bulk_snapshot(build_id, entry["records"])
         if isinstance(entry.get("source_units"), list):
             self.repo.save_source_units(build_id, json.loads(json.dumps(entry["source_units"])))
         self._rewrite_and_validate(build_id, records)
@@ -703,7 +692,8 @@ class ReviewActionsMixin:
                 "created_at": iso_now(),
             })
             restored = json.loads(json.dumps(entry["previous_record"]))
-            restored["record_revision"] = int(current.get("record_revision") or 1) + 1
+            if json.dumps(restored, sort_keys=True, default=str) != json.dumps(current, sort_keys=True, default=str):
+                restored["record_revision"] = int(current.get("record_revision") or 1) + 1
             self._rewrite_targeted_record(build_id, restored, current)
             self.repo.save_checkpoint(build_id, "review_history", {"undo": undo[-40:], "redo": redo})
             self._invalidate_metadata_exemplar_projection(
@@ -718,7 +708,7 @@ class ReviewActionsMixin:
             "created_at": iso_now(), "records": json.loads(json.dumps(current)),
             "source_units": json.loads(json.dumps(self.repo.load_source_units(build_id))),
         })
-        records = entry["records"]
+        records = self._restamp_bulk_snapshot(build_id, entry["records"])
         if isinstance(entry.get("source_units"), list):
             self.repo.save_source_units(build_id, json.loads(json.dumps(entry["source_units"])))
         self._rewrite_and_validate(build_id, records)
@@ -911,6 +901,7 @@ class ReviewActionsMixin:
                     key,
                     schema=schema,
                     prior=prior_assertion,
+                    actor=HUMAN_DECISION_ACTOR,
                     reason="Reviewer confirmed that no supported value applies to this record.",
                 )
                 project_record_assertions(target)
@@ -951,6 +942,7 @@ class ReviewActionsMixin:
                     confirm_assertion(
                         target,
                         prior_assertion,
+                        actor=HUMAN_DECISION_ACTOR,
                         reason="Confirmed during record review.",
                     )
                 else:
@@ -967,6 +959,7 @@ class ReviewActionsMixin:
                         schema=schema,
                         supersedes=prior_assertion,
                         override=bool(is_manifest_override or overrides_existing_value),
+                        actor=HUMAN_DECISION_ACTOR,
                         reason=(
                             "Human record-level override of inherited document metadata."
                             if is_manifest_override
@@ -1102,6 +1095,7 @@ class ReviewActionsMixin:
                     confirm_assertion(
                         record,
                         prior_assertion,
+                        actor=HUMAN_DECISION_ACTOR,
                         reason="Confirmed through bulk record metadata editing.",
                     )
                 else:
@@ -1112,6 +1106,7 @@ class ReviewActionsMixin:
                         schema=schema,
                         supersedes=prior_assertion,
                         override=override,
+                        actor=HUMAN_DECISION_ACTOR,
                         reason="Applied through bulk record metadata editing.",
                         method="human_bulk_override" if override else "human_bulk",
                         evidence=_equivalent_evidence(prior_assertion, equivalence),
@@ -1218,7 +1213,7 @@ class ReviewActionsMixin:
                 partial(
                     _project_voice_assignment,
                     asset_id=asset_id, resolved=resolved, schema=schema,
-                    reviewer=reviewer, changed=changed,
+                    changed=changed,
                 ),
             )
             changed_records += changed[0]
@@ -1275,6 +1270,7 @@ class ReviewActionsMixin:
                 field,
                 schema=schema,
                 prior=prior_assertion,
+                actor=HUMAN_DECISION_ACTOR,
                 reason="Reviewer confirmed that no supported value applies to this record.",
             )
             project_record_assertions(target)
@@ -1669,7 +1665,7 @@ class ReviewActionsMixin:
         record_id: str,
         field: str,
         block_ids: list[str],
-        confidence: float = 1.0,
+        confidence: float | None = None,
         reason: str = "",
         expected_revision: int | None = None,
         source_kind: str = "source_span",
@@ -1710,7 +1706,9 @@ class ReviewActionsMixin:
         if unique_ids or external_ids or knowledge:
             entry: dict[str, Any] = {
                 "block_ids": unique_ids,
-                "confidence": max(0.0, min(1.0, float(confidence))),
+                # D06: an unscored evidence binding stays unscored (None);
+                # the old default fabricated full confidence for every patch.
+                "confidence": None if confidence is None else max(0.0, min(1.0, float(confidence))),
                 "reason": str(reason or ("Reviewer's own knowledge; no source span cited." if knowledge else "Human-reviewed evidence binding.")),
                 "reviewed_by": "human",
                 "reviewed_at": iso_now(),

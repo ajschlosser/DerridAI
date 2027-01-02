@@ -39,6 +39,32 @@ from app.derridai_ledger import iter_jsonl_zst
 from app.field_assertions import create_model_assertion, reset_fields_for_evaluation
 
 
+def _strip_primary_text_assertion(record: dict) -> None:
+    """Reduce a Record to the legacy field state the legacy-repair fixtures describe.
+
+    The repository migrates on save and load, so a fixture Record already
+    carries the materialized assertion for primary_text. The quarantine and
+    legacy-literal contracts operate on a field that still has a root value
+    plus compatibility status and no assertion; remove the materialized
+    selection before editing the root, so the edit expresses a genuine legacy
+    state rather than a root projection the existing selection overrides
+    (cELF remediation R11: the selected assertion is authoritative).
+    """
+    assertions = record.get("field_assertions")
+    if not isinstance(assertions, dict):
+        return
+    stale = {
+        str(field_id)
+        for field_id, items in assertions.items()
+        if any(
+            isinstance(item, dict) and item.get("field_name") == "primary_text"
+            for item in (items if isinstance(items, list) else [])
+        )
+    }
+    for field_id in stale:
+        assertions.pop(field_id, None)
+
+
 def _install_publishable(repo: cb.PdfCorpusRepository):
     """Create an asset, a ready build, and one accepted record that can be published."""
     asset={"asset_id":"pdf-test","sha256":"source-sha","filename":"test.pdf","page_count":1,"block_count":1,"ocr_pages":0,"warnings":[],"metadata":{},"pages":[]}
@@ -269,7 +295,9 @@ def test_accept_unreviewed_publishes_suggestions_and_preserves_prior_decisions(t
     assert set(rows_out)=={"r1","r2"}
     assert rows_out["r1"]["publication_review_status"]=="reviewer_accepted"
     assert rows_out["r2"]["publication_review_status"]=="unreviewed_suggestion"
-    assert rows_out["r2"]["needs_review"] is False
+    # R14: needs_review is internal workflow state and no longer rides along
+    # with a public row; the declared marker is publication_review_status.
+    assert "needs_review" not in rows_out["r2"]
     accepted=[
         assertion for bucket in rows_out["r2"]["field_assertions"].values() for assertion in bucket
         if assertion.get("legacy_metadata", {}).get("autonomous_decision")
@@ -726,6 +754,7 @@ def test_accept_unreviewed_publishes_invalid_primary_text_candidate_without_rewr
     build = _install_publishable(repo)
     build_id = build["build_id"]
     stored = repo.load_records(build_id)
+    _strip_primary_text_assertion(stored[0])
     stored[0]["primary_text"] = "false"
     stored[0]["accepted"] = False
     stored[0]["review_disposition"] = "pending"
@@ -766,6 +795,7 @@ def test_accept_unreviewed_repairs_legacy_human_confirmed_primary_text_literal(t
     build = _install_publishable(repo)
     build_id = build["build_id"]
     stored = repo.load_records(build_id)
+    _strip_primary_text_assertion(stored[0])
     stored[0]["primary_text"] = "false"
     stored[0]["metadata_field_status"]["primary_text"] = {
         "status": "human_confirmed",
@@ -805,6 +835,7 @@ def test_accept_unreviewed_does_not_guess_ambiguous_reviewed_boolean(tmp_path: P
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
     build = _install_publishable(repo)
     stored = repo.load_records(build["build_id"])
+    _strip_primary_text_assertion(stored[0])
     stored[0]["primary_text"] = "probably"
     stored[0]["metadata_field_status"]["primary_text"] = {
         "status": "human_confirmed",

@@ -100,9 +100,18 @@ def test_agreeing_precedents_prefill_the_value_with_the_matching_span_as_evidenc
     assert record["discourse_role"] == ROLE_A
     assertion = current_assertion_by_name(record, "discourse_role")
     assert assertion.derivation_method == "derridai:memory" and assertion.authority_status == "unreviewed"
-    assert assertion.confidence <= 0.9 and "mex-0" in assertion.reason
+    # Similarity is a retrieval diagnostic, not confidence: neither the
+    # assertion nor its evidence carries a score, and the real diagnostics
+    # travel with the assertion (cELF remediation R30, ruling A5).
+    assert assertion.confidence is None and "mex-0" in assertion.reason
     evidence = record["metadata_evidence"]["discourse_role"]
     assert evidence["block_ids"] == ["b1"] and evidence["reviewed_by"] == "memory"
+    assert evidence["confidence"] is None
+    diagnostics = (assertion.legacy_metadata or {})["memory_prefill"]
+    assert diagnostics["support"] == 2
+    assert diagnostics["similarity"] == round((1 / 1.05 + 1 / 1.07) / 2, 6)
+    assert diagnostics["similarity_threshold"] >= mp.OBVIOUS_SIMILARITY
+    assert diagnostics["conflict_margin"] == mp.CONFLICT_MARGIN
 
 
 def test_one_precedent_or_a_rival_value_is_only_a_hint():
