@@ -25,12 +25,28 @@ This list intentionally contains the larger/manual work deferred from the
 low-impact WCAG sweep. Do not claim complete WCAG 2.2 AA conformance until
 these items are closed or an applicable WCAG exception is documented.
 
-## P1 — 2.5.7 Dragging Movements
+## P1 — 2.5.7 Dragging Movements (closed 2027-01-02 PST)
 
-- Add a non-drag way to create document layout regions in
-  DocumentStructureConfigurator.vue and DocumentLayoutRegionLayer.vue.
-- Existing regions already support keyboard move/resize; creation still
-  depends on drag-to-draw.
+Closed by commit `63c021160`:
+
+- `DocumentStructureConfigurator.vue` gains an "Add region" button —
+  default footprint (the infobox preset size), edge-clamped and stepped
+  down for each existing non-main region, created through the existing
+  `regionFromRect`/`fullPageMain` path, selected on creation, and
+  announced through a `role="status"` paragraph that later structural
+  changes retire so the count never goes stale. Disabled at the region
+  limit and when the configurator is disabled.
+- `DocumentLayoutRegionLayer.vue` treats a press-and-release in drawing
+  mode that never travels beyond the existing 0.03 drag threshold as a
+  click: it places a default-sized region centered on the press point.
+  Drag-to-draw remains available as an additional affordance; keyboard
+  move/resize were already in place for refining regions.
+- Coverage: `web/tests/frontend/document-layout-region-creation.test.ts`
+  (9 tests — creation without any drag, focusable control with live
+  status announcement, limit/disabled gating, drag-path regression,
+  click-to-place geometry, threshold semantics, drawing-mode gate,
+  keyboard move/resize/delete regression). User-facing strings added to
+  en-US and fr-CA; the web-side defaults artifact regenerated.
 
 ## P1 — 2.4.11 Focus Not Obscured (Minimum)
 
