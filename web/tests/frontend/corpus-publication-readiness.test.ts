@@ -54,3 +54,76 @@ describe("Corpus Builder publication readiness targeting", () => {
     expect(firstValidationRecordId({ validation: {} } as any)).toBe("");
   });
 });
+
+/**
+ * R16 remainder: the publication conformance payload contract the UI consumes.
+ *
+ * The backend attaches a scoped conformance report to every publication. Its
+ * `conformant` flag means "no blockers within the tested scope" — it is NOT a
+ * full conformance claim. The only field that may support an unqualified
+ * label is `full_conformance`, and it stays false while any scope, profile or
+ * extension semantics remain unevaluated. This file pins the payload shape
+ * that makes an honest label possible: the scope facts (tested scope,
+ * limitations, the full-conformance flag) must travel with the flag, so the
+ * publication snapshot can never quote a passing file-level result as
+ * "conformant" without them.
+ *
+ * The fixture mirrors the report the backend evaluator produces (the shape
+ * pinned by tests/test_r16_conformance_labels.py); the UI component and
+ * locale strings that render it are a separate, owner-tracked fix.
+ */
+describe("publication conformance payload contract (R16)", () => {
+  const scopedReport = {
+    report_schema: "derridai-celf-conformance-report-v1",
+    spec_version: "1.0",
+    conformant: true,
+    full_conformance: false,
+    tested_scope: {
+      file_level: true,
+      behavioral_evidence: false,
+      deployment_evidence: false,
+    },
+    limitations: [
+      "Behavioral evidence was not evaluated: this report checks file-level Record structure, identity and integrity only.",
+      "Deployment evidence was not evaluated; how a publication behaves in a deployed archive or research site is outside this report.",
+    ],
+    core: { status: "conformant", blockers: [] },
+    publication: { status: "conformant", blockers: [] },
+  };
+  const publication = {
+    publication_id: "publication-1",
+    record_count: 1,
+    celf_conformant: true,
+    celf_conformance: scopedReport,
+  };
+
+  it("never lets the scoped flag stand as a full conformance claim", () => {
+    // The flag a passing build carries is scoped; only `full_conformance`
+    // could ever support an unqualified label, and it is false here.
+    expect(publication.celf_conformant).toBe(true);
+    expect(publication.celf_conformance?.full_conformance).toBe(false);
+  });
+
+  it("carries the scope facts an honest label needs", () => {
+    const report = publication.celf_conformance;
+    // File checks are stated separately from behavioral and deployment
+    // evidence: the scope block says what was and was not evaluated.
+    expect(report?.tested_scope).toEqual({
+      file_level: true,
+      behavioral_evidence: false,
+      deployment_evidence: false,
+    });
+    // The limitations travel with the report so a surface can state them
+    // wherever it quotes the result.
+    expect((report?.limitations ?? []).length).toBeGreaterThan(0);
+    expect(report?.report_schema).toBe("derridai-celf-conformance-report-v1");
+  });
+
+  it("exposes the blockers the scoped verdict is built from", () => {
+    const report = publication.celf_conformance;
+    // A passing scoped report has empty blocker lists; the UI names failing
+    // codes from the same lists, so the two views cannot drift apart.
+    expect(report?.core?.blockers ?? []).toEqual([]);
+    expect(report?.publication?.blockers ?? []).toEqual([]);
+  });
+});

@@ -44,6 +44,18 @@ CorpusPublication. This evaluator tests Core and CorpusPublication at file
 level; the remaining profiles are reported ``not_evaluated`` with a matching
 limitation rather than silently dropped.
 
+Each *candidate conformance claim* — one per specification/profile/scope
+combination the system could assert — additionally gets an explicit reference
+JSON in the claim package (``build_conformance_claim_package``): what was
+tested, the per-rule outcomes, and the limitations that apply, with a
+documented lossless mapping back to the report. The full conformance claim is
+never made by the evaluator. It stays deferred until the proposed release
+commit carries a **signed** evidence package: the release disposition
+(``build_release_disposition`` / ``verify_release_disposition``) records that
+process. Signing is the owner's act, performed out of band — no code path here
+signs a disposition, and none can emit a full conformance claim from an
+unsigned or evidence-short package.
+
 Unknown extension terms (SPECIFICATION.md "Unknown extensions"): a Record field
 that no authoritative contract visible to the evaluator declares is preserved
 exactly as-is — never reinterpreted, never dropped — and reported as an
@@ -59,6 +71,9 @@ selection cannot be honored as declared earns no conformance label.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from typing import Any
 
 from .corpus.corpus_metadata import (
@@ -80,6 +95,35 @@ PUBLICATION_SCHEMA_VERSION = "derridai-corpus-jsonl-v1"
 
 CELF_SPECIFICATION_VERSION = "1.0"
 CONFORMANCE_REPORT_SCHEMA = "derridai-celf-conformance-report-v1"
+
+# The claim package is the explicit reference JSON for every candidate
+# conformance claim (R16 remainder): one entry per specification/profile/scope
+# combination the system could assert, plus the deferred full-conformance
+# claim. Schemas follow the repository's versioning convention (owner ruling
+# D23): a stable name plus a version that changes when the shape does.
+CONFORMANCE_CLAIM_PACKAGE_SCHEMA = "derridai-celf-claim-package-v1"
+RELEASE_DISPOSITION_SCHEMA = "derridai-release-disposition-v1"
+RELEASE_DISPOSITION_VERIFICATION_SCHEMA = "derridai-release-disposition-verification-v1"
+
+# Candidate-claim vocabulary shared by every surface that reports scope facts
+# (evaluator, CLI run manifest, site projection, docs).
+FILE_LEVEL_SCOPE = "file-level"
+FULL_CONFORMANCE_CLAIM_ID = "full-conformance"
+CLAIM_STATUS_EVIDENCED = "evidenced"
+CLAIM_STATUS_NON_CONFORMANT = "non_conformant"
+CLAIM_STATUS_NOT_EVALUATED = "not_evaluated"
+CLAIM_STATUS_DEFERRED = "deferred"
+CANDIDATE_CLAIM_STATUSES = (
+    CLAIM_STATUS_EVIDENCED,
+    CLAIM_STATUS_NON_CONFORMANT,
+    CLAIM_STATUS_NOT_EVALUATED,
+    CLAIM_STATUS_DEFERRED,
+)
+
+
+def candidate_claim_id(profile: str, scope: str = FILE_LEVEL_SCOPE) -> str:
+    """The stable identifier of one candidate claim: specification profile + scope."""
+    return f"{profile}:{scope}"
 
 # Owner ruling D05 (2027-01-02): the target profile set. Claims stay
 # evidence-backed; the set fixes what may be *reported*, not what is claimed
@@ -497,3 +541,440 @@ def conformance_failure_summary(report: Any) -> str:
             "evaluated."
         )
     return f"{preview}.{scope_note}"
+
+
+# --- The claim package: an explicit reference JSON for every candidate claim ---
+
+
+def canonical_json_bytes(payload: Any) -> bytes:
+    """The canonical byte representation every package digest binds to.
+
+    Deterministic serialization (sorted keys, fixed separators, UTF-8) so an
+    owner signing a package and a verifier recomputing the digest always agree
+    on the exact bytes, independent of dictionary insertion order.
+    """
+    return json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+
+def labelled_sha256_digest(payload: Any, *, scope: str, representation: str) -> dict[str, str]:
+    """A labelled digest in the same vocabulary as the publication manifest (R15).
+
+    Labeling by algorithm, scope and representation lets a consumer verify
+    exactly the bytes it holds; the ``hex`` value is the SHA-256 of the
+    payload's canonical JSON bytes.
+    """
+    return {
+        "algorithm": "sha256",
+        "scope": scope,
+        "representation": representation,
+        "hex": hashlib.sha256(canonical_json_bytes(payload)).hexdigest(),
+    }
+
+
+def _permitted_file_level_statement(profile_label: str, status: str) -> str:
+    """The only wording a surface may use for a file-level profile claim.
+
+    The statement always names the tested scope, so a passing label can never
+    be quoted as an unqualified conformance claim (R16's core lesson).
+    """
+    if status == CLAIM_STATUS_EVIDENCED:
+        return (
+            f"File-level conformance verified for the {profile_label} profile "
+            "within the tested scope; behavioral and deployment evidence were "
+            "not evaluated."
+        )
+    return (
+        f"File-level checks did not pass for the {profile_label} profile; the "
+        "per-rule outcomes and blockers name what failed."
+    )
+
+
+def build_conformance_claim_package(report: dict[str, Any]) -> dict[str, Any]:
+    """Build the explicit reference JSON package for every candidate claim.
+
+    A candidate conformance claim is one specification/profile/scope
+    combination the system could assert. For each, the package states what was
+    tested, the per-rule outcomes, and the limitations that apply — the
+    "explicit reference JSON output" R16's remainder requires. The package
+    also embeds the scoped conformance report it was built from, so the
+    mapping from package to report is lossless by construction: every fact in
+    the report travels with the package, and each candidate-claim entry is a
+    documented projection of it (see ``lossless_mapping``).
+
+    The full-conformance candidate claim is always ``deferred`` here: the
+    file-level evaluator's scope is never complete, and a full claim stays
+    deferred until the proposed release commit carries a signed release
+    disposition over the package (see ``build_release_disposition``). This
+    function never produces a full conformance claim.
+    """
+    if not isinstance(report, dict) or report.get("report_schema") != CONFORMANCE_REPORT_SCHEMA:
+        raise ValueError(
+            "A conformance claim package can only be built from a scoped "
+            "conformance report (derridai-celf-conformance-report-v1)."
+        )
+    profiles_section = report.get("profiles")
+    if not isinstance(profiles_section, dict):
+        raise ValueError("The conformance report carries no profile section.")
+    rules = report.get("rules") if isinstance(report.get("rules"), list) else []
+    spec_version = str(report.get("spec_version") or "")
+
+    candidate_claims: list[dict[str, Any]] = []
+    for profile_name in CELF_PROFILES:
+        entry = profiles_section.get(profile_name)
+        entry = entry if isinstance(entry, dict) else {}
+        label = str(entry.get("label") or CELF_PROFILE_LABELS.get(profile_name, profile_name))
+        tested = bool(entry.get("tested"))
+        profile_rules = [
+            {
+                "code": str(rule.get("code") or ""),
+                "outcome": str(rule.get("outcome") or ""),
+            }
+            for rule in rules
+            if isinstance(rule, dict) and rule.get("profile") == profile_name
+        ]
+        if not tested:
+            status = CLAIM_STATUS_NOT_EVALUATED
+            statement: str | None = None
+            reason = f"The {label} profile was not evaluated by this report."
+        else:
+            # Fail safe: anything that is not an explicit file-level pass maps
+            # to non_conformant, so an unknown status can never read as a pass.
+            passed = entry.get("status") == "conformant"
+            status = CLAIM_STATUS_EVIDENCED if passed else CLAIM_STATUS_NON_CONFORMANT
+            statement = _permitted_file_level_statement(label, status)
+            reason = None
+        candidate_claims.append(
+            {
+                "claim_id": candidate_claim_id(profile_name),
+                "specification_version": spec_version,
+                "profile": profile_name,
+                "profile_label": label,
+                "scope": FILE_LEVEL_SCOPE,
+                "status": status,
+                "permitted_statement": statement,
+                "reason": reason,
+                # File checks are stated separately from behavioral and
+                # deployment evidence: the scope block is quoted verbatim from
+                # the report, never inferred from the verdict.
+                "tested_scope": report.get("tested_scope"),
+                "contract_versions": report.get("contract_versions"),
+                "rule_outcomes": profile_rules,
+                "limitations": report.get("limitations"),
+            }
+        )
+
+    candidate_claims.append(
+        {
+            "claim_id": FULL_CONFORMANCE_CLAIM_ID,
+            "specification_version": spec_version,
+            "profile": None,
+            "scope": FILE_LEVEL_SCOPE,
+            "status": CLAIM_STATUS_DEFERRED,
+            # No permitted statement exists for a deferred claim: the system
+            # never speaks it, signed or not, until the release process
+            # produces the evidence and the owner's decision.
+            "permitted_statement": None,
+            "reason": (
+                "A full conformance claim is deferred until the proposed release "
+                "commit carries a signed release disposition over this package. "
+                "Signing is the owner's act; no DerridAI code path signs a "
+                "disposition or emits a full conformance claim."
+            ),
+            "becomes_available_when": (
+                "The proposed release commit carries a release disposition "
+                "verified by verify_release_disposition: the disposition binds "
+                "this exact package, the owner's signature is fully recorded, "
+                "and the package's evidence supports the claim."
+            ),
+            "report_full_conformance": bool(report.get("full_conformance")),
+            "tested_scope": report.get("tested_scope"),
+            "contract_versions": report.get("contract_versions"),
+            "limitations": report.get("limitations"),
+        }
+    )
+
+    return {
+        "schema": CONFORMANCE_CLAIM_PACKAGE_SCHEMA,
+        "specification": {"id": "celf", "version": spec_version},
+        "reference_report": report,
+        "candidate_claims": candidate_claims,
+        "lossless_mapping": {
+            "description": (
+                "Every candidate claim is a projection of the embedded "
+                "reference report, and the report is embedded verbatim, so the "
+                "mapping is lossless: nothing in the report is dropped, and "
+                "blocker instance details stay inspectable in the embedded "
+                "report's core/publication blocker lists."
+            ),
+            "claim_status_source": "report.profiles[profile] (tested + status)",
+            "rule_outcomes_source": "report.rules filtered by profile",
+            "tested_scope_source": "report.tested_scope (verbatim)",
+            "contract_versions_source": "report.contract_versions (verbatim)",
+            "limitations_source": "report.limitations (verbatim, attached to every claim)",
+            "reference_report_digest": labelled_sha256_digest(
+                report,
+                scope="conformance_report",
+                representation="canonical-json",
+            ),
+        },
+    }
+
+
+# --- Signed release disposition: the mechanism, not the signature -----------
+
+
+# A git object id as full lowercase hex: 40 characters (SHA-1) or 64 (SHA-256).
+_COMMIT_REFERENCE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+
+def _check_publication_identity(identity: Any) -> dict[str, Any] | None:
+    """Validate and normalize a durable publication identity reference (D16).
+
+    The disposition must respect the durable publication identity from wave 5
+    (corpus_id + publication_id + publication_version); it never invents a new
+    identity scheme. ``None`` is allowed — a disposition can be proposed before
+    a publication exists — but a partially filled identity is refused.
+    """
+    if identity is None:
+        return None
+    if not isinstance(identity, dict):
+        raise ValueError("A publication identity reference must be an object or null.")
+    corpus_id = str(identity.get("corpus_id") or "").strip()
+    publication_id = str(identity.get("publication_id") or "").strip()
+    version = identity.get("publication_version")
+    if not corpus_id or not publication_id:
+        raise ValueError(
+            "A publication identity reference requires corpus_id and publication_id "
+            "(owner ruling D16)."
+        )
+    if not isinstance(version, int) or isinstance(version, bool) or version < 1:
+        raise ValueError(
+            "A publication identity reference requires a positive integer "
+            "publication_version (owner ruling D16)."
+        )
+    return {
+        "corpus_id": corpus_id,
+        "publication_id": publication_id,
+        "publication_version": version,
+    }
+
+
+def build_release_disposition(
+    *,
+    proposed_release_commit: str,
+    claim_package: dict[str, Any],
+    publication_identity: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the UNSIGNED release-disposition record for a proposed release commit.
+
+    This is the mechanism by which a proposed release commit's evidence package
+    becomes signed and the full conformance claim becomes available — but the
+    signing itself is the owner's act, performed out of band. This function
+    never signs, and no code path in this module can mark a disposition
+    signed: the record starts at ``state: "unsigned"``, and the owner's
+    signature enters the record only through the owner's own tooling (the
+    procedure is documented in docs/CONFORMANCE_REPORTING.md).
+
+    The signature form is an owner decision; the record carries whatever form
+    the owner declares, and cryptographic verification is delegated to that
+    form's tooling. What this module guarantees is the binding: the record
+    names the exact package bytes (by canonical-JSON SHA-256 digest) that the
+    owner's signature must cover.
+    """
+    commit = str(proposed_release_commit or "").strip()
+    if not _COMMIT_REFERENCE.fullmatch(commit):
+        raise ValueError(
+            "A release disposition must name the proposed release commit as a "
+            "full lowercase hex Git object id (40 or 64 characters)."
+        )
+    if (
+        not isinstance(claim_package, dict)
+        or claim_package.get("schema") != CONFORMANCE_CLAIM_PACKAGE_SCHEMA
+    ):
+        raise ValueError(
+            "A release disposition binds a conformance claim package "
+            "(derridai-celf-claim-package-v1)."
+        )
+    identity = _check_publication_identity(publication_identity)
+    return {
+        "schema": RELEASE_DISPOSITION_SCHEMA,
+        "proposed_release_commit": commit,
+        "claim_package_digest": labelled_sha256_digest(
+            claim_package,
+            scope="claim_package",
+            representation="canonical-json",
+        ),
+        "publication_identity": identity,
+        "signature": {
+            "state": "unsigned",
+            # All owner-declared fields stay null until the owner's out-of-band
+            # signing act; nothing in this codebase fills them in.
+            "form": None,
+            "value": None,
+            "signed_by": None,
+            "signed_at": None,
+        },
+        "limitations": [
+            "Signing is the owner's act, performed out of band: no DerridAI code "
+            "path signs a disposition, and none can emit a full conformance claim.",
+            "This module verifies that a disposition binds to a specific claim "
+            "package; cryptographic verification of the signature value belongs "
+            "to the owner-declared signature form's tooling and is delegated to "
+            "it, never fabricated here.",
+        ],
+    }
+
+
+def verify_release_disposition(
+    disposition: dict[str, Any],
+    claim_package: dict[str, Any],
+) -> dict[str, Any]:
+    """Verify that a release disposition binds to the claim package it names.
+
+    The verification is structural and honest about its limits. It checks that
+    the disposition is well-formed, names the proposed release commit as a Git
+    object id, binds to the exact claim package provided (digest match over the
+    canonical bytes), declares a durable publication identity when it carries
+    one, and records a complete owner signature (form, value, signer) when it
+    claims to be signed. It does NOT and cannot cryptographically verify an
+    unknown signature form — that verification belongs to the form's tooling,
+    and the result says so instead of implying more.
+
+    ``full_conformance_claim_available`` is true only when the binding is
+    verified, the owner's signature is fully recorded, AND the package's own
+    evidence supports a full claim (the embedded report's ``full_conformance``
+    is true and no candidate claim is non-conformant). A signature over a
+    package whose evidence does not support the claim never opens the gate: a
+    label must not exceed its evidence, signed or not. The flag states the
+    disposition's state; the claim itself remains the owner's act.
+    """
+    checks: dict[str, Any] = {}
+    reasons: list[str] = []
+
+    disposition_ok = (
+        isinstance(disposition, dict) and disposition.get("schema") == RELEASE_DISPOSITION_SCHEMA
+    )
+    checks["disposition_schema_valid"] = disposition_ok
+    if not disposition_ok:
+        reasons.append("The disposition record is missing or carries the wrong schema.")
+
+    commit = str(disposition.get("proposed_release_commit") or "") if disposition_ok else ""
+    checks["commit_reference_well_formed"] = bool(_COMMIT_REFERENCE.fullmatch(commit))
+    if not checks["commit_reference_well_formed"]:
+        reasons.append(
+            "The proposed release commit is not a full lowercase hex Git object id."
+        )
+
+    package_ok = (
+        isinstance(claim_package, dict)
+        and claim_package.get("schema") == CONFORMANCE_CLAIM_PACKAGE_SCHEMA
+    )
+    checks["claim_package_well_formed"] = package_ok
+    if not package_ok:
+        reasons.append("The claim package is missing or carries the wrong schema.")
+
+    digest_ok = False
+    if disposition_ok and package_ok:
+        recorded = disposition.get("claim_package_digest")
+        recomputed = labelled_sha256_digest(
+            claim_package,
+            scope="claim_package",
+            representation="canonical-json",
+        )
+        digest_ok = isinstance(recorded, dict) and recorded == recomputed
+    checks["claim_package_digest_matches"] = digest_ok
+    if package_ok and not digest_ok:
+        reasons.append(
+            "The recorded package digest does not match the claim package "
+            "provided; the disposition does not bind to this package."
+        )
+
+    signature = disposition.get("signature") if disposition_ok else None
+    signature = signature if isinstance(signature, dict) else {}
+    state = str(signature.get("state") or "unsigned")
+    checks["signature_state_recorded"] = state in {"unsigned", "signed"}
+    if not checks["signature_state_recorded"]:
+        reasons.append("The disposition's signature state is not a recognized value.")
+    signed = state == "signed"
+    form_ok = bool(str(signature.get("form") or "").strip())
+    value_ok = bool(str(signature.get("value") or "").strip())
+    signer_ok = bool(str(signature.get("signed_by") or "").strip())
+    checks["signature_form_declared"] = form_ok
+    checks["signature_value_present"] = value_ok
+    checks["signer_declared"] = signer_ok
+    if signed and not (form_ok and value_ok and signer_ok):
+        reasons.append(
+            "The disposition is marked signed but the signature form, value or "
+            "signer is missing; signing is the owner's act and must be recorded "
+            "in full."
+        )
+
+    identity = disposition.get("publication_identity") if disposition_ok else None
+    identity_ok = True
+    if identity is not None:
+        try:
+            _check_publication_identity(identity)
+        except ValueError as exc:
+            identity_ok = False
+            reasons.append(str(exc))
+    checks["publication_identity_consistent"] = identity_ok
+
+    binding_verified = bool(
+        disposition_ok
+        and checks["commit_reference_well_formed"]
+        and package_ok
+        and digest_ok
+        and checks["signature_state_recorded"]
+        and identity_ok
+    )
+
+    evidence_supports = False
+    if package_ok:
+        embedded = claim_package.get("reference_report")
+        claims = claim_package.get("candidate_claims")
+        if isinstance(embedded, dict):
+            has_failed_claim = any(
+                isinstance(claim, dict) and claim.get("status") == CLAIM_STATUS_NON_CONFORMANT
+                for claim in (claims if isinstance(claims, list) else [])
+            )
+            evidence_supports = bool(embedded.get("full_conformance")) and not has_failed_claim
+    checks["evidence_supports_full_claim"] = evidence_supports
+
+    claim_available = bool(
+        binding_verified
+        and signed
+        and form_ok
+        and value_ok
+        and signer_ok
+        and evidence_supports
+    )
+    if binding_verified and not signed:
+        reasons.append(
+            "The disposition binds to this package but is unsigned: the full "
+            "conformance claim stays deferred until the owner signs out of band."
+        )
+    if signed and binding_verified and not evidence_supports:
+        reasons.append(
+            "The package's evidence does not support a full conformance claim; a "
+            "signature cannot make a label exceed its evidence."
+        )
+
+    return {
+        "schema": RELEASE_DISPOSITION_VERIFICATION_SCHEMA,
+        # "valid" means the record is well-formed and binds to this package;
+        # it says nothing about the signature state or the evidence.
+        "valid": binding_verified,
+        "signed": signed,
+        "binding_verified": binding_verified,
+        "evidence_supports_full_claim": evidence_supports,
+        # A statement about the disposition's state, never a claim itself: the
+        # full conformance claim remains the owner's act, citing this record.
+        "full_conformance_claim_available": claim_available,
+        "checks": checks,
+        "reasons": reasons,
+    }

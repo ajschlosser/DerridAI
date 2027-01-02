@@ -35,7 +35,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from .celf_conformance import CELF_SPECIFICATION_VERSION
+from .celf_conformance import (
+    CELF_PROFILE_LABELS,
+    CELF_PROFILES,
+    CELF_SPECIFICATION_VERSION,
+    CLAIM_STATUS_DEFERRED,
+    CLAIM_STATUS_EVIDENCED,
+    CLAIM_STATUS_NON_CONFORMANT,
+    CLAIM_STATUS_NOT_EVALUATED,
+    FILE_LEVEL_SCOPE,
+    FULL_CONFORMANCE_CLAIM_ID,
+    candidate_claim_id,
+)
 from .corpus.corpus_publication import (
     serialize_public_record,
     validate_publication_record,
@@ -278,6 +289,55 @@ def _transformers_inline_source() -> str:
     return f"globalThis.{TRANSFORMERS_GLOBAL}={_js_json(payload)};\n"
 
 
+def _site_candidate_claims(site_layer_conformance: dict[str, Any]) -> list[dict[str, Any]]:
+    """The candidate claims a static-site projection could support (R16 remainder).
+
+    A static site is a derivative projection (owner ruling D21), not a release.
+    Its file-level layer checks the Core and CorpusPublication profiles only, so
+    those two claims can be evidenced from what the site actually carries; every
+    other D05 profile is reported not evaluated rather than silently dropped, and
+    the full conformance claim stays deferred. The site uses the same
+    candidate-claim vocabulary as the evaluator and CLI so the surfaces stay
+    comparable, but claims no more than a projection can prove.
+    """
+    core_evidenced = bool(site_layer_conformance.get("core_record"))
+    claims: list[dict[str, Any]] = []
+    for profile_name in CELF_PROFILES:
+        if profile_name == "core":
+            status = CLAIM_STATUS_EVIDENCED if core_evidenced else CLAIM_STATUS_NON_CONFORMANT
+        elif profile_name == "corpus_publication":
+            # Reached only after every selected record passed
+            # validate_publication_record, so the publication-profile check is
+            # genuinely satisfied for the published projection.
+            status = CLAIM_STATUS_EVIDENCED
+        else:
+            status = CLAIM_STATUS_NOT_EVALUATED
+        claims.append(
+            {
+                "claim_id": candidate_claim_id(profile_name),
+                "profile": profile_name,
+                "profile_label": CELF_PROFILE_LABELS[profile_name],
+                "scope": FILE_LEVEL_SCOPE,
+                "status": status,
+            }
+        )
+    claims.append(
+        {
+            "claim_id": FULL_CONFORMANCE_CLAIM_ID,
+            "profile": None,
+            "scope": FILE_LEVEL_SCOPE,
+            "status": CLAIM_STATUS_DEFERRED,
+            "reason": (
+                "A static site is a derivative projection, not a release "
+                "(owner ruling D21); the full conformance claim is deferred until "
+                "the proposed release commit carries a signed release disposition "
+                "over the canonical publication's claim package."
+            ),
+        }
+    )
+    return claims
+
+
 def build_site_bundle(
     *,
     store_name: str,
@@ -492,6 +552,14 @@ def build_site_bundle(
                     "outcome": "pass",
                 },
             ],
+            # R16 remainder: the site states, in the same candidate-claim
+            # vocabulary as the evaluator and CLI, which claims this projection
+            # could support. The site layer checks two profiles at file level;
+            # every other profile is not evaluated here, and the full claim is
+            # deferred — a static site is a derivative projection, never a
+            # release (owner ruling D21), so no signature over a site package
+            # could ever carry it.
+            "candidate_claims": _site_candidate_claims(site_layer_conformance),
             "limitations": [
                 "Static sites are derivative projections of a corpus, not "
                 "releases; no release-grade conformance is claimed.",

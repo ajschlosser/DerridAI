@@ -29,7 +29,10 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from .celf_conformance import conformance_failure_summary
+from .celf_conformance import (
+    build_conformance_claim_package,
+    conformance_failure_summary,
+)
 from .config import APP_VERSION
 from .corpus.corpus_run_config import CorpusRunConfigV2
 from .corpus_output_profiles import (
@@ -345,6 +348,7 @@ class HeadlessCorpusRunner:
         ).hexdigest()
         try:
             celf_conformance_report: dict[str, Any] | None = None
+            celf_claim_package: dict[str, Any] | None = None
             if profile == "celf":
                 published = repository.publication_path(publication_id)
                 atomic_copy(published, target)
@@ -366,6 +370,14 @@ class HeadlessCorpusRunner:
                 celf_conformance_report = (
                     recorded if isinstance(recorded, dict) else None
                 )
+                # R16 remainder: the CLI also emits the explicit reference JSON
+                # for every candidate conformance claim (the claim package),
+                # built from the same report. Another additive nullable key;
+                # when no report was recorded there is no package to build.
+                if celf_conformance_report is not None:
+                    celf_claim_package = build_conformance_claim_package(
+                        celf_conformance_report
+                    )
             else:
                 from .corpus.corpus_publication import publishable_records
 
@@ -404,6 +416,7 @@ class HeadlessCorpusRunner:
                         "content_sha256": content_sha256,
                         "celf_conformant": celf_conformant,
                         "celf_conformance": celf_conformance_report,
+                        "celf_claim_package": celf_claim_package,
                     },
                 },
             )

@@ -82,6 +82,8 @@ This means an answer can be audited backward from a generated claim to its suppo
 
 See [SPECIFICATION.md](SPECIFICATION.md) for the normative cELF 1.0 specification.
 
+Conformance labels never exceed their evidence: the evaluator reports the tested scope, contract versions, per-rule outcomes and limitations on every surface, and a full conformance claim stays deferred until the proposed release commit carries a signed evidence package — signing is the owner's act. See [Conformance reporting](docs/CONFORMANCE_REPORTING.md).
+
 ## Architecture
 
 DerridAI's top-level dependency and authority boundaries are:
@@ -389,6 +391,7 @@ Start with the documents describing current behavior:
 - [User Guide](docs/USER_GUIDE.md) — feature and workflow reference
 - [Architecture](docs/ARCHITECTURE.md) — runtime boundaries, authority, persistence, and data flow
 - [cELF 1.0 specification](SPECIFICATION.md) — normative information model and conformance requirements
+- [Conformance reporting](docs/CONFORMANCE_REPORTING.md) — how conformance labels, claim packages and release dispositions stay within their evidence
 - [Project context](docs/PROJECT_CONTEXT.md) — scholarly rationale and implemented-versus-intended capabilities
 - [GraphQL](docs/GRAPHQL.md) — read-only cELF query façade
 - [Realtime](docs/REALTIME.md) — WebSocket notification protocol and resynchronization
