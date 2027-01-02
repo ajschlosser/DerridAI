@@ -3339,7 +3339,6 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         if metadata.get("author"):
             result["document_author"] = str(metadata["author"]).strip()
             result["document_author_source"] = metadata_method
-            result["document_author_confidence"] = 1.0
             result["document_author_assertion"] = {
                 "field": "document_author",
                 "value": result["document_author"],
