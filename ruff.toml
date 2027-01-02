@@ -32,16 +32,13 @@ ignore = [
 [lint.per-file-ignores]
 # SA-01: legacy compact statements. Keep the first gate focused on correctness;
 # reformat each module with its own reviewed change, not a business-logic rewrite.
-"api/app/chroma_store.py" = ["E701", "E702"]
-"api/app/corpus/corpus_builder.py" = ["E701", "E702"]
-"api/app/corpus/corpus_llm_helpers.py" = ["E701", "E702"]
+# Eight further modules were dropped from this list on 2027-01-02 after a
+# repo-faithful probe (same select/ignore, no per-file-ignores) confirmed they
+# carry zero E701/E702 sites, so their exemptions were no-ops: chroma_store,
+# corpus_builder, corpus_llm_helpers, corpus_review_state, corpus_enrichment_helpers,
+# corpus_build_lifecycle, corpus_enrichment_reruns, corpus_reviewer_helpers.
 "api/app/corpus/corpus_record_quality.py" = ["E701", "E702"]
-"api/app/corpus/corpus_review_state.py" = ["E701", "E702"]
-"api/app/corpus/corpus_enrichment_helpers.py" = ["E701", "E702"]
-"api/app/corpus/corpus_build_lifecycle.py" = ["E701", "E702"]
-"api/app/corpus/corpus_enrichment_reruns.py" = ["E701", "E702"]
 "api/app/corpus/corpus_review_actions.py" = ["E701", "E702"]
-"api/app/corpus/corpus_reviewer_helpers.py" = ["E701", "E702"]
 "api/app/corpus/corpus_segmentation_execution.py" = ["E701", "E702"]
 # Tests import the app after conftest sets storage paths, and keep some
 # compact statements from the same SA-01 pass. Bugbear/Bandit land on
