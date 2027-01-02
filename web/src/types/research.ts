@@ -142,6 +142,26 @@ export type ResearchClaimProvenance = {
   support_bindings: ResearchClaimSupportBinding[];
 };
 
+export type ResearchEvidenceWarnings = {
+  contract?: string;
+  narrow_evidence?: {
+    flagged?: boolean;
+    reason?: "concentration" | "single_source" | null;
+    citation_count?: number;
+    distinct_records?: number;
+    dominant_record_id?: string | null;
+    dominant_citations?: number | null;
+  } | null;
+  named_works?: {
+    flagged?: boolean;
+    unmatched?: string[];
+  } | null;
+  named_authors?: {
+    flagged?: boolean;
+    unmatched?: string[];
+  } | null;
+};
+
 export type ResearchResult = {
   research_thread?: Record<string, unknown> | null;
   prompt?: string;
@@ -151,6 +171,12 @@ export type ResearchResult = {
   model?: string;
   elapsed_seconds?: number;
   evidence?: ResearchResultEvidence[];
+  /**
+   * Flag-only evidence warnings computed when the answer was generated.
+   * Absent on answers saved before the contract exists: no flag is shown
+   * and nothing claims the answer was checked.
+   */
+  evidence_warnings?: ResearchEvidenceWarnings | null;
   stages?: Array<{ name?: string; seconds?: number; detail?: unknown }>;
   warnings?: string[];
   collections?: string[];

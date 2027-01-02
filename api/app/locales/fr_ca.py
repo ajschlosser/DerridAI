@@ -5190,6 +5190,15 @@ FR_CA: dict[str, str] = {'loading.loading': "Chargement…",
  'research.evidence_citations_help': 'Contrôlez la taille du paquet de preuves et la liaison déterministe aux sources.',
  'research.evidence_list': 'Liste des preuves',
  'research.evidence_passage': 'Passage de preuve',
+ 'research.evidence_warnings_title': 'Avertissements sur les preuves',
+ 'research.evidence_warnings_narrow_single': 'Toutes les {count} citations proviennent d’une seule source.',
+ 'research.evidence_warnings_narrow_concentration': '{dominant} des {count} citations proviennent d’une seule '
+                                                    'source.',
+ 'research.evidence_warnings_unmatched_works': 'La question nomme {names}, mais aucune des sources citées '
+                                               'n’y appartient.',
+ 'research.evidence_warnings_unmatched_authors': 'La question nomme {names}, mais aucune des sources citées '
+                                                 'ne leur est attribuée.',
+ 'research.evidence_warnings_note': 'Ces avertissements ne modifient pas la réponse.',
  'research.expand_passage': 'Afficher le passage complet',
  'research.collapse_passage': 'Réduire',
  'research.evidence_context': 'Contexte de la preuve',

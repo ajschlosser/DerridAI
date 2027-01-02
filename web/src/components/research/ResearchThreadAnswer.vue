@@ -24,6 +24,7 @@ import { useAuthStore } from "../../stores/auth";
 import { useI18nStore } from "../../stores/i18n";
 import ResearchTurnInspector from "./ResearchTurnInspector.vue";
 import ResearchAnswerContent from "./ResearchAnswerContent.vue";
+import ResearchEvidenceWarnings from "./ResearchEvidenceWarnings.vue";
 import type { ResearchResultEvidence } from "../../types/research";
 import type { ResearchTurn } from "../../types/researchThreads";
 
@@ -192,6 +193,9 @@ watch(
           read-only
           @evidence="inspectCitation"
         />
+        <!-- Flag-only warnings beside the answer; an answer saved before the
+             warnings contract exists carries no payload and shows nothing. -->
+        <ResearchEvidenceWarnings :warnings="result.evidence_warnings" />
         <button
           type="button"
           class="btn thread-answer-inspect-toggle"

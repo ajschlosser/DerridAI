@@ -40,6 +40,8 @@ from ..pipelines.store import pipeline_store
 from ..pipelines.tracing import build_research_trace
 from ..rag import run_rag_pipeline
 from ..research import research_threads
+from ..research.research_evidence_warnings import compute_evidence_warnings
+from ..research.research_scope_resolution import _scope_work_summaries
 from .job_state import (
     JobPayloadList,
     PersistentJobStateMixin,
@@ -820,6 +822,41 @@ class RAGJobManager(PersistentJobStateMixin):
                 if thread_audit is not None:
                     result.setdefault("research_thread", thread_audit)
                     result.setdefault("warnings", []).extend(thread_audit["warnings"])
+                # Evidence warnings (§15 item 4, rules decided 2026-10-16):
+                # flag-only facts computed when the answer is generated and
+                # stored with the run under a versioned contract, so the flag
+                # is reproducible and exportable. The answer text basis is
+                # the raw answer when it exists (D15), like claim provenance.
+                # A computation failure degrades to an operational warning:
+                # the answer stands either way, and no flag is shown.
+                try:
+                    result["evidence_warnings"] = compute_evidence_warnings(
+                        answer_text=str(result.get("raw_answer") or "")
+                        or str(result.get("answer") or ""),
+                        evidence=list(result.get("evidence") or []),
+                        request_text="\n".join(
+                            value
+                            for value in (
+                                str(body.prompt or "").strip(),
+                                str(body.instructions or "").strip(),
+                            )
+                            if value
+                        ),
+                        work_summaries=_scope_work_summaries(
+                            self._store,
+                            [
+                                {"name": str(name)}
+                                for name in result.get("collections") or []
+                                if str(name or "").strip()
+                            ],
+                        ),
+                    )
+                except Exception as warnings_error:
+                    result.setdefault("warnings", []).append(
+                        "Evidence warnings were not computed "
+                        f"[{_failure_code_detail('evidence_warnings_computation_failed', warnings_error)}]. "
+                        "The answer is complete; no evidence flag is shown for it."
+                    )
                 cache_info = None
                 cache_error = None
                 if not cancelled():

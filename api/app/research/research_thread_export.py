@@ -20,7 +20,9 @@ Citations are MLA 9, built deterministically from each cited Record's recorded
 metadata: answers carry MLA in-text citations in place of evidence markers, and
 one alphabetical Works Cited covers the thread. Nothing here asks a model. Each turn keeps its run, job and attempt identity, and each cited
 EvidenceRef keeps its own marker, collection, Record ID and revision. Passage
-text is never exported, so a Researcher export carries no corpus text.
+text is never exported, so a Researcher export carries no corpus text. Each
+turn also carries its stored evidence warnings as-is (§15 item 4): flags
+computed when the answer was generated, never recomputed here.
 """
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ from ..rag import _annotate_mla, _bind_sources, extract_evidence_ids
 from ..record_types import EvidenceItem
 from .research_thread_store import ThreadNotFound
 
-EXPORT_FORMAT = "derridai-research-thread-export-v2"
+EXPORT_FORMAT = "derridai-research-thread-export-v3"
 
 _LOCATOR_FIELDS = (
     "printed_page_start", "printed_page_end", "printed_page_label",
@@ -68,6 +70,9 @@ def _turn_export(
         "research_run_id": turn.get("research_run_id"), "job_id": turn.get("job_id"),
         "answer": None, "answer_available": False, "provider": None, "model": None,
         "references": [],
+        # The flag-only warnings ride the run's stored payload as-is: they are
+        # never recomputed on read, and older turns carry None.
+        "evidence_warnings": None,
     }
     if turn["status"] != "completed":
         return out
@@ -96,6 +101,7 @@ def _turn_export(
     out.update(
         answer=answer, answer_available=bool(answer),
         provider=result.get("provider"), model=result.get("model"),
+        evidence_warnings=result.get("evidence_warnings"),
         # Without a raw answer the cited subset is unknown, so every bound EvidenceRef is kept.
         references=[_reference(item) for item in evidence if not cited or item.get("evidence_id") in cited],
     )

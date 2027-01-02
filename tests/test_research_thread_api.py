@@ -494,8 +494,22 @@ def test_export_keeps_run_and_record_identity_without_passage_text(store, monkey
     failed, _ = store.append_turn(thread_id, "alice", "Second")
     store.end_turn(failed["turn_id"], "alice", status="failed", error="boom")
     cite = {"inline_citation": "(Derrida, Margins 3)", "full_citation": "Derrida, Jacques. Margins."}
+    warnings_payload = {
+        "contract": "derridai-evidence-warnings-v1",
+        "narrow_evidence": {
+            "flagged": True,
+            "reason": "single_source",
+            "citation_count": 1,
+            "distinct_records": 1,
+            "dominant_record_id": "r1",
+            "dominant_citations": 1,
+        },
+        "named_works": {"flagged": False, "unmatched": []},
+        "named_authors": {"flagged": False, "unmatched": []},
+    }
     record = {"record_id": "response", "owner": "alice", "response_id": "job", "question": "Question",
         "text": "Answer (Derrida, Margins 3)", "raw_answer": "Answer [[E1]]",
+        "evidence_warnings": warnings_payload,
         "research_thread": {"thread_id": thread_id, "turn_id": turn["turn_id"], "attempt": 1},
         "evidence": [
             {"evidence_id": "E1", "collection": "c", **cite,
@@ -512,8 +526,12 @@ def test_export_keeps_run_and_record_identity_without_passage_text(store, monkey
     assert first["references"] == [{"evidence_id": "E1", "collection": "c", "record_id": "r1", "record_revision": 2, "source_document_id": "doc-1",
         **cite, "mla_citation": None, "mla_in_text": None, "locator": {"printed_page_start": 3}}]
     assert second["status"] == "failed" and not second["answer_available"] and second["references"] == []
+    # The flag-only payload rides the run's stored result verbatim; a turn
+    # without one (older answer, failed turn) carries None and claims nothing.
+    assert first["evidence_warnings"] == warnings_payload
+    assert second["evidence_warnings"] is None
     assert export["works_cited"] == ["Derrida, Jacques. Margins."]
-    assert export["format"] == "derridai-research-thread-export-v2"
+    assert export["format"] == "derridai-research-thread-export-v3"
     monkeypatch.setattr(routes, "request_user", lambda _: SimpleNamespace(username="bob", role="researcher"))
     with pytest.raises(HTTPException) as exc:
         routes.export_thread(thread_id, None)
