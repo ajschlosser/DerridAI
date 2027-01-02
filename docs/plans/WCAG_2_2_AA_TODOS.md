@@ -48,12 +48,29 @@ Closed by commit `63c021160`:
   keyboard move/resize/delete regression). User-facing strings added to
   en-US and fr-CA; the web-side defaults artifact regenerated.
 
-## P1 — 2.4.11 Focus Not Obscured (Minimum)
+## P1 — 2.4.11 Focus Not Obscured (Minimum) (closed 2027-01-02 PST)
 
-- Run route-complete keyboard traversal with the operation dock, sticky bars,
-  drawers, Focus Review, and dialogs open.
-- Verify focused controls are never fully hidden by overlays or viewport edges.
-- Add browser regression tests for failures found.
+Closed by commit `f604f99e2`:
+
+- New `web/tests/e2e/focus-not-obscured.spec.ts` (36 tests), the repository's
+  first keyboard-traversal occlusion harness: at every focus stop it samples a
+  3x3 grid inside the focused element, counting a point as obscured when
+  `document.elementFromPoint` resolves to a different element and as clipped
+  when it lands outside the viewport. A stop fails only when all nine points
+  are obscured or the element never intersects the viewport at all; partial
+  covering is recorded rather than failed, because it is below the SC minimum.
+  Trap/cycle detection and dialog containment are included.
+- The traversal covers 26 non-research routes, the operation dock collapsed and
+  expanded, the sticky review bars, the Focus Review view, the facet and mobile
+  drawers at drawer and phone widths, and four dialogs. The research surfaces
+  are a separate ownership package and are deliberately not traversed here.
+- Five real fully-obscured-focus failures fixed: review-queue checkboxes under
+  the sticky pager and "About metadata review" under the sticky detail tabs
+  (scroll-padding on `.records-pane` and `.review-inspector`); the expanded
+  operations dock dropdown collapsing when keyboard focus leaves it (a
+  TopbarChrome focusin dismissal); the closed facet drawer at narrow width
+  leaving the tab order (`visibility: hidden`); and Tab wrapping inside the
+  open facet drawer.
 
 ## P1 — 1.4.10 Reflow / 1.4.12 Text Spacing
 
