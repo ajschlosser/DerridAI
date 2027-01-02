@@ -41,6 +41,12 @@ import {
   type InspectorLayout,
   type InspectorLayoutRow,
 } from "../../domain/inspectorLayout";
+import {
+  TRANSLATION_STATUS_TEXT_KEYS,
+  translationDisclosure,
+  translationDisclosureVisible,
+  translationReferenceLines,
+} from "../../domain/translationDisclosure";
 
 const props = defineProps<{
   snapshot: RecordWorkspaceSnapshot;
@@ -116,6 +122,13 @@ const pageSpan = computed(() => {
     ? `${a}–${b}`
     : String(a);
 });
+// The documentary translation disclosure (Q27/D20) rides the record itself,
+// resolved by the client-side mirror of the backend contract. It is presented
+// only when the Record declares something: a resolvable state, or an issue
+// the contract refuses to drop silently.
+const disclosure = computed(() => translationDisclosure(record.value));
+const disclosureVisible = computed(() => translationDisclosureVisible(disclosure.value));
+const translationReferences = computed(() => translationReferenceLines(disclosure.value));
 function present(value: unknown) {
   if (value === null || value === undefined || value === "") return "—";
   if (Array.isArray(value)) return value.length ? value.join(", ") : "—";
@@ -282,6 +295,29 @@ function onTabKeydown(event: KeyboardEvent, index: number) {
               </dd>
             </div>
           </dl>
+        </section>
+        <section
+          v-if="disclosureVisible"
+          class="record-translation-disclosure"
+          :aria-label="i18n.t('record.translation_disclosure')"
+        >
+          <h3>{{ i18n.t("record.translation_disclosure") }}</h3>
+          <p v-if="disclosure.status" class="translation-disclosure-status">
+            {{ i18n.t(TRANSLATION_STATUS_TEXT_KEYS[disclosure.status]) }}
+          </p>
+          <p
+            v-for="line in translationReferences"
+            :key="line.key"
+            class="translation-disclosure-reference"
+          >
+            {{ line.values ? i18n.tf(line.key, line.values) : i18n.t(line.key) }}
+          </p>
+          <div v-if="disclosure.issues.length" class="translation-disclosure-issues" role="note">
+            <b>{{ i18n.t("record.translation_disclosure_issues") }}</b>
+            <ul>
+              <li v-for="issue in disclosure.issues" :key="issue">{{ issue }}</li>
+            </ul>
+          </div>
         </section>
         <section class="citation-preview">
           <h3>{{ i18n.t("record.citations") }}</h3>
@@ -579,6 +615,51 @@ function onTabKeydown(event: KeyboardEvent, index: number) {
   display: grid;
   gap: 9px;
   padding-top: 2px;
+}
+.record-translation-disclosure {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-raised);
+}
+.record-translation-disclosure h3 {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.8125rem;
+}
+.translation-disclosure-status,
+.translation-disclosure-reference {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.translation-disclosure-reference {
+  color: var(--muted);
+}
+.translation-disclosure-issues {
+  display: grid;
+  gap: 4px;
+  margin-top: 2px;
+  padding: 8px 10px;
+  border: 1px solid var(--tone-warn-edge);
+  border-radius: 8px;
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-fg);
+  font-size: 0.8125rem;
+}
+.translation-disclosure-issues b {
+  font-size: 0.8125rem;
+}
+.translation-disclosure-issues ul {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+.translation-disclosure-issues li {
+  overflow-wrap: anywhere;
 }
 .quoted-meta h3,
 .citation-preview h3 {

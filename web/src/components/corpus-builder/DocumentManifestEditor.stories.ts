@@ -34,6 +34,7 @@ const meta = {
       language: "en",
       original_language: "fr",
       document_is_translation: true,
+      translation_method: "human_translation",
       deterministic_ingest: {
         applied: {
           title: {

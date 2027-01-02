@@ -21,6 +21,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { hasPages } from "../domain/sourceMedia";
 import { computed, reactive, ref, watch } from "vue";
 import { useI18nStore } from "../stores/i18n";
+import { TRANSLATION_METHODS } from "../domain/translationDisclosure";
 import UiButton from "./ui/UiButton.vue";
 import UiField from "./ui/UiField.vue";
 import UiStatusBadge from "./ui/UiStatusBadge.vue";
@@ -186,6 +187,11 @@ const text = (field: string) => String(draft[field] ?? "");
 const baseline = reactive<Record<string, string>>({});
 const translationDraft = ref("");
 const translationBaseline = ref("");
+// The documentary translation method (Q27/D20): the closed contract vocabulary
+// beside the translation flag. Like the flag, it follows the server until the
+// reviewer edits it, and an undeclared method stays unknown — never invented.
+const methodDraft = ref("");
+const methodBaseline = ref("");
 // A field the reader has not touched follows the server. A field they are editing keeps their draft even when the
 // build is refreshed (it is polled while it runs); if the server value moved under an edit, the field says so.
 const serverChanged = reactive<Record<string, string>>({});
@@ -220,6 +226,18 @@ watch(
         translationBaseline.value = server;
       } else if (server === translationDraft.value) translationBaseline.value = server;
     }
+    const methodValue = manifest?.translation_method;
+    const methodServer =
+      typeof methodValue === "string" &&
+      (TRANSLATION_METHODS as readonly string[]).includes(methodValue)
+        ? methodValue
+        : "";
+    if (methodServer !== methodBaseline.value) {
+      if (methodDraft.value === methodBaseline.value) {
+        methodDraft.value = methodServer;
+        methodBaseline.value = methodServer;
+      } else if (methodServer === methodDraft.value) methodBaseline.value = methodServer;
+    }
   },
   { immediate: true, deep: true },
 );
@@ -234,10 +252,16 @@ const dirtyFields = computed(() =>
   fieldKeys.value.filter((field) => text(field) !== baseline[field]),
 );
 const dirty = computed(
-  () => dirtyFields.value.length > 0 || translationDraft.value !== translationBaseline.value,
+  () =>
+    dirtyFields.value.length > 0 ||
+    translationDraft.value !== translationBaseline.value ||
+    methodDraft.value !== methodBaseline.value,
 );
 const changedCount = computed(
-  () => dirtyFields.value.length + (translationDraft.value !== translationBaseline.value ? 1 : 0),
+  () =>
+    dirtyFields.value.length +
+    (translationDraft.value !== translationBaseline.value ? 1 : 0) +
+    (methodDraft.value !== methodBaseline.value ? 1 : 0),
 );
 function normalized(field: string, raw: string): unknown {
   const value = raw.trim();
@@ -254,11 +278,14 @@ function save() {
   if (translationDraft.value !== translationBaseline.value)
     changes.document_is_translation =
       translationDraft.value === "yes" ? true : translationDraft.value === "no" ? false : null;
+  if (methodDraft.value !== methodBaseline.value)
+    changes.translation_method = methodDraft.value || null;
   if (Object.keys(changes).length) emit("save", changes);
 }
 function reset() {
   for (const field of fieldKeys.value) draft[field] = baseline[field];
   translationDraft.value = translationBaseline.value;
+  methodDraft.value = methodBaseline.value;
 }
 </script>
 
@@ -396,6 +423,21 @@ function reset() {
           <option value="">{{ i18n.t("pdf_corpus.manifest_unknown") }}</option>
           <option value="yes">{{ i18n.t("ui.yes") }}</option>
           <option value="no">{{ i18n.t("ui.no") }}</option>
+        </select>
+      </UiField>
+      <UiField
+        v-if="group.key === 'language'"
+        :label="i18n.t('pdf_corpus.manifest_translation_method')"
+      >
+        <select v-model="methodDraft" class="control" :disabled="props.disabled">
+          <option value="">{{ i18n.t("pdf_corpus.manifest_unknown") }}</option>
+          <option value="original">{{ i18n.t("pdf_corpus.manifest_method_original") }}</option>
+          <option value="human_translation">
+            {{ i18n.t("pdf_corpus.manifest_method_human") }}
+          </option>
+          <option value="machine_translation">
+            {{ i18n.t("pdf_corpus.manifest_method_machine") }}
+          </option>
         </select>
       </UiField>
     </MetadataFormSection>

@@ -20,6 +20,14 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 import { computed, ref, watch } from "vue";
 import { currentFieldAssertions } from "../../domain/fieldAssertions";
 import { evidenceCitationCounts } from "../../features/research/researchCitationCounts";
+import {
+  TRANSLATION_STATUS_BADGE_KEYS,
+  TRANSLATION_STATUS_TEXT_KEYS,
+  translationDisclosure,
+  translationDisclosureVisible,
+  translationReferenceLines,
+  type TranslationDisclosure,
+} from "../../domain/translationDisclosure";
 import { useI18nStore } from "../../stores/i18n";
 import type {
   ResearchEvidenceSelection,
@@ -70,6 +78,43 @@ const active = computed(() =>
     : null,
 );
 const record = computed(() => active.value?.record || {});
+// The documentary translation disclosure (Q27/D20) rides the evidence Record
+// itself: the envelope carries the full Record, and the client-side mirror of
+// the backend contract resolves the same states the evidence prompt carries.
+// The disclosure sits beside the source-identity lines, never gateable by the
+// evidence context rows below.
+const activeDisclosure = computed(() => translationDisclosure(record.value));
+const activeDisclosureVisible = computed(() =>
+  translationDisclosureVisible(activeDisclosure.value),
+);
+const activeTranslationReferences = computed(() =>
+  translationReferenceLines(activeDisclosure.value),
+);
+
+// A pinned selection carries the Record's current assertions and their
+// projection; the projection is the Record view the mirror resolves. The pin
+// never carries a declaration the Record did not make, so nothing is invented.
+function selectedDisclosure(item: ResearchEvidenceSelection): TranslationDisclosure {
+  return translationDisclosure({ ...(item.metadata || {}) });
+}
+
+// One view of a pinned selection's disclosure, pre-resolved so the template
+// never indexes a vocabulary by a possibly-null status.
+function selectedDisclosureView(item: ResearchEvidenceSelection) {
+  const disclosure = selectedDisclosure(item);
+  const visible = translationDisclosureVisible(disclosure);
+  return {
+    visible,
+    badgeLabel: !visible
+      ? ""
+      : disclosure.status
+        ? i18n.t(TRANSLATION_STATUS_BADGE_KEYS[disclosure.status])
+        : i18n.t("record.translation_badge_review"),
+    statusLabel: disclosure.status ? i18n.t(TRANSLATION_STATUS_TEXT_KEYS[disclosure.status]) : "",
+    references: translationReferenceLines(disclosure),
+    issues: disclosure.issues,
+  };
+}
 const citationCounts = computed(() => evidenceCitationCounts(props.answer, props.resultEvidence));
 const citedCount = computed(() => citationCounts.value[props.activeIndex] ?? 0);
 const excerptExpanded = ref(false);
@@ -259,6 +304,24 @@ function selectedRows(item: ResearchEvidenceSelection) {
             }}
           </span>
         </div>
+        <div v-if="activeDisclosureVisible" class="research-evidence-translation" role="note">
+          <p v-if="activeDisclosure.status">
+            {{ i18n.t(TRANSLATION_STATUS_TEXT_KEYS[activeDisclosure.status]) }}
+          </p>
+          <p
+            v-for="line in activeTranslationReferences"
+            :key="line.key"
+            class="research-evidence-translation-reference"
+          >
+            {{ line.values ? i18n.tf(line.key, line.values) : i18n.t(line.key) }}
+          </p>
+          <div v-if="activeDisclosure.issues.length" class="research-evidence-translation-issues">
+            <b>{{ i18n.t("record.translation_disclosure_issues") }}</b>
+            <ul>
+              <li v-for="issue in activeDisclosure.issues" :key="issue">{{ issue }}</li>
+            </ul>
+          </div>
+        </div>
         <div
           v-if="linkable"
           class="research-evidence-links"
@@ -376,14 +439,42 @@ function selectedRows(item: ResearchEvidenceSelection) {
                 ><small
                   >{{ item.record_id
                   }}<template v-if="selectedPage(item)"> · pp. {{ selectedPage(item) }}</template
-                  ><template v-if="item.inline_citation">
-                    · {{ item.inline_citation }}</template
+                  ><template v-if="item.inline_citation"> · {{ item.inline_citation }}</template
+                  ><template v-if="selectedDisclosureView(item).visible">
+                    · {{ selectedDisclosureView(item).badgeLabel }}</template
                   ></small
                 ></span
               >
               <span aria-hidden="true" class="research-selected-chevron">⌄</span>
             </summary>
             <div class="research-selected-preview">
+              <div
+                v-if="selectedDisclosureView(item).visible"
+                class="research-evidence-translation"
+                role="note"
+              >
+                <p v-if="selectedDisclosureView(item).statusLabel">
+                  {{ selectedDisclosureView(item).statusLabel }}
+                </p>
+                <p
+                  v-for="line in selectedDisclosureView(item).references"
+                  :key="line.key"
+                  class="research-evidence-translation-reference"
+                >
+                  {{ line.values ? i18n.tf(line.key, line.values) : i18n.t(line.key) }}
+                </p>
+                <div
+                  v-if="selectedDisclosureView(item).issues.length"
+                  class="research-evidence-translation-issues"
+                >
+                  <b>{{ i18n.t("record.translation_disclosure_issues") }}</b>
+                  <ul>
+                    <li v-for="issue in selectedDisclosureView(item).issues" :key="issue">
+                      {{ issue }}
+                    </li>
+                  </ul>
+                </div>
+              </div>
               <dl v-if="selectedRows(item).length" class="research-relation-grid compact">
                 <template v-for="row in selectedRows(item)" :key="row.field"
                   ><dt>{{ row.label }}</dt>
@@ -420,6 +511,45 @@ function selectedRows(item: ResearchEvidenceSelection) {
 </template>
 
 <style scoped>
+.research-evidence-translation {
+  display: grid;
+  gap: 5px;
+  margin-bottom: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface-inset);
+}
+.research-selected-preview .research-evidence-translation {
+  margin-bottom: 9px;
+}
+.research-evidence-translation p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.research-evidence-translation-reference {
+  color: var(--muted);
+}
+.research-evidence-translation-issues {
+  display: grid;
+  gap: 4px;
+  padding: 7px 9px;
+  border: 1px solid var(--tone-warn-edge);
+  border-radius: 8px;
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-fg);
+  font-size: var(--fs-sm);
+}
+.research-evidence-translation-issues ul {
+  margin: 0;
+  padding-inline-start: 18px;
+}
+.research-evidence-translation-issues li {
+  overflow-wrap: anywhere;
+}
 .research-evidence-passage {
   display: grid;
   gap: 7px;
