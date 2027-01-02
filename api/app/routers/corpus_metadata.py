@@ -47,7 +47,12 @@ from ..metadata.metadata_adjudication_cache import (
     suggestions as adjudication_suggestions,
 )
 from ..metadata.metadata_schema import MetadataSchema, SchemaImportError
-from ..metadata.metadata_schema_store import SchemaLocked, SchemaNotFound, SchemaStore
+from ..metadata.metadata_schema_store import (
+    SchemaInvalid,
+    SchemaLocked,
+    SchemaNotFound,
+    SchemaStore,
+)
 from ..models import (
     MetadataSchemaPreview,
     PdfCorpusBulkMetadataPatch,
@@ -132,7 +137,7 @@ def get_metadata_schema(request: Request, schema_id: str):
     require_admin(request)
     try:
         return metadata_schemas.get(schema_id).model_dump(mode="json")
-    except SchemaNotFound as exc:
+    except (SchemaNotFound, SchemaInvalid) as exc:
         raise _schema_errors(exc) from exc
 
 
@@ -141,7 +146,7 @@ def export_metadata_schema(request: Request, schema_id: str):
     require_admin(request)
     try:
         return JSONResponse(metadata_schemas.export(schema_id), headers={"Content-Disposition": f'attachment; filename="{schema_id}.derridai-schema.json"'})
-    except SchemaNotFound as exc:
+    except (SchemaNotFound, SchemaInvalid) as exc:
         raise _schema_errors(exc) from exc
 
 
