@@ -289,11 +289,11 @@ const modelLabel = computed(() => {
   white-space: nowrap;
 }
 .provider-meta {
-  overflow: hidden;
   color: var(--muted);
   font-size: 0.8125rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* The meta line wraps inside the identity column instead of clipping:
+     a nowrap + ellipsis line loses the end of long provider/model labels
+     under narrow viewports and WCAG text spacing (1.4.10/1.4.12). */
 }
 .provider-status {
   flex: none;

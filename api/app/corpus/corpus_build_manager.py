@@ -2189,7 +2189,15 @@ class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestW
             family_stats["last_human_feedback_at"] = iso_now()
             stats[family] = family_stats
             build["llm_family_effectiveness"] = stats
-            confidence = info.get("confidence") if isinstance(info.get("confidence"), (int, float)) else None
+            reported_confidence = info.get("confidence")
+            # A boolean confidence is not a score: it reads as unreported, so
+            # calibration telemetry never books a fabricated band (D06).
+            confidence = (
+                reported_confidence
+                if isinstance(reported_confidence, (int, float))
+                and not isinstance(reported_confidence, bool)
+                else None
+            )
             calibration = build.get("llm_confidence_calibration") if isinstance(build.get("llm_confidence_calibration"), dict) else {}
             field_stats = calibration.get(field) if isinstance(calibration.get(field), dict) else {}
             if confidence is not None:

@@ -24,11 +24,11 @@ When adding a suppression, give it a narrow reason and either attach it to an ex
 
 ## Backend
 
-- **SA-01 — legacy compact Python statements.** Expand E701/E702-style compact statements module-by-module with behavior-preserving diffs rather than mixing repository-wide formatting into feature work. The `corpus_segmentation.py` tranche is complete and its Ruff exemption has been removed; remaining exempt modules are listed directly in `ruff.toml`.
 - **SA-02 — strict optional typing.** `mypy.ini` still has `strict_optional = False`; enable it only after nullable dictionary/payload boundaries are explicitly typed.
 - **SA-07 — enrichment/checkpoint contracts.** Continue replacing broad dictionary payloads in enrichment/checkpoint orchestration with precise typed models where doing so clarifies real boundaries.
 - **SA-18 — strict zip checks.** Enable Ruff `B905` only where equal-length invariants have been established; do not mechanically add `strict=True` to code whose truncation semantics are intentional.
-- **SA-19 — Python formatting.** Apply `ruff format` in reviewed module-sized tranches together with SA-01 cleanup rather than as a noisy whole-repository rewrite.
+- **SA-19 — Python formatting.** Apply `ruff format` in reviewed module-sized tranches rather than as a noisy whole-repository rewrite.
+- **SA-20 — remaining test style.** The `tests/` tree keeps broad per-file-ignores (E401, E402, E701, E702, E731, Bugbear, Bandit) because tests import the app after conftest sets storage paths, and some compact statements survive from the legacy compact-statement cleanup (the retired SA-01 item). Bugbear/Bandit land on `api/app` first; the remaining test style is cleaned in small tranches afterwards.
 
 Completed 0.61-era typing items and the old `main.py`-specific debt are preserved in git/release history and are no longer listed as open work.
 

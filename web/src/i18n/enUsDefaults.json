@@ -4302,6 +4302,12 @@
   "research.evidence_citations_help": "Control evidence packet size and deterministic source binding.",
   "research.evidence_list": "Evidence list",
   "research.evidence_passage": "Evidence passage",
+  "research.evidence_warnings_title": "Evidence warnings",
+  "research.evidence_warnings_narrow_single": "All {count} citations come from a single source.",
+  "research.evidence_warnings_narrow_concentration": "{dominant} of {count} citations come from a single source.",
+  "research.evidence_warnings_unmatched_works": "The question names {names}, but none of the cited sources belongs to them.",
+  "research.evidence_warnings_unmatched_authors": "The question names {names}, but none of the cited sources is attributed to them.",
+  "research.evidence_warnings_note": "These flags do not change the answer.",
   "research.expand_passage": "Show full passage",
   "research.collapse_passage": "Show less",
   "research.evidence_context": "Evidence context",
@@ -9927,5 +9933,7 @@
   "pdf_corpus.history_failed": "Build history could not be refreshed. Loaded builds remain available.",
   "pdf_corpus.details_issue_count": "Issues ({count})",
   "pdf_corpus.review_draft_persistence_failed": "Could not save the review draft in this browser. Keep the record open and copy the changes before leaving.",
-  "pdf_corpus.save_field_before_setup": "Save or cancel the pending field edit before starting another build."
+  "pdf_corpus.save_field_before_setup": "Save or cancel the pending field edit before starting another build.",
+  "pdf_corpus.add_region": "Add region",
+  "pdf_corpus.add_region_status": "Region added. The document now has {count} regions. The new region is selected: use the arrow keys to move it, or hold Shift and an arrow key to resize it."
 }

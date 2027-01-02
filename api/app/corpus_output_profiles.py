@@ -42,12 +42,21 @@ class ResearchWriteResult:
     record_count: int
     content_sha256: str
     archive_sha256: str
+    archive_sha512: str
     uncompressed_bytes: int
     compressed_bytes: int
 
 
 def _sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _sha512_file(path: Path) -> str:
+    digest = hashlib.sha512()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
@@ -148,6 +157,7 @@ def write_research_jsonl_zst(
         record_count=record_count,
         content_sha256=content_hasher.hexdigest(),
         archive_sha256=_sha256_file(target),
+        archive_sha512=_sha512_file(target),
         uncompressed_bytes=uncompressed_bytes,
         compressed_bytes=target.stat().st_size,
     )

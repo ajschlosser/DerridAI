@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # Research Workspace UX Implementation Plan
 
 **Scope:** Research (`/rag`), persisted Research threads and turns, Research Library entry points, evidence/claim inspection, and follow-up composition.  
-**Status (reviewed 2026-12-27):** Phases 0–5 are implemented and merged (PRs #605–#613 and the Phase 0 baseline in §14); the follow-up layout/UX refinements from the #618 mockup review merged as #614–#622 (recorded per-item in §15). Two items remain: §15 item 4 (evidence warnings — rules decided 2026-10-16, not yet implemented) and §15 item 6 (manual screen-reader, keyboard-only, 200–400% zoom and reduced-motion review). Phases 1–2 merged into `master` in PR #605 with a passing quality gate; Phase 3 merged in PR #606 with a passing quality gate.
+**Status (reviewed 2027-01-02):** Phases 0–5 are implemented and merged (PRs #605–#613 and the Phase 0 baseline in §14); the follow-up layout/UX refinements from the #618 mockup review merged as #614–#622 (recorded per-item in §15). One item remains: §15 item 6 (manual screen-reader review; its zoom and reduced-motion halves were automated on 2027-01-02 in `web/tests/e2e/zoom-reduced-motion.spec.ts`, and the keyboard-only half is covered by the 2.4.11 traversal harness). §15 item 4 (evidence warnings — rules decided 2026-10-16) was implemented on 2027-01-02; see the evidence-warnings section at the end of §15. Phases 1–2 merged into `master` in PR #605 with a passing quality gate; Phase 3 merged in PR #606 with a passing quality gate.
 **Design input:** October 2026 Research / Research Threads UX assessment; treat illustrative mockups as proposals, not live screenshots.  
 **Normative authority:** [cELF 1.0](../../SPECIFICATION.md), [research requirements](../requirements/RESEARCH_RETRIEVAL_AND_EVIDENCE.md), [architecture](../ARCHITECTURE.md), [current user guide](../USER_GUIDE.md), and [contributor instructions](../../AGENTS.md).
 
@@ -330,9 +330,41 @@ Items 2, 4 and 5 of the earlier list are done (see above); item 3 is partly done
 1. **Two columns at most:** the thread list collapses to a toggle when a source is open, so the answer keeps its width; threads + reading, or reading + source, never all three.
 2. **Question box always visible:** the follow-up composer stays at the bottom of the reading column while the conversation scrolls.
 3. **Honest turn states:** a running turn shows the job's reported stage and a Cancel control; a failed turn shows its reason and Retry on one row.
-4. **Evidence warnings (rules decided 2026-10-16, not yet implemented):** flag only; never rewrite, regenerate or block the answer.
+4. **Evidence warnings (rules decided 2026-10-16; implemented 2027-01-02, see the evidence-warnings section below):** flag only; never rewrite, regenerate or block the answer.
    - **Narrow evidence:** count each cited evidence ID once per marker (`[[E0, E3]]` counts E0 and E3), resolved to Records. Flag when there are at least 3 citations and one Record holds more than half of them, or when the answer cites only one distinct Record.
    - **Named author or work not matched:** detect names in the question and instructions only with the existing deterministic corpus matcher (`_mentioned_work_groups` / `_explicitly_named_works` / `_mentioned_scope_authors` in `rag.py`). A named work is matched when a cited Record belongs to it. A named author is matched when a cited Record has that author as source author, speaker, quoted speaker or position holder, reviewed or not. A name the corpus does not know is not detected, and the User Guide says so; no heuristic title detection.
    - **When:** computed by the backend when the answer is generated and stored with the run under a versioned contract, so it is reproducible and exported. Earlier saved answers show no flag and make no "checked" claim; nothing is recomputed on read.
 5. ~~Thread list: a continuously scrolling list grouped by date.~~ Done (see above).
-6. Manual review is still needed: screen reader, keyboard-only, 200–400% zoom and reduced motion.
+6. Manual review is still needed for the screen reader. The 200–400% zoom and reduced-motion reviews are now automated in `web/tests/e2e/zoom-reduced-motion.spec.ts` (zoom equivalence via viewport reflow at 1280/z CSS px; reduced motion via a running-animation check on the full route list); the keyboard-only review is covered by the 2.4.11 focus-traversal harness rather than duplicated here.
+
+### Evidence warnings (2027-01-02)
+
+- **Item 4 done.** The backend computes a flag-only payload when the answer
+  is generated (`api/app/research/research_evidence_warnings.py`, contract
+  `derridai-evidence-warnings-v1`) and stores it with the run: the job
+  result, the response-cache record, the saved-turn reconstruction and the
+  thread export all carry it verbatim, and nothing is recomputed on read.
+  The export format moved to `derridai-research-thread-export-v3` because
+  each turn now carries the payload.
+- Narrow-evidence counts consume the owned marker grammar: each cited
+  evidence ID counts once per marker occurrence, and only markers that
+  resolve to a Record identity contribute. The flag fires when there are at
+  least three citations and one Record holds more than half of them, or when
+  the answer cites only one distinct Record. Named work/author detection
+  reuses the deterministic scope matchers (`_explicitly_named_works`,
+  `_mentioned_scope_authors`) over the question and instructions, so names
+  the corpus does not know are invisible rather than missed — the User Guide
+  says so. Author matching reads the four roles the rules name (source
+  author, speaker, quoted speaker, position holder), reviewed assertions and
+  unreviewed projections alike.
+- Frontend: `ResearchEvidenceWarnings` renders the flags beside the answer.
+  A payload whose flags are all false renders nothing, and an answer saved
+  before the contract carries no payload at all: neither may claim the
+  answer was checked. A computation failure degrades to a coded operational
+  warning; the answer stands either way.
+- Tests: `tests/test_research_evidence_warnings.py` (rule thresholds at
+  their boundaries, marker counting, name matching, storage and read paths;
+  two mutations killed, revert byte-identical),
+  `web/tests/frontend/research-evidence-warnings.test.ts` (display
+  contract), and headless screenshots in light and dark plus the absence
+  case. The User Guide records the corpus-unknown-name limitation.

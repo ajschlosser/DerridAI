@@ -105,7 +105,8 @@ def _metadata_source_quality_gate(
         record["metadata_needs_attention"] = True
         record["metadata_attention_reasons"] = ["Source extraction quality must be resolved before scholarly metadata enrichment."]
         inline, full = _citation_strings(record)
-        record["inline_citation"] = inline; record["full_citation"] = full
+        record["inline_citation"] = inline
+        record["full_citation"] = full
         return True
     return False
 

@@ -82,6 +82,20 @@ def test_english_and_quebec_french_dictionaries_are_complete_and_placeholder_saf
         assert source_slots == target_slots, key
 
 
+def test_french_dictionary_uses_typographic_apostrophes():
+    """French elisions use the typographic apostrophe (U+2019), not the ASCII one.
+
+    docs/LOCALIZATION_FR_CA.md requires French typography conventions, and the
+    dictionary's house style is overwhelmingly U+2019 in elisions like
+    l'annotation. An ASCII apostrophe between two letters is a stray slip;
+    the assertion names every offending key so the fix stays mechanical.
+    """
+    french = _translation_dicts()["DEFAULT_FR_CA"]
+    pattern = re.compile(r"[A-Za-zÀ-ÿ]'[A-Za-zÀ-ÿ]")
+    offenders = sorted(key for key, value in french.items() if pattern.search(value))
+    assert offenders == []
+
+
 def test_all_literal_i18n_keys_used_by_web_code_exist_in_both_builtins():
     """Every literal key passed to i18n.t / tf / tr in web/src exists in both languages.
 

@@ -828,7 +828,8 @@ Return one decision for the exact boundary id. `signals` should contain compact 
             else _deterministic_boundary_candidates(blocks,profile)
         )
         state=self.repo.load_checkpoint(build_id,"local_boundary_state",{})
-        if not isinstance(state,dict): state={}
+        if not isinstance(state,dict):
+            state={}
         decisions=state.get("decisions") if isinstance(state.get("decisions"),dict) else {}
 
         accepted=[]
@@ -878,8 +879,10 @@ Return one decision for the exact boundary id. `signals` should contain compact 
             if _boundary_decision_reusable(cached,fingerprint,current_pipeline):
                 pair=cached["pair"]
                 if pair.get("decision")=="split" and float(pair.get("confidence") or 0)>=threshold:
-                    accepted.append({**candidate,**pair,"source":"cached_local_classifier"}); llm_split_count+=1
-                else: llm_keep_count+=1
+                    accepted.append({**candidate,**pair,"source":"cached_local_classifier"})
+                    llm_split_count+=1
+                else:
+                    llm_keep_count+=1
                 continue
             # Cross-build layer consult (I6). When this pass cannot resolve
             # the pipeline, no equivalence can be established, so the layer
@@ -900,8 +903,10 @@ Return one decision for the exact boundary id. `signals` should contain compact 
                     # checkpoint binds this build's own resume semantics, and
                     # the layer is the cross-build source.
                     if layer_pair.get("decision")=="split" and float(layer_pair.get("confidence") or 0)>=threshold:
-                        accepted.append({**candidate,**layer_pair,"source":"cross_build_layer_classifier"}); llm_split_count+=1
-                    else: llm_keep_count+=1
+                        accepted.append({**candidate,**layer_pair,"source":"cross_build_layer_classifier"})
+                        llm_split_count+=1
+                    else:
+                        llm_keep_count+=1
                     continue
             pending.append((candidate,fingerprint))
 
@@ -918,7 +923,8 @@ Return one decision for the exact boundary id. `signals` should contain compact 
                     else SegmentationSession.open()
                 )
             except RuntimeError as exc:
-                classifier_failures+=len(pending); llm_keep_count+=len(pending)
+                classifier_failures+=len(pending)
+                llm_keep_count+=len(pending)
                 self._increment_metric(build_id,"local_boundary_classifier_failures",len(pending))
                 self._append_warning(build_id,f"{exc} {len(pending)} ambiguous boundary transition(s) were kept without a model call.")
                 pending=[]
@@ -1034,16 +1040,20 @@ Return one decision for the exact boundary id. `signals` should contain compact 
             if session is not None:
                 session.finish(cancelled=True)
             raise
-        if session is not None: session.finish()
+        if session is not None:
+            session.finish()
 
         def grouped(boundaries:list[dict[str,Any]])->list[list[dict[str,Any]]]:
             split_ids={str(item.get("after_block_id") or "") for item in boundaries}
-            out=[]; current=[]
+            out=[]
+            current=[]
             for block in blocks:
                 current.append(block)
                 if str(block.get("block_id") or "") in split_ids:
-                    out.append(current); current=[]
-            if current: out.append(current)
+                    out.append(current)
+                    current=[]
+            if current:
+                out.append(current)
             return out
 
         # Semantic topology is now normalized deterministically toward the soft

@@ -255,7 +255,9 @@ onBeforeUnmount(() => {
   content: "";
   position: absolute;
   inset-block: 0;
-  inset-inline: -0.5rem;
+  /* Invisible hit-area extension: 8px element + 1px borders each side + 10px
+     each side = 26px-wide pointer target (WCAG 2.5.8 minimum is 24). */
+  inset-inline: -0.625rem;
 }
 .review-splitter::after {
   content: "";
@@ -286,7 +288,9 @@ onBeforeUnmount(() => {
 .review-height-splitter::before {
   content: "";
   position: absolute;
-  inset-block: -0.5rem;
+  /* Invisible hit-area extension, same 24px-pointer-target reasoning as the
+     vertical splitter (WCAG 2.5.8). */
+  inset-block: -0.625rem;
   inset-inline: 0;
 }
 .review-height-splitter::after {

@@ -30,22 +30,14 @@ ignore = [
 ]
 
 [lint.per-file-ignores]
-# SA-01: legacy compact statements. Keep the first gate focused on correctness;
-# reformat each module with its own reviewed change, not a business-logic rewrite.
-"api/app/auth.py" = ["E702"]
-"api/app/bibliography.py" = ["E701"]
-"api/app/chroma_store.py" = ["E701", "E702"]
-"api/app/corpus/corpus_builder.py" = ["E701", "E702"]
-"api/app/corpus/corpus_llm_helpers.py" = ["E701", "E702"]
-"api/app/corpus/corpus_record_quality.py" = ["E701", "E702"]
-"api/app/corpus/corpus_review_state.py" = ["E701", "E702"]
-"api/app/corpus/corpus_enrichment_helpers.py" = ["E701", "E702"]
-"api/app/corpus/corpus_build_lifecycle.py" = ["E701", "E702"]
-"api/app/corpus/corpus_enrichment_reruns.py" = ["E701", "E702"]
-"api/app/corpus/corpus_review_actions.py" = ["E701", "E702"]
-"api/app/corpus/corpus_reviewer_helpers.py" = ["E701", "E702"]
-"api/app/corpus/corpus_segmentation_execution.py" = ["E701", "E702"]
-"api/app/llm_tools.py" = ["E701"]
+# SA-01 (legacy compact statements) is closed. Eight modules turned out to
+# carry zero E701/E702 sites, so their no-op exemptions were dropped on
+# 2027-01-02 (chroma_store, corpus_builder, corpus_llm_helpers,
+# corpus_review_state, corpus_enrichment_helpers, corpus_build_lifecycle,
+# corpus_enrichment_reruns, corpus_reviewer_helpers). The last three
+# (corpus_record_quality, corpus_review_actions, corpus_segmentation_execution)
+# had their 15 compact statements expanded in reviewed changes instead, so
+# their exemptions are gone too.
 # Tests import the app after conftest sets storage paths, and keep some
 # compact statements from the same SA-01 pass. Bugbear/Bandit land on
 # api/app first; remaining test style is SA-20.

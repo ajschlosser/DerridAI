@@ -449,8 +449,10 @@ function onTabKeydown(event: KeyboardEvent, index: number) {
 <style scoped>
 .record-inspector {
   position: sticky;
-  top: 92px;
-  max-height: calc(100dvh - 112px);
+  /* Sits below the sticky record header, whose height varies with its content. */
+  --record-inspector-top: calc(var(--record-header-height, 80px) + 12px);
+  top: var(--record-inspector-top);
+  max-height: calc(100dvh - var(--record-inspector-top) - 40px);
   min-height: 0;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);

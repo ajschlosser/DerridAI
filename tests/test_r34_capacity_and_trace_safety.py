@@ -179,6 +179,71 @@ def test_requests_of_7_and_1_never_move_the_administrator_ceiling(monkeypatch) -
     assert job_d["scheduling"]["ollama_request_limit"] is None
 
 
+def test_acquisition_site_caps_every_request_at_the_administrator_ceiling(monkeypatch) -> None:
+    """F-01/R34: the per-request cap at the acquisition call site itself.
+
+    The ceiling test above pins what job creation records, but creation never
+    reaches _acquire_ollama_slot (its _run is stubbed), so an acquisition-site
+    mutant — one that lets a job's request move the handed limit above the
+    administrator ceiling — would pass the whole suite. The coordinator's
+    configured limit is the first line of admission control; the cap computed
+    at this call site is the second, and it is also the fallback limit when no
+    configured limit exists. This test spies on the limit handed to the
+    coordinator: a request of 7 under a ceiling of 2 must still hand 2, a
+    request of 1 hands 1, an absent request hands the ceiling, and a boolean
+    request is ignored rather than read as a number.
+    """
+
+    manager, coordinator = _manager(monkeypatch, ollama_max_concurrent=2)
+    monkeypatch.setattr(manager, "_run", lambda job_id, body: None)
+    monkeypatch.setattr(manager, "_persist_job", lambda job_id: None)
+
+    handed: list[int] = []
+    real_acquire = coordinator.acquire
+
+    def spying_acquire(resource: str, key: str, requested_limit: int, **kwargs: Any) -> Any:
+        handed.append(requested_limit)
+        return real_acquire(resource, key, requested_limit, **kwargs)
+
+    monkeypatch.setattr(coordinator, "acquire", spying_acquire)
+
+    def acquire_and_release(job_id: str) -> None:
+        permit = manager._acquire_ollama_slot(job_id)
+        assert permit is not None, f"{job_id} never acquired a slot"
+        permit.release()
+
+    job_ids = []
+    for request in (7, 1, None):
+        overrides = {"ollama_concurrency_limit": request} if request is not None else {}
+        job = manager.create(
+            _rag_body(provider_profile_id=f"profile-{len(job_ids)}", **overrides)
+        )
+        job_ids.append(job["id"])
+    for job_id in job_ids:
+        acquire_and_release(job_id)
+
+    # A request can reduce a job's own ceiling but never raise it above the
+    # administrator's: 7 -> 2, 1 -> 1, absent -> 2.
+    assert handed == [2, 1, 2]
+
+    # A boolean request is not a number: the guard must ignore it instead of
+    # letting True masquerade as a ceiling. (create() cannot produce one —
+    # its request model coerces — so the job is staged directly.)
+    with manager._lock:
+        manager._jobs["job-bool"] = {
+            "id": "job-bool",
+            "type": "rag",
+            "status": "queued",
+            "cancel_requested": False,
+            "stage": "queued",
+            "stage_detail": "",
+            "scheduling": {"ollama_request_limit": True},
+            "events": [],
+        }
+    acquire_and_release("job-bool")
+    assert handed == [2, 1, 2, 2]
+
+
 def test_shared_ceiling_bounds_workers_and_cancellation_releases_a_slot(monkeypatch) -> None:
     """T34: worker concurrency is bounded by the shared ceiling; a cancelled
     run's permit is released and a subsequent job progresses."""

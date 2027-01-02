@@ -187,6 +187,29 @@ function handleOperationsClick(event: MouseEvent) {
   }, 300);
 }
 
+function closeOperationsDropdown() {
+  if (!operationsDropdownOpen.value) return;
+  const stack = document.querySelector<HTMLElement>("#operationProgressStack");
+  setOperationsOpen(false);
+  if (stack && !stack.classList.contains("minimized")) {
+    stack.querySelector<HTMLButtonElement>("#operationStackToggle")?.click();
+  }
+}
+
+// The expanded docked dropdown floats over page content and cannot be scrolled
+// out of the way, so a focused control behind it would be completely covered
+// (WCAG 2.4.11). Like any menu, the dropdown closes as soon as keyboard focus
+// leaves the dock summary and the stack it controls.
+function handleOperationsFocusIn(event: FocusEvent) {
+  if (!operationsDocked.value || !operationsDropdownOpen.value) return;
+  const target = event.target as Node | null;
+  if (!target) return;
+  if (operationsButton.value?.contains(target)) return;
+  const stack = document.querySelector("#operationProgressStack");
+  if (stack?.contains(target)) return;
+  closeOperationsDropdown();
+}
+
 function setOperationsMode(mode: "floating" | "docked") {
   clearOperationsClickTimer();
   operationsDocked.value = mode === "docked";
@@ -220,6 +243,7 @@ onMounted(() => {
   globalThis.addEventListener("derridai:operation-summary", operationsSummaryHandler);
   window.addEventListener("resize", syncOperationsDockAnchor, { passive: true });
   window.addEventListener("scroll", syncOperationsDockAnchor, { passive: true });
+  document.addEventListener("focusin", handleOperationsFocusIn);
   if (operationsDocked.value) collapseOperationsForDockedMode();
   syncOperations();
 });
@@ -231,6 +255,7 @@ onBeforeUnmount(() => {
     globalThis.removeEventListener("derridai:operation-summary", operationsSummaryHandler);
   window.removeEventListener("resize", syncOperationsDockAnchor);
   window.removeEventListener("scroll", syncOperationsDockAnchor);
+  document.removeEventListener("focusin", handleOperationsFocusIn);
   document.documentElement.style.removeProperty("--operations-dock-anchor-top");
   document.documentElement.style.removeProperty("--operations-dock-anchor-right");
 });

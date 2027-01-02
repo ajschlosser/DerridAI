@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 import zstandard as zstd
@@ -77,6 +78,9 @@ def test_research_writer_is_atomic_zstd_jsonl_with_archive_hash(tmp_path):
     assert result.record_count == 1
     assert result.compressed_bytes == target.stat().st_size
     assert len(result.archive_sha256) == 64
+    # The integrity-sidecar digest must match an independent hash of the
+    # written archive, not just exist with the right length.
+    assert result.archive_sha512 == hashlib.sha512(target.read_bytes()).hexdigest()
 
     with target.open("rb") as handle:
         with zstd.ZstdDecompressor().stream_reader(handle) as reader:

@@ -141,7 +141,8 @@ def _model_metrics(events: list[dict[str, Any]]) -> dict[str, Any]:
     accepted_equivalent = [e for e in accepted if e.get("equivalence_relation") == "equivalent"]
     corrected = [e for e in reviews if e["kind"] == CORRECTED]
     rejected = [e for e in reviews if e["kind"] == REJECTED]
-    scored = [e for e in reviews if isinstance(e.get("confidence"), (int, float))]
+    # A boolean confidence is not a score: it must not enter the Brier average.
+    scored = [e for e in reviews if isinstance(e.get("confidence"), (int, float)) and not isinstance(e.get("confidence"), bool)]
 
     # 2. Calibration: does "90% confident" turn out right about 90% of the time?
     brier = _rate(sum((float(e["confidence"]) - (e["kind"] == ACCEPTED)) ** 2 for e in scored), len(scored))

@@ -149,6 +149,23 @@ PARALLEL_METADATA_FAMILIES = frozenset({"discourse", "quotation", "indexing"})
 
 
 
+def _reported_confidence(value: Any) -> float | None:
+    """The numeric confidence a model reported, or None when it reported none.
+
+    Python's ``True`` is an ``int``, so a plain ``isinstance(value, (int,
+    float))`` check lets a boolean through and ``float(True)`` fabricates
+    maximum certainty. A confidence that is not a real number — missing,
+    boolean, or non-numeric — reads as "not reported", which every consumption
+    point here already treats as absent confidence (D06's no-fabrication
+    rule). The response models map booleans at their validation boundary too;
+    this guard covers the raw and stored-data paths that bypass model
+    validation.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
 def _metadata_task_fingerprint(
     record: dict[str, Any], request: dict[str, Any], task_name: str, prompt: str,
     response_model: type[BaseModel], max_tokens: int, schema_name: str,
@@ -2441,7 +2458,9 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                     assessment = field_assessments.get(key) if isinstance(field_assessments.get(key), dict) else {}
                     result_evidence = result.get("field_evidence") if isinstance(result.get("field_evidence"), dict) else {}
                     key_evidence = result_evidence.get(key) if isinstance(result_evidence.get(key), dict) else {}
-                    confidence = assessment.get("confidence") if isinstance(assessment.get("confidence"), (int, float)) else (key_evidence.get("confidence") if isinstance(key_evidence.get("confidence"), (int, float)) else None)
+                    confidence = _reported_confidence(assessment.get("confidence"))
+                    if confidence is None:
+                        confidence = _reported_confidence(key_evidence.get("confidence"))
                     deterministic_value = record.get(key)
                     deterministic_method = str(existing_status.get("method") or "")
                     strong_structure = deterministic_method in STRONG_STRUCTURAL_METHODS
@@ -2548,10 +2567,14 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                     continue
                 block_ids = [str(value) for value in info.get("block_ids") or [] if str(value) in valid_ids]
                 raw_confidence = info.get("confidence")
-                try:
-                    confidence = max(0.0, min(1.0, float(raw_confidence))) if isinstance(raw_confidence, (int, float)) else None
-                except (TypeError, ValueError):
-                    confidence = None
+                reported_confidence = _reported_confidence(raw_confidence)
+                # The clamp only ever sees a real number: a boolean or
+                # non-numeric confidence reads as "not reported" (None).
+                confidence = (
+                    max(0.0, min(1.0, reported_confidence))
+                    if reported_confidence is not None
+                    else None
+                )
                 # Evidence confidence describes the model's support for the cited
                 # source spans. Once block-id validation leaves no bound span,
                 # there is no evidence object for that score to qualify.
@@ -2636,10 +2659,10 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                 continue
             if not info.get("block_ids"):
                 review_reasons.append(f"{field} evidence does not identify a current-record source block")
-            evidence_confidence = info.get("confidence")
-            if not isinstance(evidence_confidence, (int, float)):
+            evidence_confidence = _reported_confidence(info.get("confidence"))
+            if evidence_confidence is None:
                 review_reasons.append(f"{field} evidence confidence was not reported")
-            elif float(evidence_confidence) <= minimum:
+            elif evidence_confidence <= minimum:
                 review_reasons.append(f"{field} evidence confidence is below {minimum:.2f}")
 
         record["metadata_evidence"] = clean_evidence
@@ -2665,15 +2688,15 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                 continue
             assessment = field_assessments.get(field) if isinstance(field_assessments.get(field), dict) else {}
             evidence_info = clean_evidence.get(field) if isinstance(clean_evidence.get(field), dict) else {}
-            assessment_confidence = assessment.get("confidence") if isinstance(assessment.get("confidence"), (int, float)) else None
-            evidence_confidence = evidence_info.get("confidence") if isinstance(evidence_info.get("confidence"), (int, float)) else None
+            assessment_confidence = _reported_confidence(assessment.get("confidence"))
+            evidence_confidence = _reported_confidence(evidence_info.get("confidence"))
             confidence = float(assessment_confidence if assessment_confidence is not None else evidence_confidence) if (assessment_confidence is not None or evidence_confidence is not None) else None
             needs_human = bool(assessment.get("needs_review"))
             requires_confidence = field in assessment_required_fields or field in evidence_required_fields
             evidence_failed = field in evidence_required_fields and (
                 not evidence_info.get("block_ids")
-                or not isinstance(evidence_info.get("confidence"), (int, float))
-                or float(evidence_info.get("confidence")) <= minimum
+                or evidence_confidence is None
+                or evidence_confidence <= minimum
             )
             assessment_outcome = str(assessment.get("outcome") or "")
             # A model may be confident about an answer while simultaneously
@@ -2789,8 +2812,8 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
             ):
                 record[field] = None
                 value = None
-            assessment_confidence = assessment.get("confidence") if isinstance(assessment.get("confidence"), (int, float)) else None
-            evidence_confidence = evidence_info.get("confidence") if isinstance(evidence_info.get("confidence"), (int, float)) else None
+            assessment_confidence = _reported_confidence(assessment.get("confidence"))
+            evidence_confidence = _reported_confidence(evidence_info.get("confidence"))
             confidence = float(assessment_confidence if assessment_confidence is not None else evidence_confidence) if (assessment_confidence is not None or evidence_confidence is not None) else None
             reason = str(assessment.get("reason") or evidence_info.get("reason") or "Model assessment.")
             needs_human = bool(assessment.get("needs_review"))

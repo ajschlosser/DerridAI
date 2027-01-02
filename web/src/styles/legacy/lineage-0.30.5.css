@@ -418,6 +418,10 @@ a {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  /* Labels stay whole on one line each, but the items may wrap between
+     themselves at narrow widths: clipping them there would lose content
+     under WCAG 1.4.10 reflow and 1.4.12 text spacing. */
+  flex-wrap: wrap;
   white-space: nowrap;
   overflow: hidden;
   font-size: 0.78125rem;

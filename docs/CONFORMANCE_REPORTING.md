@@ -139,7 +139,7 @@ The verification result is a statement about the disposition's state, never a
 claim itself. The full conformance claim remains the owner's act, citing the
 verified disposition and the package's limitations.
 
-> **Owner decision (recorded 2027-01-03).** Release dispositions standardize
+> **Owner decision (recorded 2027-01-01).** Release dispositions standardize
 > on a **GPG detached signature**. The owner signs the package's canonical
 > bytes with their GPG key and records the form, the signature value, and the
 > signer in the disposition; cryptographic verification is delegated to GPG's

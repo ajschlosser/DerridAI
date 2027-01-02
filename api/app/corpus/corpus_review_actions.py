@@ -621,11 +621,14 @@ class ReviewActionsMixin:
                 # single-record review path does.
                 _mark_human_touch(record, ["__review__"])
                 if disposition == "accepted":
-                    record["needs_review"] = False; record["review_reason"] = ""
+                    record["needs_review"] = False
+                    record["review_reason"] = ""
                 elif disposition == "rejected":
-                    record["needs_review"] = False; record["review_reason"] = str(reason or "Rejected during human review.")
+                    record["needs_review"] = False
+                    record["review_reason"] = str(reason or "Rejected during human review.")
                 else:
-                    record["needs_review"] = True; record["review_reason"] = str(reason or record.get("review_reason") or "Pending human review.")
+                    record["needs_review"] = True
+                    record["review_reason"] = str(reason or record.get("review_reason") or "Pending human review.")
                 record["record_revision"] = current_revision + 1
                 counters["changed"] += 1
 
@@ -1157,7 +1160,8 @@ class ReviewActionsMixin:
             record["record_revision"] = declared_record_revision(record, operation="the bulk metadata edit") + 1
             _sync_record_metadata_state(record, profile)
             inline, full = _citation_strings(record)
-            record["inline_citation"] = inline; record["full_citation"] = full
+            record["inline_citation"] = inline
+            record["full_citation"] = full
             changed_ids.append(str(record.get("record_id") or ""))
         if not changed_ids:
             raise ValueError("No records matched the bulk metadata selection.")

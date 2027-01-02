@@ -539,6 +539,10 @@ class ResponseCacheMixin:
             "retrieval": result.get("retrieval") or {},
             "pipeline_stages": result.get("stages") or [],
             "warnings": result.get("warnings") or [],
+            # Flag-only evidence warnings (§15 item 4), stored with the run at
+            # generation time. Absent on answers saved before the contract
+            # exists: no flag is shown and nothing claims the answer was checked.
+            "evidence_warnings": result.get("evidence_warnings"),
             "evidence_summary": compact_evidence,
             "evidence": evidence,
             "evidence_count": len(evidence),

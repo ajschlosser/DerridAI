@@ -301,6 +301,19 @@ class ScholarlyBoundaryChangeModel(BaseModel):
     argumentative_move: bool = False
 
 
+def _unreported_confidence(value: Any, fallback: Any) -> Any:
+    """Map a boolean model confidence to the boundary's "not reported" value.
+
+    Python's ``True`` is an ``int``, so pydantic's lax mode coerces a model
+    answering ``"confidence": true`` into ``1.0`` — fabricating maximum
+    certainty the model never expressed (the false-certainty failure D06's
+    confidence contract forbids). A boolean is malformed input, not a score:
+    read it as if the model had not reported confidence at all, so the field
+    takes the ordinary "confidence missing" review path.
+    """
+    return fallback if isinstance(value, bool) else value
+
+
 class BoundaryDecisionModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
     after_block_id: str
@@ -308,6 +321,13 @@ class BoundaryDecisionModel(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     reason: str = ""
     change: ScholarlyBoundaryChangeModel = Field(default_factory=ScholarlyBoundaryChangeModel)
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _boolean_confidence_reads_as_unreported(cls, value: Any) -> Any:
+        # This field's absent value is its 0.0 default, so an unreported
+        # boolean reads exactly like a model that stayed silent.
+        return _unreported_confidence(value, 0.0)
 
 
 
@@ -350,6 +370,11 @@ class FieldEvidenceModel(BaseModel):
     block_ids: list[str] = Field(default_factory=list)
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
     reason: str = ""
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _boolean_confidence_reads_as_unreported(cls, value: Any) -> Any:
+        return _unreported_confidence(value, None)
 
 
 
@@ -501,6 +526,11 @@ class RecordFieldAssessmentModel(BaseModel):
     needs_review: bool
     reason: str = Field(max_length=500)
     outcome: Literal["supported_value", "no_supported_value", "uncertain"]
+
+    @field_validator("confidence", mode="before")
+    @classmethod
+    def _boolean_confidence_reads_as_unreported(cls, value: Any) -> Any:
+        return _unreported_confidence(value, None)
 
 
 

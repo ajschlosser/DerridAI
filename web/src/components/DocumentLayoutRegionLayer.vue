@@ -167,11 +167,25 @@ function onMove(event: PointerEvent) {
   }
   draftRect.value = { x0: drag.x0, y0: drag.y0, x1: pt.x, y1: pt.y };
 }
+// Click-to-place: a press-and-release that never travels beyond the drag
+// threshold puts a default-sized region where the reviewer clicked. Creating
+// a region therefore does not require dragging (WCAG 2.5.7); drag-to-draw
+// remains available for reviewers who want to draw the exact outline.
+const CLICK_PLACE_WIDTH = 0.42;
+const CLICK_PLACE_HEIGHT = 0.28;
+
+function defaultDrawRect(x: number, y: number) {
+  const x0 = Math.min(Math.max(0, x - CLICK_PLACE_WIDTH / 2), 1 - CLICK_PLACE_WIDTH);
+  const y0 = Math.min(Math.max(0, y - CLICK_PLACE_HEIGHT / 2), 1 - CLICK_PLACE_HEIGHT);
+  return { x0, y0, x1: x0 + CLICK_PLACE_WIDTH, y1: y0 + CLICK_PLACE_HEIGHT };
+}
+
 function onUp() {
   if (drag?.kind === "draw" && draftRect.value) {
     const width = Math.abs(draftRect.value.x1 - draftRect.value.x0);
     const height = Math.abs(draftRect.value.y1 - draftRect.value.y0);
     if (width >= 0.03 && height >= 0.03) emit("draw", { ...draftRect.value });
+    else emit("draw", defaultDrawRect(drag.x0, drag.y0));
   }
   drag = null;
   draftRect.value = null;

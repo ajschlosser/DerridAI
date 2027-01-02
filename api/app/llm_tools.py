@@ -479,7 +479,8 @@ def _crossref_candidates(seed: WorkMetadataSeed) -> list[dict[str, Any]]:
         for person in item.get("author") or []:
             if isinstance(person, dict):
                 name = " ".join(str(person.get(k) or "").strip() for k in ("given", "family") if str(person.get(k) or "").strip())
-                if name: authors.append(name)
+                if name:
+                    authors.append(name)
         issued = (((item.get("issued") or {}).get("date-parts") or [[None]])[0] or [None])[0]
         kind = str(item.get("type") or "").casefold()
         source_type = "journal_article" if "journal" in kind else "book_chapter" if kind in {"book-chapter", "reference-entry"} else "book" if kind in {"book", "monograph", "edited-book"} else kind.replace("-", "_") or "article"

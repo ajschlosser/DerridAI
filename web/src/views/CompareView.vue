@@ -718,7 +718,10 @@ h2 {
 }
 @media (max-width: 900px) {
   .compare-panes {
-    grid-template-columns: 1fr;
+    /* minmax(0, …) keeps the single-column track shrinkable like the
+       two-column base rule; a bare 1fr floors at the content's min-content
+       width and overflows narrow viewports (WCAG 1.4.10 reflow). */
+    grid-template-columns: minmax(0, 1fr);
   }
   h1 {
     font-size: 1.6rem;

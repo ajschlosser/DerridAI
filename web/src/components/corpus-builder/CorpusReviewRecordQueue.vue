@@ -342,6 +342,13 @@ function recordSelectionChanged(recordId: string, event: Event) {
 .records-pane {
   background: var(--surface-subtle);
   border-inline-end: 1px solid var(--border-subtle);
+  /* The pane head and the pager are sticky bands pinned to the top and bottom
+     of this scrollport. Reserving their height keeps rows that keyboard focus
+     scrolls into view from landing underneath a band, where they would be
+     completely covered (WCAG 2.4.11 Focus Not Obscured). Measured bands: the
+     head is 59px tall and the pager 47px, plus an 8px breathing margin. */
+  scroll-padding-top: 67px;
+  scroll-padding-bottom: 55px;
 }
 .pane-head {
   position: sticky;
@@ -376,6 +383,10 @@ function recordSelectionChanged(recordId: string, event: Event) {
 }
 .queue-toggle {
   font-size: 0.8125rem;
+  /* The « glyph alone measures ~22.6px wide; the WCAG 2.5.8 pointer-target
+     minimum is 24px. */
+  min-width: 24px;
+  min-height: 24px;
 }
 /* A single header row: the select-all box lines up with the row boxes below; its words are for assistive technology. */
 .select-visible span {
@@ -399,8 +410,11 @@ function recordSelectionChanged(recordId: string, event: Event) {
 }
 .select-visible input,
 .record-select input {
-  inline-size: 18px;
-  block-size: 18px;
+  /* 24x24 pointer targets (WCAG 2.5.8). min-height is set explicitly
+     because a global min-height:40 rule outranks block-size alone. */
+  inline-size: 24px;
+  block-size: 24px;
+  min-height: 24px;
   accent-color: var(--ui-accent);
 }
 .record-row-wrap {

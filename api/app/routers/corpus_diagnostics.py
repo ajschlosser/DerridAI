@@ -26,13 +26,24 @@ tests/test_corpus_route_table.py for the pin.
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 
 from ..corpus.corpus_builder import pdf_corpus_builds
+from ..enrichment_ledger import LedgerReadError
 from ..http_auth import require_admin
+
+logger = logging.getLogger(__name__)
+
+# A coded, client-safe answer for an unreadable ledger: the exception detail
+# (ledger path, OS error) stays in the server log, never in the response.
+_LEDGER_UNREADABLE_DETAIL = (
+    "Enrichment diagnostics are unavailable: the ledger exists but cannot be "
+    "read. Check the ledger file and its permissions, then retry."
+)
 
 # No tags here on purpose: the corpus façade's APIRouter carries
 # tags=["corpus-builder"], and FastAPI applies those to every route as it
@@ -66,12 +77,23 @@ def get_pdf_corpus_enrichment_metrics(build_id: str = "", run_id: str = "", arm:
         return pdf_corpus_builds.enrichment_metrics(build_id, run_id, arm, group_by)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Corpus build not found") from exc
+    except LedgerReadError as exc:
+        # An unreadable ledger is an operational failure, not an empty one:
+        # the administrator gets a coded, actionable 503 while the ledger
+        # path and OS error stay in the server log.
+        logger.exception("Enrichment ledger could not be read for metrics")
+        raise HTTPException(status_code=503, detail=_LEDGER_UNREADABLE_DETAIL) from exc
 
 
 @router.get("/api/pdf/corpus-enrichment-ledger.csv")
 def export_pdf_corpus_enrichment_ledger():
     """Every ledger event as one CSV row with its experiment columns, for analysis outside the app."""
-    return Response(pdf_corpus_builds.enrichment_ledger_csv(), media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="enrichment-ledger.csv"'})
+    try:
+        csv_text = pdf_corpus_builds.enrichment_ledger_csv()
+    except LedgerReadError as exc:
+        logger.exception("Enrichment ledger could not be read for CSV export")
+        raise HTTPException(status_code=503, detail=_LEDGER_UNREADABLE_DETAIL) from exc
+    return Response(csv_text, media_type="text/csv", headers={"Content-Disposition": 'attachment; filename="enrichment-ledger.csv"'})
 
 
 @router.get("/api/pdf/corpus-builds/{build_id}/download-unfinished")

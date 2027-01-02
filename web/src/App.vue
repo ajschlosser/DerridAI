@@ -1011,8 +1011,9 @@ watch(
   color: var(--muted);
   text-decoration: none;
 }
-/* Page labels stay whole; the trailing description is the expendable part
-   and already ellipsizes on its own. */
+/* Page labels stay whole on one line each; at narrow widths the path wraps
+   between items and the trailing description wraps with them, so no part of
+   the breadcrumb is ever clipped (WCAG 1.4.10/1.4.12). */
 .vue-breadcrumb-path a,
 .vue-breadcrumb-path strong {
   flex-shrink: 0;
@@ -1024,8 +1025,12 @@ watch(
 }
 .shell-breadcrumb-meta {
   margin-left: 4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* The trailing description wraps like the rest of the path instead of
+     ellipsizing: under narrow viewports and WCAG text spacing the clipped
+     tail would be lost content (1.4.10/1.4.12). It must also undo the
+     path's nowrap inheritance, or the description stays one over-wide
+     line that the path clips. */
+  white-space: normal;
 }
 .skip-link {
   position: fixed;
