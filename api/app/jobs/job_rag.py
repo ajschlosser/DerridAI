@@ -17,12 +17,11 @@
 from __future__ import annotations
 
 import copy
-import re
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, Literal
 
 from .. import operation_events
 from ..chroma_store import ChromaStore
@@ -39,7 +38,7 @@ from ..models import RAGGradeRequest, RAGRunRequest
 from ..persistence import job_repository
 from ..pipelines.store import pipeline_store
 from ..pipelines.tracing import build_research_trace
-from ..rag import extract_evidence_ids, run_rag_pipeline, strip_evidence_markers
+from ..rag import run_rag_pipeline
 from ..research import research_threads
 from .job_state import (
     JobPayloadList,
@@ -252,39 +251,91 @@ class RAGJobManager(PersistentJobStateMixin):
         response_record_id: str,
         owner: str | None,
     ) -> dict[str, list[dict[str, Any]]]:
-        """Persist only citation-marked sentences as conservatively derived claims.
+        """Persist citation-marked claims and their support bindings atomically.
+
+        The structured relation is extracted from the raw generation before
+        citation rendering removes evidence markers (cELF remediation R23):
+
+        * One declared marker grammar and one declared attachment policy serve
+          extraction and presentation alike: a marker attaches to the sentence
+          that contains it, a marker-only segment attaches back to the
+          preceding claim (the trailing-citation convention), and markers with
+          no claim to attach to stay explicitly unresolved.
+        * Every claim persists its generation identity (run, response,
+          provider, model, attempt — D23), its granularity, the text basis
+          its offsets name (D15: raw-answer offsets are preferred; a rendered
+          fallback is declared as such), the marker grammar version, the
+          extraction contract version, and the intended relation with its
+          basis. A marker's existence records intent, never support.
+        * Claims and bindings persist as one transaction: a failed write
+          leaves no partial claim row and no orphan binding behind.
 
         Every evidence pin the answer requests receives a disposition (cELF
         remediation R21): a bound pin reports the Record identity, revision
         and source document as bound; a pin that cannot be bound says exactly
         why — no Record identity (direct spans without a Record are
         unsupported and refused explicitly), a cross-document span conflict,
-        or a marker with no evidence item behind it. Span provenance is
-        preserved: a span keeps its own source document and is never relabelled
-        with a conflicting parent identity. Unsourced or unversioned material
-        is bound but flagged advisory, never presented as sourced support.
+        a marker with no evidence item behind it, or a marker with no claim
+        text for it to attach to. Span provenance is preserved: a span keeps
+        its own source document and is never relabelled with a conflicting
+        parent identity. Unsourced or unversioned material is bound but
+        flagged advisory, never presented as sourced support.
         """
         from ..locator_contract import locator_fields
         from ..provenance_memory import (
             EvidenceSpan,
             GeneratedClaim,
             SupportBinding,
-            persist_generated_claim,
-            persist_support_binding,
+            persist_claim_provenance_group,
             resolve_evidence_source,
+        )
+        from ..rag import (
+            CLAIM_EXTRACTION_CONTRACT,
+            MARKER_GRAMMAR_VERSION,
+            segment_claims,
+            strip_evidence_markers,
         )
 
         # Persist support from the structured/raw generation before citation
-        # rendering removes evidence markers. Fall back to the rendered answer
-        # only for historical or externally supplied results without raw_answer.
-        answer = str(result.get("raw_answer") or result.get("answer") or "")
+        # rendering removes evidence markers. The raw answer is the preferred
+        # text basis (D15): its offsets are the answer's real positions. A
+        # historical or externally supplied result without a raw answer falls
+        # back to the rendered answer, and the persisted text basis declares
+        # that degradation instead of presenting rendered offsets as raw ones.
+        raw_answer = str(result.get("raw_answer") or "")
+        text_basis: Literal["raw_answer", "rendered_fallback"]
+        if raw_answer:
+            text_basis = "raw_answer"
+            answer_text = raw_answer
+        else:
+            text_basis = "rendered_fallback"
+            answer_text = str(result.get("answer") or "")
+        query_metadata = result.get("query_metadata")
+        language = (
+            str(query_metadata.get("response_language") or "") or None
+            if isinstance(query_metadata, dict)
+            else None
+        )
+        generation_provider = str(result.get("provider") or "") or None
+        generation_model = str(result.get("model") or "") or None
+        generation_attempt = None
+        for stage in result.get("stages") or []:
+            if isinstance(stage, dict) and stage.get("name") == "generation":
+                detail = stage.get("detail") if isinstance(stage.get("detail"), dict) else {}
+                raw_attempts = detail.get("attempts")
+                try:
+                    generation_attempt = int(raw_attempts) if raw_attempts else None
+                except (TypeError, ValueError):
+                    generation_attempt = None
+                break
+
         evidence_by_id = {
             str(item.get("evidence_id") or ""): item
             for item in result.get("evidence") or []
             if isinstance(item, dict) and item.get("evidence_id")
         }
-        claims: list[dict[str, Any]] = []
-        bindings: list[dict[str, Any]] = []
+        claims: list[GeneratedClaim] = []
+        bindings: list[SupportBinding] = []
         dispositions: dict[str, dict[str, Any]] = {}
 
         def disposition(evidence_id: str, **fields: Any) -> None:
@@ -293,20 +344,31 @@ class RAGJobManager(PersistentJobStateMixin):
             if evidence_id not in dispositions:
                 dispositions[evidence_id] = {"evidence_id": evidence_id, **fields}
 
-        for match in re.finditer(r"(?P<sentence>[^.!?]+(?:[.!?]|$))", answer):
-            sentence = match.group("sentence").strip()
-            evidence_ids = extract_evidence_ids(sentence)
+        claim_segments, unresolved_markers = segment_claims(answer_text, language)
+        for segment in claim_segments:
+            evidence_ids: list[str] = []
+            for occurrence in segment.markers:
+                for evidence_id in occurrence.ids:
+                    if evidence_id not in evidence_ids:
+                        evidence_ids.append(evidence_id)
             if not evidence_ids:
                 continue
-            claim = persist_generated_claim(GeneratedClaim(
+            claim = GeneratedClaim(
                 run_id=run_id,
                 response_record_id=response_record_id or None,
                 owner=owner,
-                claim_text=strip_evidence_markers(sentence),
-                answer_start=match.start(),
-                answer_end=match.end(),
-            ))
-            claims.append(claim.model_dump(mode="json"))
+                claim_text=strip_evidence_markers(segment.text),
+                answer_start=segment.start,
+                answer_end=segment.end,
+                granularity="sentence",
+                text_basis=text_basis,
+                marker_grammar_version=MARKER_GRAMMAR_VERSION,
+                extraction_contract=CLAIM_EXTRACTION_CONTRACT,
+                generation_provider=generation_provider,
+                generation_model=generation_model,
+                generation_attempt=generation_attempt,
+            )
+            claims.append(claim)
             for evidence_id in evidence_ids:
                 item = evidence_by_id.get(evidence_id)
                 if not isinstance(item, dict):
@@ -382,21 +444,26 @@ class RAGJobManager(PersistentJobStateMixin):
                         conflicting_source_document_ids=conflicting_documents,
                     )
                     continue
-                binding = persist_support_binding(SupportBinding(
+                bindings.append(SupportBinding(
                     claim_id=claim.claim_id,
                     owner=owner,
                     record_id=str(resolution["record_id"]),
                     record_revision=pinned_revision,
                     source_document_id=record_document,
                     source_spans=source_spans,
+                    # The intended relation of a plain citation marker under
+                    # the declared grammar. This records the generator's
+                    # intent, not validation: the claim's validation status
+                    # stays unvalidated until a human decides, and reuse
+                    # eligibility requires re-resolution (R22).
                     relation="supports",
+                    relation_basis=f"marker-grammar:{MARKER_GRAMMAR_VERSION}",
                     citation={
                         "inline": item.get("inline_citation"),
                         "full": item.get("full_citation"),
                         "evidence_marker": evidence_id,
                     },
                 ))
-                bindings.append(binding.model_dump(mode="json"))
                 if record_document is None:
                     reason = "missing_source_document"
                 elif pinned_revision is None:
@@ -412,9 +479,30 @@ class RAGJobManager(PersistentJobStateMixin):
                     advisory=record_document is None or pinned_revision is None,
                     reason=reason,
                 )
+
+        for occurrence in unresolved_markers:
+            for evidence_id in occurrence.ids:
+                if evidence_id in dispositions:
+                    continue
+                item = evidence_by_id.get(evidence_id)
+                record = item.get("record") if isinstance(item, dict) else {}
+                resolution = resolve_evidence_source(record) if isinstance(item, dict) else None
+                disposition(
+                    evidence_id,
+                    status="unresolved",
+                    reason="no_claim_attachment",
+                    record_id=resolution["record_id"] if resolution else None,
+                    record_revision=resolution["record_revision"] if resolution else None,
+                    source_document_id=resolution["source_document_id"] if resolution else None,
+                )
+
+        # Claims and their bindings are one scholarly fact: they persist
+        # together, so a failed transaction leaves no claim row without its
+        # bindings and no orphan binding behind (R23).
+        persist_claim_provenance_group(claims, bindings)
         return {
-            "claims": claims,
-            "support_bindings": bindings,
+            "claims": [claim.model_dump(mode="json") for claim in claims],
+            "support_bindings": [binding.model_dump(mode="json") for binding in bindings],
             "pin_dispositions": list(dispositions.values()),
         }
 

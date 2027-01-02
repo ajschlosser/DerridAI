@@ -345,8 +345,20 @@ export interface CitationResult {
   plain: string;
   locator: {
     recordId: string;
+    /**
+     * The coordinate axis the locator declares (cELF remediation R24):
+     * ``printed`` for printed page labels, ``physical`` for physical/PDF
+     * pages, ``time`` for seconds of audio. Absent when the record declares
+     * no locatable bound — an absent locator is reported, never substituted
+     * by a different axis.
+     */
+    kind?: "printed" | "physical" | "time";
     printedPageStart?: string | number;
     printedPageEnd?: string | number;
+    physicalPageStart?: string | number;
+    physicalPageEnd?: string | number;
+    timeStart?: number;
+    timeEnd?: number;
   };
 }
 

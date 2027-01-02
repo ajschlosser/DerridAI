@@ -105,4 +105,43 @@ describe("researchThreadMarkdown", () => {
     expect(md).toContain("_research.export_no_answer(failed)_");
     expect(md.split("## 2. Second?")[1]).not.toContain("research.export_references");
   });
+
+  it("identifies only the cited source when a cited title looks like another marker (R24)", () => {
+    // Two real source identities shipped in the run; only E0 is cited, and
+    // E0's title is "Study of [E1]". The downloaded thread — answer,
+    // references and Works Cited — must still identify only E0: the title's
+    // marker-like text is bibliographic text, never a second source.
+    const turn = {
+      ...data.turns[0],
+      answer: "The claim (Derrida, Study of [E1] 61) stands.",
+      references: [
+        {
+          evidence_id: "E0",
+          collection: "c",
+          record_id: "r9",
+          record_revision: 1,
+          inline_citation: "Derrida, Study of [E1] 61",
+          full_citation: "Derrida, Jacques. Study of [E1]: A Record.",
+          mla_citation: "Derrida, Jacques. *Study of [E1]*: A Record. 1967.",
+          locator: {},
+        },
+      ],
+    };
+    const md = researchThreadMarkdown(
+      {
+        ...data,
+        turns: [turn],
+        works_cited: ["Derrida, Jacques. *Study of [E1]*: A Record. 1967."],
+      },
+      tf,
+    );
+    expect(md).toContain("The claim (Derrida, Study of [E1] 61) stands.");
+    expect(md).toContain("- E0: Derrida, Jacques. *Study of [E1]*: A Record. 1967. — `c/r9` r1");
+    // The uncited identity never appears as a reference of its own.
+    expect(md).not.toContain("- E1:");
+    // Works Cited is one entry: the title rides it as literal text.
+    const cited = md.split("## research.export_works_cited")[1];
+    expect(cited).toContain("*Study of [E1]*");
+    expect(cited.split("\n\n").filter(Boolean)).toHaveLength(1);
+  });
 });

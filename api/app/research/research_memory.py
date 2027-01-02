@@ -393,14 +393,39 @@ def _support_status(support: dict[str, Any], in_evidence: dict[tuple[str, str], 
         }
         current = matching[0] if len(distinct_scopes) == 1 else None
     if current is None:
-        return {**support, "evidence_id": None, "status": "not_in_current_evidence"}
+        return {**support, "evidence_id": None, "status": "not_in_current_evidence",
+                "reuse": _reuse_guidance(support)}
     bound, now = support.get("record_revision"), current.get("record_revision")
     revised = bound is not None and now is not None and int(bound) != int(now)
     return {
         **support,
         "evidence_id": current.get("evidence_id"),
         "status": "revised_since_validation" if revised else "in_current_evidence",
+        "reuse": _reuse_guidance(support),
     }
+
+
+def _reuse_guidance(support: dict[str, Any]) -> str:
+    """Whether this support may steer a new answer as current precedent.
+
+    The four questions stay distinct (cELF remediation R22/R25): whether the
+    locator re-resolves against current state (``currency``), whether the
+    quoted words match the bound source (``quotation_status``), what the
+    reviewer decided (the claim row's own judgment), and eligibility — derived
+    here, never inherited from a citation tag or a stored decision alone. A
+    failed quotation check or contradicted currency blocks silent reuse;
+    support that cannot be checked against any authoritative state is reported
+    as not confirmed current rather than silently treated as current.
+    """
+    quotation = str(support.get("quotation_status") or "")
+    currency = str(support.get("currency") or "")
+    if quotation == "failed":
+        return "do_not_reuse"
+    if currency in ("stale", "rejected"):
+        return "do_not_reuse"
+    if currency in ("unresolved", "unverified"):
+        return "not_confirmed_current"
+    return "eligible"
 
 
 def select_prior_claims(
@@ -566,6 +591,15 @@ _SUPPORT_NOTES = {
     "not_in_current_evidence": "cited Record is not in current EVIDENCE; this support cannot be cited in this answer",
 }
 
+# Quotation outcomes worth stating in the steering note (cELF remediation R25):
+# a known failure blocks silent reuse, and an indeterminate check must never be
+# presented as verified. A matched quotation needs no note — silence is not a
+# verification claim either way.
+_QUOTATION_NOTES = {
+    "failed": "the quoted words did not match the bound source text; do not reuse this quotation as support",
+    "indeterminate": "the quotation could not be checked against the bound source text; do not present it as verified",
+}
+
 
 def render_responses(items: list[dict[str, Any]]) -> str:
     return "\n".join(
@@ -583,6 +617,9 @@ def render_claims(items: list[dict[str, Any]]) -> str:
         for support in item.get("support") or []:
             citation = (support.get("citation") or {}).get("inline") or support.get("record_id")
             note = _SUPPORT_NOTES[support["status"]].format(evidence_id=support.get("evidence_id"))
+            quotation_note = _QUOTATION_NOTES.get(str(support.get("quotation_status") or ""))
+            if quotation_note:
+                note = f"{note}; {quotation_note}"
             lines.append(f"  - {support.get('relation') or 'supports'}: {citation} - {note}")
         blocks.append("\n".join(lines))
     return "\n".join(blocks)

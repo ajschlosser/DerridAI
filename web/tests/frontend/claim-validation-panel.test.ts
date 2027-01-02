@@ -84,4 +84,41 @@ describe("ClaimValidationPanel", () => {
     expect(wrapper.text()).toContain("speaker: Derrida");
     expect(wrapper.text()).toContain("ann");
   });
+
+  it("keeps the advisory precedent list from asserting verification (R25)", async () => {
+    // Similarity is never support: the list states its advisory framing and
+    // the reviewer decision, and never presents a precedent's support as a
+    // verified or current quotation.
+    claimsApi.similar.mockResolvedValue({
+      items: [
+        {
+          claim_id: "c0",
+          claim_text: "Presence is always deferred.",
+          similarity: 0.87,
+          validated_by: "ann",
+          advisory: true,
+          support: [{ record_id: "r9", semantic: {} }],
+        },
+      ],
+    });
+    const wrapper = mountPanel();
+    await flushPromises();
+    expect(wrapper.text()).toContain("Advisory only");
+    expect(wrapper.text()).toContain("validated by ann");
+    expect(wrapper.text().toLowerCase()).not.toContain("verified");
+    expect(wrapper.text().toLowerCase()).not.toContain("matched");
+  });
+
+  it("surfaces a refused validation without changing the status (R22)", async () => {
+    claimsApi.setValidation.mockRejectedValue(
+      new Error("A claim cannot be validated while every support binding is contradicted."),
+    );
+    const wrapper = mountPanel();
+    await flushPromises();
+    await wrapper.findAll("button")[0].trigger("click");
+    await flushPromises();
+    expect(wrapper.get("[role=alert]").text()).toContain("contradicted");
+    expect(wrapper.text()).toContain("Not yet audited");
+    expect(wrapper.emitted("changed")).toBeFalsy();
+  });
 });

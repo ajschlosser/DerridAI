@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import re
+import unicodedata
 import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
@@ -57,6 +59,22 @@ SupportRelation = Literal["supports", "contrasts", "qualifies", "quotes", "attri
 SOURCE_RESOLVED = "resolved"
 SOURCE_ADVISORY = "advisory"
 SOURCE_MISSING_IDENTITY = "missing_record_identity"
+
+# Quotation verification (cELF remediation R25).
+#
+# A quotation result is explicit: unchecked (nothing was compared and the
+# reason is disclosed), matched (the quoted wording was found at the bound
+# source address), failed (the comparison ran and the wording did not match —
+# never promoted), or indeterminate (the check could not run to completion —
+# e.g. the source text is not locatable, or the Record declares its text is a
+# translation, so exact verification against the original wording is
+# impossible).
+#
+# The normalization policy declares exactly what comparison is authorized to
+# relax: Unicode NFC and whitespace folding only. Case, punctuation, negation
+# and wording are never normalized away — a dropped negation or reversed
+# wording stays a failure.
+QUOTATION_NORMALIZATION_POLICY = "quotation-normalization-v1"
 
 
 def _now() -> str:
@@ -166,6 +184,19 @@ class MetadataMemoryBinding(BaseModel):
 
 
 class GeneratedClaim(BaseModel):
+    """One generated claim, with everything needed to reconstruct how it was extracted.
+
+    Beyond the claim text and its offsets, the claim persists the extraction
+    contract that produced it (cELF remediation R23): the generation identity
+    (run, response, provider, model, attempt — D23 records immutable model
+    identity when available), the claim granularity, the text basis the
+    offsets name (D15 prefers raw-answer offsets; a rendered fallback is
+    declared as such and its offsets are never presented as raw-answer
+    positions), the marker grammar version, and the extraction contract
+    version. A claim whose offsets could not be recovered carries ``None``
+    offsets rather than an invented position.
+    """
+
     model_config = ConfigDict(extra="forbid")
     claim_id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     run_id: str | None = None
@@ -174,9 +205,17 @@ class GeneratedClaim(BaseModel):
     claim_text: str = Field(min_length=1)
     answer_start: int | None = Field(default=None, ge=0)
     answer_end: int | None = Field(default=None, ge=0)
+    granularity: str = "sentence"
+    text_basis: Literal["raw_answer", "rendered_fallback"] = "raw_answer"
+    marker_grammar_version: str | None = None
+    extraction_contract: str | None = None
+    generation_provider: str | None = None
+    generation_model: str | None = None
+    generation_attempt: int | None = Field(default=None, ge=1)
     validation_status: Literal["unvalidated", "validated", "rejected", "unresolved"] = "unvalidated"
     validated_by: str | None = None
     validated_at: str | None = None
+    validation_history: list[dict[str, Any]] = Field(default_factory=list)
     created_at: str = Field(default_factory=_now)
 
 
@@ -211,6 +250,12 @@ class SupportBinding(BaseModel):
     source_document_id: str | None = None
     source_spans: list[EvidenceSpan] = Field(default_factory=list)
     relation: SupportRelation
+    # Why this relation was recorded (cELF remediation R23): the declared
+    # marker grammar's default for a plain citation marker. The existence of
+    # a marker records the generator's intent, never validation — whether the
+    # evidence actually supports the claim is a separate resolver and human
+    # question.
+    relation_basis: str | None = None
     citation: dict[str, Any] | None = None
     # An immutable publication-row reference, when the bound evidence was
     # taken from a retained publication row. It complements the mutable
@@ -339,6 +384,27 @@ def persist_support_binding(binding: SupportBinding) -> SupportBinding:
     return binding
 
 
+def persist_claim_provenance_group(
+    claims: Sequence[GeneratedClaim],
+    bindings: Sequence[SupportBinding],
+) -> None:
+    """Persist generated claims and their support bindings atomically (cELF remediation R23).
+
+    A claim and the bindings that attach to it are one scholarly fact: a
+    claim row without its bindings — or a binding whose claim row never
+    committed — misrepresents what the generation asserted. The whole group
+    therefore writes in a single database transaction. If any write fails,
+    the transaction rolls back and no partial claim or binding row survives;
+    the caller sees the failure and can report it without reconstructing
+    half-persisted provenance.
+    """
+    claim_rows = [claim.model_dump(mode="json") for claim in claims]
+    binding_rows = [binding.model_dump(mode="json") for binding in bindings]
+    if not claim_rows and not binding_rows:
+        return
+    system_store.put_claim_provenance_group(claim_rows, binding_rows)
+
+
 def _record_document(record: dict[str, Any]) -> str:
     """The source document a Record resolves to, through the shared policy."""
     return str(resolve_evidence_source(record).get("source_document_id") or "")
@@ -413,15 +479,23 @@ def resolve_support_binding(
 ) -> SupportBinding:
     """Re-resolve a support binding against current canonical corpus state.
 
-    A missing record, revision mismatch, source mismatch, or failed exact quote
-    check is represented as stale/unresolved rather than silently reused.
+    The resolver answers exactly what this function checks, and nothing more:
+    whether the bound Record still exists, whether the pinned revision is the
+    current one, whether the Record still resolves to the pinned source
+    document, and whether the bound spans still agree with the Record's
+    source spans under the locator contract. A missing record, a revision
+    mismatch, a source mismatch or a span conflict is represented as
+    stale/unresolved rather than silently reused.
 
-    The single-source rule (cELF remediation R21, D12/EVID-001) applies on
-    both sides: a binding that names no source document cannot establish the
-    one source evidence must resolve to, so it stays unresolved; a Record
-    that resolves to no source document cannot confirm a source pin. An
-    absent revision pin stays distinct from an explicit first revision and
-    is never substituted.
+    This resolver does not check quoted wording: quotation verification is a
+    separate, explicit result (see ``verify_claim_quotations``, cELF
+    remediation R25) so that "the locator resolves" and "the words match"
+    stay distinct questions. The single-source rule (cELF remediation R21,
+    D12/EVID-001) applies on both sides: a binding that names no source
+    document cannot establish the one source evidence must resolve to, so it
+    stays unresolved; a Record that resolves to no source document cannot
+    confirm a source pin. An absent revision pin stays distinct from an
+    explicit first revision and is never substituted.
     """
     record = resolver(binding.record_id)
     if not record:
@@ -536,6 +610,254 @@ def resolve_historical_support_binding(
     if not _spans_confirm(binding, row):
         return binding.model_copy(update={"validation_status": "stale"})
     return binding.model_copy(update={"validation_status": "validated"})
+
+
+class QuotationSegmentCheck(BaseModel):
+    """One quoted segment of a claim, checked against the bound source address.
+
+    Ranges name positions in the claim text (``claim_start``/``claim_end``)
+    and in the source text the binding resolves to
+    (``source_start``/``source_end``); a segment whose source region could
+    not be located carries ``None`` source ranges rather than an invented
+    position.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    claim_start: int = Field(ge=0)
+    claim_end: int = Field(ge=0)
+    source_start: int | None = Field(default=None, ge=0)
+    source_end: int | None = Field(default=None, ge=0)
+    result: Literal["matched", "failed", "indeterminate"]
+    reason: str | None = None
+
+
+class QuotationVerification(BaseModel):
+    """The explicit quotation result for one claim binding (cELF remediation R25).
+
+    ``status`` is one of:
+
+    * ``unchecked`` — no comparison ran (the claim quotes nothing, or the
+      source text was not available); the ``reason`` discloses why. An
+      unchecked quotation is never presented as verified.
+    * ``matched`` — every quoted segment was found in the bound source text
+      under the declared normalization policy. Only a matched, eligible
+      check may be shown as verified.
+    * ``failed`` — the comparison ran and at least one quoted segment did
+      not match (reversed wording, dropped negation, altered punctuation).
+      A failure is never promoted and blocks silent support.
+    * ``indeterminate`` — the check could not run to completion: the source
+      text region is not locatable, or the Record declares its text is a
+      translation, so exact verification against the original wording is
+      impossible. Disclosed, never silently treated as a match.
+
+    ``source_revision`` names the Record revision the check ran against (an
+    absent revision stays absent); a changed revision triggers re-resolution
+    and a fresh check.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["unchecked", "matched", "failed", "indeterminate"]
+    normalization_policy: str = QUOTATION_NORMALIZATION_POLICY
+    source_revision: int | None = Field(default=None, ge=1)
+    reason: str | None = None
+    segments: list[QuotationSegmentCheck] = Field(default_factory=list)
+    checked_at: str | None = None
+
+
+# Quoted segments use paired quotation marks: curly double quotes, French
+# guillemets, or straight double quotes. Single quotes are nested-quotation
+# territory and are never treated as a quotation boundary.
+_QUOTED_SEGMENT_PATTERNS = (
+    re.compile(r"“[^”]{2,}”"),
+    re.compile(r"«[^»]{2,}»"),
+    re.compile(r'"[^"]{2,}"'),
+)
+
+# Translation methods whose declared text is not the author's original wording.
+_TRANSLATED_METHODS = frozenset({"human_translation", "machine_translation", "translated"})
+
+
+def _normalize_quotation_text(value: str) -> str:
+    """The declared normalization policy: NFC plus whitespace folding, nothing else.
+
+    Whitespace runs fold to a single space (the authorized normalization);
+    case, punctuation, negation and wording are preserved exactly, so a
+    reversed sentence or a dropped "not" stays a mismatch.
+    """
+    return unicodedata.normalize("NFC", " ".join(str(value or "").split()))
+
+
+def _span_character_regions(
+    binding: SupportBinding,
+    text: str,
+) -> list[tuple[int, int]] | None:
+    """Character regions of the binding's spans within the record text.
+
+    Returns ``None`` when the text region cannot be located: a span with no
+    character offsets (a time span, an identity-only span with ambiguous
+    offsets, or a span whose historical offsets never resolved) does not give
+    a locatable region in the record text, and the contract never invents one.
+    A binding with no spans at all cites the Record as a whole: the region is
+    the full text.
+    """
+    if not binding.source_spans:
+        return [(0, len(text))]
+    regions: list[tuple[int, int]] = []
+    for span in binding.source_spans:
+        start, end = span.character_start, span.character_end
+        if start is None or end is None or start < 0 or end <= start or end > len(text):
+            return None
+        regions.append((start, end))
+    return regions
+
+
+def verify_claim_quotations(
+    claim_text: str,
+    binding: SupportBinding,
+    record: dict[str, Any] | None,
+) -> QuotationVerification:
+    """Check every quoted segment of ``claim_text`` against the bound source.
+
+    The check is independent of locator resolution: the locator may resolve
+    while the quoted wording fails (reversed wording at the same valid
+    address), and a locator that does not resolve leaves the wording
+    indeterminate. Results are explicit (R25):
+
+    * The claim quotes nothing -> ``unchecked`` (``no_quotations``).
+    * No record state is available to compare against -> ``unchecked``
+      (``no_source_text``): the absent-check path is disclosed, never
+      presented as a match.
+    * The Record declares its text is a translation -> ``indeterminate``
+      (``translation_declared``): the bound wording cannot verify the
+      original.
+    * The bound span's text region is not locatable -> ``indeterminate``
+      (``span_text_not_locatable``).
+    * Otherwise every quoted segment is compared under the declared
+      normalization policy: found -> ``matched``, not found -> ``failed``.
+      One failed segment makes the whole check ``failed``; a known failure
+      is never promoted.
+    """
+    raw_revision = (record or {}).get("record_revision")
+    try:
+        source_revision = int(raw_revision) if raw_revision is not None else None
+    except (TypeError, ValueError):
+        source_revision = None
+
+    quoted = [
+        (match.start(), match.end(), match.group(0))
+        for pattern in _QUOTED_SEGMENT_PATTERNS
+        for match in pattern.finditer(str(claim_text or ""))
+    ]
+    quoted.sort(key=lambda item: item[0])
+    if not quoted:
+        return QuotationVerification(
+            status="unchecked",
+            source_revision=source_revision,
+            reason="no_quotations",
+            checked_at=_now(),
+        )
+    if not isinstance(record, dict):
+        return QuotationVerification(
+            status="unchecked",
+            source_revision=None,
+            reason="no_source_text",
+            checked_at=_now(),
+        )
+    text = str(record.get("text") or "")
+    if not text.strip():
+        return QuotationVerification(
+            status="unchecked",
+            source_revision=source_revision,
+            reason="no_source_text",
+            checked_at=_now(),
+        )
+
+    from .corpus.corpus_models import translation_disclosure
+
+    disclosure = translation_disclosure(record)
+    if str(disclosure.get("method") or "") in _TRANSLATED_METHODS:
+        return QuotationVerification(
+            status="indeterminate",
+            source_revision=source_revision,
+            reason="translation_declared",
+            checked_at=_now(),
+        )
+
+    regions = _span_character_regions(binding, text)
+    if regions is None:
+        return QuotationVerification(
+            status="indeterminate",
+            source_revision=source_revision,
+            reason="span_text_not_locatable",
+            checked_at=_now(),
+        )
+    region_texts = [
+        (start, end, _normalize_quotation_text(text[start:end]))
+        for start, end in regions
+    ]
+    joined_text = _normalize_quotation_text(" ".join(value for _, _, value in region_texts))
+
+    segments: list[QuotationSegmentCheck] = []
+    failed = False
+    indeterminate = False
+    for claim_start, claim_end, raw_quote in quoted:
+        content = _normalize_quotation_text(raw_quote.strip("“”«»\"").strip())
+        if not content:
+            indeterminate = True
+            segments.append(QuotationSegmentCheck(
+                claim_start=claim_start,
+                claim_end=claim_end,
+                result="indeterminate",
+                reason="empty_quote",
+            ))
+            continue
+        # Prefer the exact region that contains the quote, so the reported
+        # source ranges name the span the wording was actually found in; a
+        # quote crossing a region boundary is checked against the joined
+        # regions and reports the joined range.
+        hit = next(
+            ((start, end) for start, end, value in region_texts if content in value),
+            None,
+        )
+        if hit is not None:
+            segments.append(QuotationSegmentCheck(
+                claim_start=claim_start,
+                claim_end=claim_end,
+                source_start=hit[0],
+                source_end=hit[1],
+                result="matched",
+            ))
+            continue
+        if content in joined_text:
+            segments.append(QuotationSegmentCheck(
+                claim_start=claim_start,
+                claim_end=claim_end,
+                source_start=regions[0][0],
+                source_end=regions[-1][1],
+                result="matched",
+            ))
+            continue
+        failed = True
+        segments.append(QuotationSegmentCheck(
+            claim_start=claim_start,
+            claim_end=claim_end,
+            source_start=regions[0][0],
+            source_end=regions[-1][1],
+            result="failed",
+            reason="quoted_wording_not_found_at_bound_source",
+        ))
+    if failed:
+        status: Literal["unchecked", "matched", "failed", "indeterminate"] = "failed"
+    elif indeterminate:
+        status = "indeterminate"
+    else:
+        status = "matched"
+    return QuotationVerification(
+        status=status,
+        source_revision=source_revision,
+        checked_at=_now(),
+        segments=segments,
+    )
 
 
 def semantic_identity(value: Any) -> str:

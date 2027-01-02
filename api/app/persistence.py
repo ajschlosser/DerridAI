@@ -944,6 +944,83 @@ class SQLiteSystemRepository(SQLiteRepositoryBase):
             )
             conn.commit()
 
+    def put_claim_provenance_group(
+        self,
+        claims: list[dict[str, Any]],
+        bindings: list[dict[str, Any]],
+    ) -> None:
+        """Persist one group of generated claims and support bindings atomically.
+
+        The group is one scholarly fact (cELF remediation R23): every claim
+        and every binding rides a single SQLite transaction. Any failure —
+        including a failed write in the middle of the group — rolls the whole
+        transaction back, so no partial claim row or orphan binding survives
+        a failed persistence attempt.
+        """
+        claim_rows: list[tuple[Any, ...]] = []
+        for payload in claims:
+            claim_id = str(payload.get("claim_id") or "").strip()
+            claim_text = str(payload.get("claim_text") or "").strip()
+            if not claim_id or not claim_text:
+                raise ValueError("A generated claim needs claim_id and claim_text.")
+            claim_rows.append((
+                claim_id, payload.get("run_id"), payload.get("response_record_id"),
+                payload.get("owner"), claim_text, _json_dumps(payload),
+                str(payload.get("created_at") or ""), _iso_now(),
+            ))
+        binding_rows: list[tuple[Any, ...]] = []
+        for payload in bindings:
+            support_id = str(payload.get("support_binding_id") or "").strip()
+            claim_id = str(payload.get("claim_id") or "").strip()
+            relation = str(payload.get("relation") or "").strip()
+            if not support_id or not claim_id or not relation:
+                raise ValueError("A support binding needs support_binding_id, claim_id, and relation.")
+            binding_rows.append((
+                support_id, claim_id, payload.get("owner"), payload.get("record_id"),
+                payload.get("record_revision"), relation, _json_dumps(payload),
+                str(payload.get("created_at") or ""), _iso_now(),
+            ))
+        if not claim_rows and not binding_rows:
+            return
+        now = _iso_now()
+        with self._lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            for (
+                claim_id, run_id, response_record_id, owner, claim_text,
+                payload_json, created_at, _updated_at,
+            ) in claim_rows:
+                conn.execute(
+                    """
+                    INSERT INTO generated_claims
+                        (claim_id,run_id,response_record_id,owner,claim_text,payload_json,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?)
+                    ON CONFLICT(claim_id) DO UPDATE SET
+                        payload_json=excluded.payload_json, updated_at=excluded.updated_at
+                    """,
+                    (
+                        claim_id, run_id, response_record_id, owner, claim_text,
+                        payload_json, created_at or now, now,
+                    ),
+                )
+            for (
+                support_id, claim_id, owner, record_id, record_revision,
+                relation, payload_json, created_at, _updated_at,
+            ) in binding_rows:
+                conn.execute(
+                    """
+                    INSERT INTO claim_support_bindings
+                        (support_binding_id,claim_id,owner,record_id,record_revision,relation,payload_json,created_at,updated_at)
+                    VALUES(?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(support_binding_id) DO UPDATE SET
+                        payload_json=excluded.payload_json, updated_at=excluded.updated_at
+                    """,
+                    (
+                        support_id, claim_id, owner, record_id, record_revision,
+                        relation, payload_json, created_at or now, now,
+                    ),
+                )
+            conn.commit()
+
     def list_claim_support_bindings(self, claim_id: str, *, owner: str | None = None) -> list[dict[str, Any]]:
         owner_filter = str(owner) if owner is not None else None
         with self._lock, self._connect() as conn:

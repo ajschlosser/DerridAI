@@ -23,12 +23,7 @@ from typing import Any
 
 from ..bibliography import _mla_author_name, _mla_citation
 from ..locator_contract import TIME, locator_fields
-from ..research.research_semantics import (
-    SPEAKER_ID,
-    semantic_text,
-    source_author,
-    source_work_label,
-)
+from ..research.research_semantics import source_author, source_work_label
 from .corpus_models import translation_disclosure, translation_disclosure_text
 
 
@@ -70,7 +65,11 @@ def _time_span_bounds(record: dict[str, Any]) -> list[tuple[float | int, float |
 
 
 def _citation_strings(record: dict[str, Any]) -> tuple[str, str]:
-    author = source_author(record) or semantic_text(record, SPEAKER_ID)
+    # Author stays document authorship only (cELF remediation R24): a speaker
+    # field is who is heard in a record, never who wrote it. When no author is
+    # recorded the citation simply omits one — it is never fabricated from a
+    # speaker identity.
+    author = source_author(record)
     work = source_work_label(record)
     edition = str(record.get("edition") or "")
     year = record.get("year") or ""

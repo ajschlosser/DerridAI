@@ -275,6 +275,15 @@ class SystemStore:
         with self._lock:
             self.repository.put_claim_support_binding(payload)
 
+    def put_claim_provenance_group(
+        self,
+        claims: list[dict[str, Any]],
+        bindings: list[dict[str, Any]],
+    ) -> None:
+        """Atomically persist generated claims with their support bindings (R23)."""
+        with self._lock:
+            self.repository.put_claim_provenance_group(claims, bindings)
+
     def list_claim_support_bindings(self, claim_id: str, *, owner: str | None = None) -> list[dict[str, Any]]:
         with self._lock:
             return self.repository.list_claim_support_bindings(claim_id, owner=owner)

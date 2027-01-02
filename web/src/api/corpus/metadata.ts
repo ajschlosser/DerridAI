@@ -135,6 +135,12 @@ export interface RecordResearchClaim {
   citation: { inline?: string; full?: string };
   /** "stale": bound to an earlier revision or source; never applied to the current text. */
   binding_status: "current" | "stale" | "unresolved";
+  /**
+   * Whether the claim's quoted words match the bound source (cELF remediation
+   * R25) — a separate question from whether the locator resolves. Absent when
+   * the check did not run: an unchecked quotation is never a match.
+   */
+  quotation_status?: "unchecked" | "matched" | "failed" | "indeterminate";
 }
 
 const recordUrl = (buildId: string, recordId: string) =>

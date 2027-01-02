@@ -23,6 +23,16 @@ projection: the claim text is the embedded document; its
 metadata is the reviewer-validated support (relation, cited Record IDs/revisions) and
 a snapshot of the cited Record's *current, checked* attribution assertions.
 
+Before validation, indexing, display as current or reuse, every binding is
+re-resolved against the authorized source state that is available (cELF remediation
+R22): the caller's audited Record map first, then an optional ``record_resolver``.
+A resolver outcome never overwrites a human decision — the decision row keeps
+every historical judgment in ``validation_history`` — and a binding whose
+authoritative state contradicts it (stale pin, withdrawn target, foreign source)
+or whose quotation check failed never gains current eligibility. Bindings that
+cannot be checked against any authoritative state stay visibly ``unverified``
+rather than masquerading as current.
+
 Retrieval is advisory. Hits are joined back to authoritative rows (a claim that is no
 longer validated, or no longer visible to the caller, is dropped) and are shown as
 "similar validated claims". They never create support bindings, citations or values.
@@ -42,17 +52,24 @@ from .metadata.metadata_exemplar_retrieval import (
     _bounded_query_text,
     _distance_similarity,
 )
-from .provenance_memory import SupportBinding, resolve_support_binding
+from .provenance_memory import (
+    SupportBinding,
+    resolve_support_binding,
+    verify_claim_quotations,
+)
 
 COLLECTION_NAME = "derridai_validated_claims"
-# 2: schema-agnostic reviewed-field snapshot and deterministic citations in support.
-PROJECTION_VERSION = 2
+# 3: re-resolved support currency and quotation status ride the projection (R22/R25).
+PROJECTION_VERSION = 3
 DEFAULT_LIMIT = 5
 DEFAULT_MIN_SIMILARITY = 0.55
 # Bounds the snapshot so a wide schema cannot bloat projection metadata.
 SNAPSHOT_FIELD_LIMIT = 24
 VALIDATION_STATUSES = {"unvalidated", "validated", "rejected", "unresolved"}
-_USABLE_BINDING = {"validated", "unvalidated"}
+# Stored binding statuses that remain unusable even without authoritative state
+# to re-resolve against: a binding already judged stale/unresolved/rejected is
+# never silently re-admitted by the absence of a check.
+_SKIPPED_STORED_STATUSES = {"stale", "rejected", "unresolved"}
 
 
 def semantic_snapshot(record: dict[str, Any] | None) -> dict[str, Any]:
@@ -81,23 +98,156 @@ def semantic_snapshot(record: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-def _verified_record(binding: dict[str, Any], record: dict[str, Any] | None) -> dict[str, Any] | None:
-    """Use a caller-supplied Record only when it resolves against the binding's identity and revision."""
-    if not isinstance(record, dict) or str(record.get("record_id") or "") != str(binding.get("record_id") or ""):
-        return None
-    try:
-        resolved = resolve_support_binding(SupportBinding.model_validate(binding), lambda _requested: record)
-    except Exception:
-        return None
-    return record if resolved.validation_status == "validated" else None
+def _authority_record(
+    binding: dict[str, Any],
+    records: dict[str, dict[str, Any]] | None,
+    record_resolver: Callable[[str], dict[str, Any] | None] | None,
+) -> tuple[bool, dict[str, Any] | None]:
+    """The authoritative Record state a binding can be re-resolved against.
+
+    Returns ``(available, record)``. The caller's audited Record map wins;
+    then the resolver seam (a server-owned authorized reader, when the caller
+    supplies one). The two ways to get no Record are deliberately distinct:
+
+    * ``available=False`` — no authoritative state was consulted at all (no
+      map entry and no resolver, or the reader errored). An honest unknown:
+      the binding is not contradicted, it simply could not be checked.
+    * ``available=True, record=None`` — an authoritative reader answered that
+      the Record does not exist. That is a withdrawal (cELF remediation D18):
+      support bound to it is contradicted, not merely unchecked.
+    """
+    record_id = str(binding.get("record_id") or "")
+    if records and record_id in records:
+        record = records[record_id]
+        if isinstance(record, dict):
+            return True, record
+    if record_resolver is not None:
+        try:
+            resolved = record_resolver(record_id)
+        except Exception:  # noqa: BLE001 - an unavailable reader is an honest unknown
+            return False, None
+        if isinstance(resolved, dict):
+            return True, resolved
+        return True, None
+    return False, None
+
+
+def _resolve_against(model: SupportBinding, record: dict[str, Any]) -> SupportBinding:
+    """Resolve a binding against an already-fetched authoritative Record.
+
+    The Record comes from authorized state (the caller's audited map or the
+    resolver seam); the resolver only compares identities, revisions and
+    spans against it.
+    """
+
+    def _fetch(_requested: str) -> dict[str, Any]:
+        return record
+
+    return resolve_support_binding(model, _fetch)
+
+
+def _support_outcomes(
+    claim: dict[str, Any],
+    bindings: list[dict[str, Any]],
+    records: dict[str, dict[str, Any]] | None,
+    record_resolver: Callable[[str], dict[str, Any] | None] | None,
+) -> list[dict[str, Any]]:
+    """Re-resolve every structurally usable binding and check its quotations.
+
+    One outcome per binding (cELF remediation R22/R25), keeping the four
+    questions distinct:
+
+    * ``currency`` — whether the binding re-resolves against the current
+      authorized state: ``current`` (resolved validated), ``stale``
+      (contradicted — including a withdrawn Record), ``unresolved``
+      (cannot establish — e.g. an absent pin), ``unverified`` (no
+      authoritative state was consulted), or ``rejected``.
+    * ``quotation_status`` — whether the quoted words match the bound source:
+      ``matched``, ``failed``, ``indeterminate`` or ``unchecked``.
+    * ``included`` — whether the binding appears in a memory entry's support
+      list. A binding the human rejected, or one too malformed to describe,
+      never is; a stored stale/rejected/unresolved judgment is never silently
+      re-admitted merely because no check ran. Contradicted or unchecked
+      bindings stay visible with their label instead of vanishing without a
+      trace: eligibility is carried by the currency and quotation labels, not
+      by erasure.
+
+    Resolver status never touches the claim's human decision: it labels
+    support here, and the decision row stays auditable on its own.
+    """
+    claim_id = str(claim.get("claim_id") or "")
+    claim_text = str(claim.get("claim_text") or "").strip()
+    outcomes: list[dict[str, Any]] = []
+    for binding in bindings:
+        if str(binding.get("claim_id") or "") != claim_id:
+            continue
+        record_id = str(binding.get("record_id") or "").strip()
+        relation = str(binding.get("relation") or "").strip()
+        if not record_id or not relation:
+            continue
+        stored = str(binding.get("validation_status") or "unvalidated")
+        base = {"binding": binding, "record": None, "quotation": None}
+        if stored == "rejected":
+            outcomes.append({**base, "included": False, "currency": "rejected",
+                             "quotation_status": "unchecked", "quotation_reason": None})
+            continue
+        available, record = _authority_record(binding, records, record_resolver)
+        if not available:
+            if stored in _SKIPPED_STORED_STATUSES:
+                outcomes.append({**base, "included": False, "currency": stored,
+                                 "quotation_status": "unchecked",
+                                 "quotation_reason": "no_authoritative_state"})
+                continue
+            outcomes.append({**base, "included": True, "currency": "unverified",
+                             "quotation_status": "unchecked",
+                             "quotation_reason": "no_authoritative_state"})
+            continue
+        if record is None:
+            # An authoritative reader answered that the Record no longer
+            # exists: a withdrawal (cELF remediation D18). The binding is
+            # contradicted, not merely unchecked — but it stays visible as
+            # stale support rather than disappearing without a trace.
+            outcomes.append({**base, "included": True, "currency": "stale",
+                             "quotation_status": "unchecked",
+                             "quotation_reason": "withdrawn_record"})
+            continue
+        try:
+            model = SupportBinding.model_validate(binding)
+            resolved = _resolve_against(model, record)
+            quotation = verify_claim_quotations(claim_text, model, record)
+        except Exception:  # noqa: BLE001 - malformed provenance stays visible, never validated
+            outcomes.append({**base, "included": False, "currency": "unresolved",
+                             "quotation_status": "unchecked",
+                             "quotation_reason": "malformed_binding"})
+            continue
+        currency = {"validated": "current"}.get(resolved.validation_status, resolved.validation_status)
+        outcomes.append({
+            **base,
+            "record": record,
+            "included": True,
+            "currency": currency,
+            "quotation_status": quotation.status,
+            "quotation_reason": quotation.reason,
+            "quotation": quotation,
+        })
+    return outcomes
 
 
 def derive_entry(
     claim: dict[str, Any],
     bindings: list[dict[str, Any]],
     records: dict[str, dict[str, Any]] | None = None,
+    record_resolver: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any] | None:
-    """Canonical memory entry for one validated claim, or None if it is not eligible."""
+    """Canonical memory entry for one validated claim, or None if it is not eligible.
+
+    Support items carry their re-resolved ``currency`` and ``quotation_status``
+    so no consumer can present stale or unmatched support as current (R22/R25).
+    Validated-claim memory is provenance memory, not a bag of approved prose:
+    a legacy or malformed claim with no usable evidence binding must never
+    become retrievable precedent merely because its ``validation_status`` says
+    "validated".
+    """
     if str(claim.get("validation_status") or "") != "validated":
         return None
     claim_id = str(claim.get("claim_id") or "").strip()
@@ -105,24 +255,27 @@ def derive_entry(
     if not claim_id or not text:
         return None
     support = []
-    for binding in bindings:
-        if str(binding.get("claim_id") or "") != claim_id:
+    for outcome in _support_outcomes(claim, bindings, records, record_resolver):
+        if not outcome["included"]:
             continue
-        if str(binding.get("validation_status") or "unvalidated") not in _USABLE_BINDING:
-            continue
-        record_id = str(binding.get("record_id") or "").strip()
-        relation = str(binding.get("relation") or "").strip()
-        if not record_id or not relation:
-            continue
+        binding = outcome["binding"]
+        record = outcome["record"]
         citation = binding.get("citation") if isinstance(binding.get("citation"), dict) else {}
         support.append({
-            "record_id": record_id,
+            "record_id": str(binding.get("record_id") or "").strip(),
             "record_revision": binding.get("record_revision"),
-            "relation": relation,
+            "relation": str(binding.get("relation") or "").strip(),
             "source_document_id": binding.get("source_document_id"),
             # Citations were rendered by deterministic code when the claim was bound.
             "citation": {key: citation.get(key) for key in ("inline", "full") if citation.get(key)},
-            "semantic": semantic_snapshot(_verified_record(binding, (records or {}).get(record_id))),
+            # The four questions stay distinct in the data (R22/R25): currency
+            # (does the binding re-resolve), quotation (do the words match),
+            # the reviewer decision (on the claim row), and eligibility
+            # (derived here, never stored as truth).
+            "currency": outcome["currency"],
+            "quotation_status": outcome["quotation_status"],
+            "quotation_reason": outcome.get("quotation_reason"),
+            "semantic": semantic_snapshot(record) if outcome["currency"] == "current" else {},
         })
     # Validated-claim memory is provenance memory, not a bag of approved prose.
     # A legacy or malformed claim with no usable evidence binding must never become
@@ -275,18 +428,34 @@ def apply_claim_validation(
     actor: str,
     owner: str | None,
     record: dict[str, Any] | None = None,
+    record_resolver: Callable[[str], dict[str, Any] | None] | None = None,
     index_factory: Callable[[], ClaimMemoryIndex],
 ) -> dict[str, Any]:
     """Record a human audit decision on a generated claim, then update the projection.
 
-    A claim cannot be validated without at least one usable support binding. The
-    SQLite row is authoritative and committed first once the decision is admissible.
-    ``validated`` adds the claim to validated-claim memory; any other status removes
-    it. A projection failure is reported in the result and never undoes or hides the
-    audit decision.
+    A claim cannot be validated without at least one usable support binding,
+    and validation re-resolves every binding against the authorized source
+    state that is available before the decision is written (cELF remediation
+    R22): a claim whose support is contradicted by current state — a stale
+    pin, a withdrawn target, a foreign source — or whose quotations all
+    failed their check, gains no current eligibility and no index write. A
+    resolver outcome never overwrites the human decision: bindings that
+    cannot be checked stay visibly unverified, the decision row keeps every
+    historical judgment in ``validation_history``, and a refused attempt
+    leaves the prior judgment untouched and auditable.
+
+    ``validated`` adds the claim to validated-claim memory; any other status
+    removes it. A projection failure is reported in the result and never
+    undoes or hides the audit decision.
     """
     if status not in VALIDATION_STATUSES:
         raise ValueError("status must be unvalidated, validated, rejected, or unresolved")
+    # Capture the judgment being replaced BEFORE it is overwritten: an
+    # auditor must still see what a reviewer decided before this decision
+    # (R22: historical judgments are kept, never overwritten in place).
+    previous_status = str(claim.get("validation_status") or "")
+    previous_actor = claim.get("validated_by")
+    previous_decided_at = claim.get("validated_at")
     claim = {
         **claim,
         "validation_status": status,
@@ -295,11 +464,63 @@ def apply_claim_validation(
     }
     records = {str(record["record_id"]): record} if isinstance(record, dict) and record.get("record_id") else {}
     bindings = system_store.list_claim_support_bindings(str(claim["claim_id"]), owner=owner)
-    entry = derive_entry(claim, bindings, records)
-    if status == "validated" and entry is None:
-        raise ValueError(
-            "A claim requires at least one usable support binding before it can be validated."
+
+    if status == "validated":
+        outcomes = _support_outcomes(claim, bindings, records, record_resolver)
+        usable = [outcome for outcome in outcomes if outcome["currency"] != "rejected"]
+        if not usable:
+            raise ValueError(
+                "A claim requires at least one usable support binding before it can be validated."
+            )
+        eligible = [
+            outcome for outcome in usable
+            if outcome["currency"] == "current" and outcome["quotation_status"] != "failed"
+        ]
+        if not eligible:
+            contradicted = all(
+                outcome["currency"] == "stale" or outcome["quotation_status"] == "failed"
+                for outcome in usable
+            )
+            if contradicted:
+                raise ValueError(
+                    "A claim cannot be validated while every support binding is contradicted "
+                    "by the current source state or its quotation check failed. Re-resolve "
+                    "the evidence or reopen the claim."
+                )
+            # Otherwise the bindings exist but none is currently resolvable
+            # (no authoritative state, or pins that cannot establish currency).
+            # The human decision is recorded; support stays labelled not-current
+            # rather than silently gaining eligibility.
+
+    entry = derive_entry(claim, bindings, records, record_resolver)
+
+    # Preserve the judgment being replaced, separately from the new one: an
+    # auditor must still see what a reviewer decided before this decision
+    # (R22: historical judgments are kept, never overwritten in place).
+    history = [
+        dict(item) for item in claim.get("validation_history") or [] if isinstance(item, dict)
+    ]
+    if (
+        previous_status
+        and previous_status != status
+        and previous_status != "unvalidated"
+        and not any(
+            item.get("status") == previous_status
+            and item.get("decided_at") == previous_decided_at
+            for item in history
         )
+    ):
+        history.append({
+            "status": previous_status,
+            "actor": previous_actor,
+            "decided_at": previous_decided_at,
+        })
+    history.append({
+        "status": status,
+        "actor": None if status == "unvalidated" else actor,
+        "decided_at": None if status == "unvalidated" else claim.get("validated_at"),
+    })
+    claim["validation_history"] = history[-100:]
 
     # The audit row is canonical and is committed before touching the rebuildable
     # vector projection. Projection failures therefore never erase a valid decision.
@@ -322,6 +543,10 @@ def validated_claims_citing(system_store: Any, record: dict[str, Any], *, limit:
     A cross-reference for Record Review, not metadata memory: each binding is
     re-resolved against the record as it is now, so support bound to an earlier
     revision is shown as stale rather than silently applied to the current text.
+    The quotation check runs alongside the re-resolution (R22/R25), keeping the
+    two questions distinct in the display: whether the locator resolves
+    (``binding_status``) and whether the quoted words match the bound source
+    (``quotation_status``). Neither label overwrites the reviewer decision.
     """
     record_id = str(record.get("record_id") or "")
     if not record_id:
@@ -334,9 +559,15 @@ def validated_claims_citing(system_store: Any, record: dict[str, Any], *, limit:
         claim = system_store.get_generated_claim(str(raw.get("claim_id") or ""))
         if not claim or str(claim.get("validation_status") or "") != "validated":
             continue
+        quotation_status = "unchecked"
         try:
-            binding = resolve_support_binding(SupportBinding.model_validate(raw), lambda _requested: resolver_record)
+            model = SupportBinding.model_validate(raw)
+            binding = resolve_support_binding(model, lambda _requested: resolver_record)
             status = binding.validation_status
+            quotation = verify_claim_quotations(
+                str(claim.get("claim_text") or ""), model, resolver_record
+            )
+            quotation_status = quotation.status
         except Exception:  # noqa: BLE001 - malformed history stays visible as unresolved
             status = "unresolved"
         citation = raw.get("citation") if isinstance(raw.get("citation"), dict) else {}
@@ -350,6 +581,7 @@ def validated_claims_citing(system_store: Any, record: dict[str, Any], *, limit:
             "record_revision": raw.get("record_revision"),
             "citation": {key: citation.get(key) for key in ("inline", "full") if citation.get(key)},
             "binding_status": "current" if status == "validated" else status,
+            "quotation_status": quotation_status,
         })
         if len(out) >= limit:
             break

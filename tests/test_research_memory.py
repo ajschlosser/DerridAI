@@ -181,6 +181,101 @@ def test_validated_claim_support_is_checked_against_current_evidence():
     assert "cannot be cited in this answer" in text
 
 
+# --- Prior-claim steering carries quotation and reuse state (R22/R25) --------
+
+
+class _QuoteClaimStore:
+    """Validated claims whose support bindings name two records, one misquoted."""
+
+    def get_generated_claim(self, claim_id, owner=None):
+        return {
+            "claim_id": claim_id,
+            "claim_text": 'The source says "Hospitality is never simple".',
+            "validation_status": "validated",
+        }
+
+    def list_claim_support_bindings(self, claim_id, owner=None):
+        return [
+            {"claim_id": claim_id, "record_id": "r-bad", "record_revision": 2,
+             "relation": "supports", "citation": {"inline": "(Derrida, 25)"}},
+            {"claim_id": claim_id, "record_id": "r-good", "record_revision": 2,
+             "relation": "supports", "citation": {"inline": "(Derrida, 26)"}},
+        ]
+
+
+def test_derived_support_carries_quotation_outcome_and_reuse_label():
+    """The real derivation labels each support with its quotation outcome."""
+    from app import claim_memory
+
+    store = _QuoteClaimStore()
+    claim = store.get_generated_claim("c1")
+    bindings = store.list_claim_support_bindings("c1")
+    records = {
+        "r-bad": {"record_id": "r-bad", "record_revision": 2, "source_document_id": "doc-a",
+                  "text": "Simple is never hospitality, however conditional."},
+        "r-good": {"record_id": "r-good", "record_revision": 2, "source_document_id": "doc-a",
+                   "text": "Hospitality is never simple."},
+    }
+    entry = claim_memory.derive_entry(claim, bindings, records)
+    assert entry is not None
+    quotes = {item["record_id"]: item["quotation_status"] for item in entry["support"]}
+    assert quotes == {"r-bad": "failed", "r-good": "matched"}
+
+
+def test_prior_claim_steering_states_a_failed_quotation():
+    """A known quotation failure is stated in the note; a match stays silent."""
+    from app import claim_memory
+
+    store = _QuoteClaimStore()
+    entry = claim_memory.derive_entry(
+        store.get_generated_claim("c1"),
+        store.list_claim_support_bindings("c1"),
+        {
+            "r-bad": {"record_id": "r-bad", "record_revision": 2, "source_document_id": "doc-a",
+                      "text": "Simple is never hospitality, however conditional."},
+            "r-good": {"record_id": "r-good", "record_revision": 2, "source_document_id": "doc-a",
+                       "text": "Hospitality is never simple."},
+        },
+    )
+    evidence = [
+        {"evidence_id": "E1", "record": {"record_id": "r-bad", "record_revision": 2}},
+        {"evidence_id": "E2", "record": {"record_id": "r-good", "record_revision": 2}},
+    ]
+    items = [{**entry, "similarity": 0.9, "advisory": True}]
+    items[0]["support"] = [
+        rm._support_status(s, rm._evidence_records(evidence)) for s in entry["support"]
+    ]
+    text = rm.render_claims(items)
+    assert "did not match the bound source text" in text
+    assert "do not reuse this quotation as support" in text
+    # The matched quotation gets no verification claim either way: silence is
+    # not a verification statement.
+    assert "verified" not in text
+
+
+def test_unchecked_support_is_never_steered_as_confirmed_current():
+    """Without authoritative state every support is unchecked and not-current."""
+    out = rm.select_prior_claims(
+        "hospitality", owner=None, evidence=[], system_store=ClaimStore(),
+        index_factory=FakeClaimIndex,
+    )
+    assert out["items"]
+    for support in out["items"][0]["support"]:
+        assert support["quotation_status"] == "unchecked"
+        assert support["reuse"] == "not_confirmed_current"
+
+
+def test_reuse_guidance_labels_track_the_four_questions():
+    eligible = {"currency": "current", "quotation_status": "matched"}
+    failed_quote = {"currency": "current", "quotation_status": "failed"}
+    stale = {"currency": "stale", "quotation_status": "unchecked"}
+    unverified = {"currency": "unverified", "quotation_status": "unchecked"}
+    assert rm._reuse_guidance(eligible) == "eligible"
+    assert rm._reuse_guidance(failed_quote) == "do_not_reuse"
+    assert rm._reuse_guidance(stale) == "do_not_reuse"
+    assert rm._reuse_guidance(unverified) == "not_confirmed_current"
+
+
 def test_memory_guidance_records_what_steered_the_run(repo):
     response_text, claim_text, detail = rm.memory_guidance(
         "hospitality",

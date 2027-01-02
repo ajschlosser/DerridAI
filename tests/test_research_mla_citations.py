@@ -19,6 +19,7 @@ recorded Record metadata by deterministic code, never from the model."""
 from __future__ import annotations
 
 from app.corpus.corpus_citations import (
+    _citation_strings,
     mla_in_text,
     mla_works_cited,
     mla_works_cited_entry,
@@ -211,7 +212,13 @@ def test_an_extra_matching_a_record_entry_is_not_duplicated() -> None:
 
 
 def test_bind_sources_strips_memory_tags_and_renders_unmapped_ids_as_written() -> None:
-    """Internal grounding tags never reach the reader; an unmapped id is never invented."""
+    """Internal grounding tags never reach the reader; an unmapped id is never invented.
+
+    A tag with no citable form keeps its original marker text: it stays
+    visibly unbound instead of degrading into a bare or empty citation shell
+    (cELF remediation R24). Only the marker ranges the grammar parsed are
+    ever rendered, and inserted bibliographic text is literal.
+    """
     evidence = _evidence(GRAMMATOLOGIE)
     bound = _bind_sources(
         "A [prior-claim:xyz] and [[prior-response:abc]] claim [[E0]] plus [[E1]].",
@@ -219,5 +226,89 @@ def test_bind_sources_strips_memory_tags_and_renders_unmapped_ids_as_written() -
     )
     assert "prior-claim" not in bound and "prior-response" not in bound
     assert "(Cite 0)" in bound
-    # Missing from the citation map: rendered as written, never fabricated.
-    assert "(E1)" in bound
+    # Missing from the citation map: kept as written, never fabricated into
+    # a citation-looking shell.
+    assert "(E1)" not in bound
+    assert "[[E1]]" in bound
+
+
+def test_bind_sources_renders_inserted_titles_literally() -> None:
+    """A title that looks like a marker is bibliographic text, never a new citation.
+
+    Citing E0 whose title is ``Study of [E1]`` must identify only E0: the
+    inserted title rides the citation as written and is not re-parsed into a
+    second citation (cELF remediation R24).
+    """
+    record = {**GRAMMATOLOGIE, "work": "Study of [E1]: A Record"}
+    evidence = _evidence(record)
+    bound = _bind_sources(
+        "The claim cites one source [[E0]].",
+        evidence, False,
+        citation_map={"E0": "Derrida, Study of [E1] 61"},
+    )
+    assert "(Derrida, Study of [E1] 61)" in bound
+    # The title's [E1] did not become a second rendered citation.
+    assert bound.count("(") == 1
+
+
+def test_missing_author_is_never_fabricated_from_a_speaker() -> None:
+    """Speaker is who is heard in a record, never who wrote it (cELF remediation R24).
+
+    A record with a declared speaker but no recorded author cites without an
+    author: the speaker identity is never invented as authorship, and the work
+    is still cited without one.
+    """
+    record = {
+        "record_id": "r-dialogue", "work": "Phaedrus",
+        "field_assertions": {"derridai.speaker": [
+            {"assertion_id": "a-soc", "field_id": "derridai.speaker",
+             "field_name": "speaker", "record_id": "r-dialogue", "value": "Socrates",
+             "derivation_method": "model", "evaluation_status": "value_supported",
+             "record_revision": 1},
+        ]},
+        "current_field_assertions": {"derridai.speaker": "a-soc"},
+    }
+    inline, full = _citation_strings(record)
+    assert "Socrates" not in inline
+    assert "Socrates" not in full
+    assert "Phaedrus" in inline
+    assert "Phaedrus" in full
+    # The control: a recorded author is still cited.
+    authored = {**record, "document_author": "Plato"}
+    inline_authored, full_authored = _citation_strings(authored)
+    assert "Plato" in inline_authored or "Plato" in full_authored
+
+
+def test_thread_export_identifies_only_the_cited_source_when_a_title_looks_like_a_marker() -> None:
+    """Two real source identities; only E0 is cited; E0's title is "Study of [E1]"
+    (cELF remediation R24).
+
+    The downloaded thread — rendered answer, structured references and Works
+    Cited — must still identify only E0. Both accepted marker forms render,
+    the uncited E1 identity appears nowhere, and the title's marker-like text
+    rides the bibliography as literal text.
+    """
+    study = {**GRAMMATOLOGIE, "record_id": "r9", "work": "Study of [E1]: A Record",
+             "page_start": 61, "page_end": None}
+    uncited = {**NIETZSCHE, "record_id": "r8", "work": "Discipline"}
+    evidence = _evidence(study, uncited)
+    results = {
+        "j1": {"answer": "old", "raw_answer": "The claim [[E0]] stands; see also [E0].",
+               "evidence": evidence},
+    }
+    thread = {"thread_id": "t", "title": "T", "turns": [
+        {"turn_id": "u1", "ordinal": 1, "attempt": 1, "status": "completed",
+         "user_question": "Q", "job_id": "j1"},
+    ]}
+    export = build_thread_export(thread, lambda turn: {"result": results[turn["job_id"]]})
+    first = export["turns"][0]
+    # Both marker forms render E0's citation; nothing else is cited.
+    assert first["answer"] == "The claim (Derrida 61) stands; see also (Derrida 61)."
+    assert "Heidegger" not in first["answer"]
+    # Structured references identify only the cited evidence.
+    assert [ref["evidence_id"] for ref in first["references"]] == ["E0"]
+    # Works Cited lists only the cited work; the title's "[E1]" is bibliographic
+    # text inside that one entry, never a second source.
+    assert export["works_cited"] == [
+        "Derrida, Jacques. *Study of [E1]: A Record*. Éditions de Minuit, 1965.",
+    ]
