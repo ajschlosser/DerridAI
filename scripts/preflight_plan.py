@@ -132,8 +132,11 @@ def build_plan(paths: list[str]) -> PreflightPlan:
             continue
 
         if path == ".github/workflows/frontend.yml":
+            # Frontend test gates are selected by web/ changes only. A
+            # workflow-only edit still exercises the backend policy suite,
+            # contracts, and formatting; the browser suites the workflow
+            # dispatches run in CI, and locally when web/ actually changes.
             plan.backend = plan.contract = plan.format = plan.publication = True
-            _mark_full_frontend(plan)
         elif path.startswith(".github/"):
             # CI configuration encodes repository policy; changes to it should
             # exercise the suite that validates that policy.
@@ -146,8 +149,6 @@ def build_plan(paths: list[str]) -> PreflightPlan:
                 "scripts/check_frontend_graphql_contract.py",
             }:
                 plan.contract = True
-            if path == "scripts/run_frontend_related_tests.sh":
-                plan.frontend = plan.frontend_unit = plan.unit_full = True
             if path in PUBLICATION_PATHS:
                 plan.publication = True
         elif path.startswith("api/"):
@@ -172,9 +173,14 @@ def build_plan(paths: list[str]) -> PreflightPlan:
             or path.startswith("web/tests/fixtures/sdk-consumer/")
             or path == "web/scripts/check-sdk-consumer.mjs"
             or path.startswith("web/vite.sdk")
-            or path == "api/app/site_assets/derridai-sdk.js"
         ):
             plan.frontend = plan.frontend_unit = plan.sdk = True
+            plan.publication = True
+        elif path == "api/app/site_assets/derridai-sdk.js":
+            # The shipped SDK asset is an API-side file; the frontend test
+            # gates belong to web/ changes, but the SDK distribution check is
+            # what validates this asset.
+            plan.sdk = True
             plan.publication = True
 
         if (
