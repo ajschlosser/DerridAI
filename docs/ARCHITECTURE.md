@@ -202,6 +202,18 @@ System Data exposes administrative inspection of application/system datasets, in
 - `api/graphql/` holds the typed GraphQL client and checked-in operation documents; `realtime/` holds the single WebSocket connection manager and `followResource()`;
 - semantic tokens in `styles/tokens.css` and accessible primitives are the styling/interaction contract.
 
+## Headless corpus CLI and native binary
+
+The corpus CLI (`api/app/corpus_cli.py`) is a transport over the shared
+engine: it validates the versioned run contract, resolves paths, and
+orchestrates the same Corpus Builder and publication code the app server
+uses. It grants no human authority and holds no separate copy of canonical
+state; its reproducibility manifests come from frozen pipeline bindings.
+Native binaries compile these same modules with Nuitka on the target
+operating system and are built only by CI: version tags publish the
+artifacts, and a manual workflow validates release candidates without
+publishing. Routine development compiles no binaries.
+
 ## Known constraints
 
 - The application still assumes one API process for in-flight job execution and mutable embedded-storage coordination.

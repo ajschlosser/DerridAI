@@ -307,6 +307,33 @@ docker compose up -d --build
 
 If an older release left root-owned files under `data/`, run `./scripts/fix-data-permissions.sh` on supported Unix-like hosts.
 
+### 8. Headless corpus builds (native binary)
+
+Corpus builds can also run away from the browser. A pushed version tag
+compiles the DerridAI corpus CLI into standalone executables for Linux
+x86_64, Windows x86_64, and macOS arm64, smoke-tests each binary, and
+attaches the artifacts plus a per-target manifest to the tag's GitHub
+release; a target machine then needs no separately installed Python. The
+same engine also runs from source with the development environment below.
+
+Verify a downloaded artifact against its manifest before trusting it:
+
+```bash
+python scripts/verify_cli_artifact.py \
+  --manifest binary-manifest-<target>-onefile.json
+```
+
+Build a corpus headlessly with frozen pipeline bindings and a YAML config:
+
+```bash
+derridai corpus build --source paper.pdf --config corpus-processing.yaml \
+  --output publication.jsonl.zst --celf
+derridai doctor
+```
+
+See [Headless corpus builds](docs/USER_GUIDE.md#headless-corpus-builds) in
+the User Guide for the command contract and reproducibility manifests.
+
 ## Developer setup
 
 CI uses Python 3.12 and Node 22.

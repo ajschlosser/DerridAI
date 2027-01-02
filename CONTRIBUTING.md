@@ -213,6 +213,29 @@ Use the explicit commands above when debugging one gate or when your platform ca
 
 Browser jobs share the Chromium cache while avoiding concurrent writes. Composed coverage runs against built artifacts rather than development servers so CI tests what is actually shipped.
 
+## Native binary builds and release artifacts
+
+Routine development compiles no native binaries: source-level CLI
+regression coverage runs in the backend suite. To validate a binary on a
+target operating system, run `python scripts/build_cli_binary.py --target
+<key>` on that OS (standalone first; onefile only after the same target
+passes standalone acceptance), then `python scripts/smoke_cli_binary.py
+--manifest <manifest>` and `python scripts/verify_cli_artifact.py
+--manifest <manifest>`.
+
+A pushed version tag runs the source-level CLI regression suites first,
+then compiles the supported targets, smoke-tests each binary, verifies
+every artifact against its manifest checksum, and attaches the artifacts
+plus manifests to the tag's GitHub release; if any build fails, nothing is
+published. The manual "Native CLI manual build" workflow compiles and
+smoke-tests selected targets to validate a release candidate and never
+publishes.
+
+Artifacts are checksum-verified against their per-target manifests but are
+not cryptographically signed; release trust currently rests on the GitHub
+release itself. Adding signing is an open decision, not an implemented
+control.
+
 ## Change rules
 
 - Keep a change focused and make commit messages describe the concern, not the implementation session.

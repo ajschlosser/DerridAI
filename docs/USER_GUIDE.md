@@ -195,6 +195,33 @@ While an in-flight call or batch is winding down, status is shown as `cancelling
 
 Background job execution is process-local, but job snapshots/history are durably mirrored to the system database. If the API restarts while work is queued, running, or cancelling, that interrupted job is marked failed rather than automatically replayed; completed history remains inspectable.
 
+## Headless corpus builds
+
+Corpus builds can also run away from the browser: the DerridAI corpus CLI
+performs the same source-to-publication workflow through the same shared
+engine, freezing the pipeline bindings per build and writing a
+reproducibility manifest with the output. A version-tag native binary runs
+without a separately installed Python; the README's installation notes
+cover downloading one and verifying its checksum against the attached
+manifest.
+
+```bash
+derridai corpus build --source paper.pdf --config corpus-processing.yaml \
+  --output publication.jsonl.zst --celf
+derridai config validate --config corpus-processing.yaml
+derridai pipeline validate --config corpus-processing.yaml --json
+derridai doctor
+```
+
+Human-readable progress goes to stderr so stdout stays machine-readable,
+and `--json` emits the final result on stdout. Exit codes are stable
+categories rather than exception values. The build never claims human
+authority for automatic decisions, and text-conservation or
+source-mapping failures remain hard publication blockers. `derridai
+doctor` reports the platform, writable paths, helpers, and pipeline
+bindings; it intentionally does not probe provider reachability by
+default.
+
 ## LLM review run modes
 
 Every review dialog exposes three run modes.
