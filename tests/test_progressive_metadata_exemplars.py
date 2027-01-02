@@ -33,6 +33,20 @@ from app.metadata.metadata_exemplars import (
 )
 
 
+def _resolved_blocks(blocks, block_ids=None):
+    """The pinned-generation stand-in for the repository's block seam.
+
+    The doubles here describe single-generation assets: the build's locators
+    resolve against the one map the asset has, proven. The shape mirrors
+    ``PdfCorpusRepository.load_blocks_for_build``.
+    """
+    resolved = list(blocks)
+    if block_ids is not None:
+        wanted = {str(block_id) for block_id in block_ids}
+        resolved = [b for b in resolved if str(b.get("block_id") or "") in wanted]
+    return resolved, {"pinned_generation": None, "current_generation": 1, "proven": True}
+
+
 def blocks() -> dict[str, dict]:
     return {
         "b1": {"block_id": "b1", "page": 7, "text": "Derrida introduces the question of responsibility."},
@@ -290,6 +304,9 @@ def test_editorial_memory_prefers_bound_evidence_over_whole_record_excerpt():
             assert asset_id == "asset-1"
             return list(blocks().values())
 
+        def load_blocks_for_build(self, build, block_ids=None):
+            return _resolved_blocks(self.load_blocks(build.get("asset_id")), block_ids)
+
     class GlobalLearning:
         def conventions(self, *, exclude_build_id=""):
             return {}
@@ -418,6 +435,9 @@ def test_editorial_memory_semantic_retrieval_uses_bound_canonical_exemplars():
         def load_blocks(self, asset_id):
             return list(blocks().values())
 
+        def load_blocks_for_build(self, build, block_ids=None):
+            return _resolved_blocks(self.load_blocks(build.get("asset_id")), block_ids)
+
     class GlobalLearning:
         def conventions(self, *, exclude_build_id=""):
             return {}
@@ -527,6 +547,9 @@ def test_editorial_memory_can_disable_progressive_retrieval_for_ablation():
         def load_blocks(self, asset_id):
             return list(blocks().values())
 
+        def load_blocks_for_build(self, build, block_ids=None):
+            return _resolved_blocks(self.load_blocks(build.get("asset_id")), block_ids)
+
     class GlobalLearning:
         def conventions(self, *, exclude_build_id=""):
             return {}
@@ -595,6 +618,9 @@ def test_editorial_memory_semantic_index_can_serve_evidence_bound_quotation_fiel
 
         def load_blocks(self, asset_id):
             return list(blocks().values())
+
+        def load_blocks_for_build(self, build, block_ids=None):
+            return _resolved_blocks(self.load_blocks(build.get("asset_id")), block_ids)
 
     class GlobalLearning:
         def conventions(self, *, exclude_build_id=""):
@@ -761,6 +787,9 @@ def test_editorial_memory_applies_group_retrieval_policy_to_locked_core_fields()
         def load_blocks(self, asset_id):
             return list(blocks().values())
 
+        def load_blocks_for_build(self, build, block_ids=None):
+            return _resolved_blocks(self.load_blocks(build.get("asset_id")), block_ids)
+
     class GlobalLearning:
         def conventions(self, *, exclude_build_id=""):
             return {}
@@ -823,6 +852,9 @@ def test_editorial_memory_disabled_field_does_not_leak_through_lexical_fallback(
 
         def load_blocks(self, asset_id):
             return list(blocks().values())
+
+        def load_blocks_for_build(self, build, block_ids=None):
+            return _resolved_blocks(self.load_blocks(build.get("asset_id")), block_ids)
 
     class GlobalLearning:
         def conventions(self, *, exclude_build_id=""):
@@ -909,6 +941,9 @@ def test_editorial_memory_excludes_corrections_when_field_policy_disables_them()
         def load_blocks(self, asset_id):
             return list(blocks().values())
 
+        def load_blocks_for_build(self, build, block_ids=None):
+            return _resolved_blocks(self.load_blocks(build.get("asset_id")), block_ids)
+
     class GlobalLearning:
         def conventions(self, *, exclude_build_id=""):
             return {}
@@ -993,6 +1028,9 @@ def test_editorial_memory_honors_confirmed_absence_retrieval_policy():
         def load_blocks(self, asset_id):
             return list(blocks().values())
 
+        def load_blocks_for_build(self, build, block_ids=None):
+            return _resolved_blocks(self.load_blocks(build.get("asset_id")), block_ids)
+
     class GlobalLearning:
         def conventions(self, *, exclude_build_id=""):
             return {}
@@ -1057,6 +1095,9 @@ def test_editorial_memory_zero_precedent_limit_disables_field_examples():
 
         def load_blocks(self, asset_id):
             return list(blocks().values())
+
+        def load_blocks_for_build(self, build, block_ids=None):
+            return _resolved_blocks(self.load_blocks(build.get("asset_id")), block_ids)
 
     class GlobalLearning:
         def conventions(self, *, exclude_build_id=""):
