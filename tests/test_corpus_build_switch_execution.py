@@ -39,7 +39,6 @@ from __future__ import annotations
 import json
 import sys
 import threading
-import types
 from collections import Counter
 from concurrent.futures import Future
 from pathlib import Path
@@ -48,39 +47,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
-
-# Isolate these tests from vector-store dependencies the same way
-# test_corpus_build_resilience.py does: attributes the stub omits fall through
-# to the real app.rag so other test modules in the same worker keep working.
-rag_stub = types.ModuleType("app.rag")
-rag_stub._extract_json = lambda value: json.loads(value)
-rag_stub._citation_strings = lambda record: (
-    f"({record.get('document_author') or 'Unknown'}, {record.get('year') or 'n.d.'}: {record.get('page_start') or '?'})",
-    f"{record.get('document_author') or 'Unknown'}. {record.get('work') or 'Untitled'}.",
-)
-rag_stub.chat_complete = lambda **kwargs: "{}"
-rag_stub.run_rag_pipeline = lambda *args, **kwargs: {}
-
-_real_rag = None
-
-
-def _rag_stub_getattr(name):
-    global _real_rag
-    if _real_rag is None:
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location(
-            "app._rag_real", str(ROOT / "api" / "app" / "rag.py")
-        )
-        module = importlib.util.module_from_spec(spec)
-        sys.modules.setdefault("app._rag_real", module)
-        spec.loader.exec_module(module)
-        _real_rag = module
-    return getattr(_real_rag, name)
-
-
-rag_stub.__getattr__ = _rag_stub_getattr
-sys.modules.setdefault("app.rag", rag_stub)
 
 from app.concurrency import ConcurrencyCoordinator, bounded_as_completed  # noqa: E402
 from app.corpus import corpus_build_manager as cbm

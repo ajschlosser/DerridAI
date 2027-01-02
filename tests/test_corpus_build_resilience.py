@@ -21,9 +21,8 @@ degrade safely: never invent a record, never collapse a book into one giant reco
 lose text, and always leave a state a human can review or resume.
 How: replaces `chat_complete` so the "LLM" returns broken or empty replies on demand, then runs
 the manager's segmentation/enrichment/run steps on synthetic blocks in a temp repository.
-Note: at import this file installs a stub `app.rag` module (via setdefault) so these tests do not
-need vector-store dependencies; attributes the stub omits fall through to the real module so
-other imports in the same process keep working. `_blocks` and `_build` are shared helpers below.
+Note: `_blocks` and `_build` are shared helpers below. These tests run against the real import
+chain — the corpus package does not import app.rag, so nothing here needs to be stubbed.
 """
 
 from __future__ import annotations
@@ -40,48 +39,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
 
-from app.corpus import corpus_build_manager as cbm
-from app.persistence_errors import PersistenceBusyError
-
-# Isolate Corpus Builder tests from optional vector-store dependencies.  The
-# production module imports these helpers from app.rag, while this test only
-# exercises structured-output and source-record behavior.
-rag_stub = types.ModuleType("app.rag")
-rag_stub._extract_json = lambda value: json.loads(value)
-rag_stub._citation_strings = lambda record: (
-    f"({record.get('document_author') or 'Unknown'}, {record.get('year') or 'n.d.'}: {record.get('page_start') or '?'})",
-    f"{record.get('document_author') or 'Unknown'}. {record.get('work') or 'Untitled'}."
-)
-rag_stub.chat_complete = lambda **kwargs: "{}"
-rag_stub.run_rag_pipeline = lambda *args, **kwargs: {}
-
-# Keep the stub from shadowing the real module for everyone else: attributes
-# it does not define fall through to the real app.rag (loaded on first miss),
-# so a test module importing app.main in the same worker still sees every
-# helper llm_tools and the routers pull from app.rag.
-_real_rag = None
-
-
-def _rag_stub_getattr(name):
-    global _real_rag
-    if _real_rag is None:
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location(
-            "app._rag_real", str(ROOT / "api" / "app" / "rag.py")
-        )
-        module = importlib.util.module_from_spec(spec)
-        sys.modules.setdefault("app._rag_real", module)
-        spec.loader.exec_module(module)
-        _real_rag = module
-    return getattr(_real_rag, name)
-
-
-rag_stub.__getattr__ = _rag_stub_getattr
-sys.modules.setdefault("app.rag", rag_stub)
 from app import operation_events
+from app.corpus import corpus_build_manager as cbm
 from app.corpus import corpus_builder as cb
 from app.corpus import corpus_segmentation_execution as cse
+from app.persistence_errors import PersistenceBusyError
 
 
 def _blocks(count: int = 30):
@@ -1282,14 +1244,13 @@ def test_cancellation_during_source_embedding_unwinds_the_build(monkeypatch, tmp
     assert refreshed.get("error") == "Corpus build cancelled"
 
 
-def test_rag_stub_falls_through_to_the_real_module():
-    # The stub isolates these tests from vector-store dependencies, but it must
-    # not shadow the real module: helpers that llm_tools and the routers import
-    # from app.rag without the stub defining them (structured_chat_complete,
-    # extract_evidence_ids, ...) have to resolve, or importing app.main in the
-    # same process breaks.
-    assert callable(rag_stub.chat_complete)
-    assert callable(rag_stub.structured_chat_complete)
-    assert callable(rag_stub.extract_evidence_ids)
-    with pytest.raises(AttributeError):
-        rag_stub.no_such_rag_helper
+def test_app_rag_stays_importable_for_the_rest_of_the_session():
+    # These corpus tests run against the real import chain. app.rag must remain
+    # importable with the helpers llm_tools and the routers pull from it
+    # (chat_complete, structured_chat_complete, extract_evidence_ids, ...), or
+    # importing app.main later in the same worker breaks.
+    import app.rag
+
+    assert callable(app.rag.chat_complete)
+    assert callable(app.rag.structured_chat_complete)
+    assert callable(app.rag.extract_evidence_ids)

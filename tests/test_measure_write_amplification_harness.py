@@ -26,9 +26,8 @@ never counted as successes, tail-repair bytes, cap-triggered and repeated compac
 concurrency, build isolation, legacy-trace exclusion, and explicit zero denominators.
 
 How: loads scripts/measure_corpus_write_amplification.py by path (the pattern
-test_migrate_css_tokens.py uses), with the standard rag stub installed first so the
-script's own stub never replaces it, and the environment variables the script sets at
-import time restored afterwards. Drives the real repository and the real manager trace
+test_migrate_css_tokens.py uses) and restores the environment variables the script
+sets at import time afterwards. Drives the real repository and the real manager trace
 methods in temp roots — no provider, no inference. The large 10,000-call workload lives
 in the script's `--journal-benchmark` mode, not here; these tests use small workloads.
 """
@@ -39,7 +38,6 @@ import importlib.util
 import json
 import os
 import sys
-import types
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -47,34 +45,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api"))
-
-# The standard rag stub (same shape as test_corpus_llm_trace_journal.py): installed
-# BEFORE the measurement script loads, so the script's setdefault never replaces it.
-rag_stub = types.ModuleType("app.rag")
-rag_stub._extract_json = lambda value: json.loads(value)
-rag_stub._citation_strings = lambda record: (
-    f"({record.get('document_author') or 'Unknown'}, {record.get('year') or 'n.d.'}: {record.get('page_start') or '?'})",
-    f"{record.get('document_author') or 'Unknown'}. {record.get('work') or 'Untitled'}.",
-)
-rag_stub.chat_complete = lambda **kwargs: "{}"
-rag_stub.run_rag_pipeline = lambda *args, **kwargs: {}
-
-_real_rag = None
-
-
-def _rag_stub_getattr(name):
-    global _real_rag
-    if _real_rag is None:
-        spec = importlib.util.spec_from_file_location("app._rag_real", str(ROOT / "api" / "app" / "rag.py"))
-        module = importlib.util.module_from_spec(spec)
-        sys.modules.setdefault("app._rag_real", module)
-        spec.loader.exec_module(module)
-        _real_rag = module
-    return getattr(_real_rag, name)
-
-
-rag_stub.__getattr__ = _rag_stub_getattr
-sys.modules.setdefault("app.rag", rag_stub)
 
 from app.corpus import corpus_build_lifecycle as cbl  # noqa: E402
 
