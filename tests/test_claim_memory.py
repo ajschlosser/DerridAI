@@ -180,15 +180,23 @@ def test_record_review_lists_only_validated_claims_and_flags_stale_support():
         def list_claim_support_bindings_for_record(self, record_id, owner=None, limit=200):
             return [
                 {"claim_id": "ok", "record_id": record_id, "record_revision": 3, "relation": "supports",
-                 "citation": {"inline": "(Derrida, 12)"}},
-                {"claim_id": "old", "record_id": record_id, "record_revision": 1, "relation": "supports"},
-                {"claim_id": "draft", "record_id": record_id, "record_revision": 3, "relation": "supports"},
+                 "source_document_id": "doc-1", "citation": {"inline": "(Derrida, 12)"}},
+                {"claim_id": "old", "record_id": record_id, "record_revision": 1, "relation": "supports",
+                 "source_document_id": "doc-1"},
+                {"claim_id": "draft", "record_id": record_id, "record_revision": 3, "relation": "supports",
+                 "source_document_id": "doc-1"},
             ]
 
         def get_generated_claim(self, claim_id, owner=None):
             status = "unvalidated" if claim_id == "draft" else "validated"
             return {"claim_id": claim_id, "claim_text": claim_id, "validation_status": status}
 
-    items = claim_memory.validated_claims_citing(Store(), {"record_id": "r1", "record_revision": 3})
+    # The bindings name their source document: under the single-source
+    # admission policy (R21) a binding without a source pin cannot validate,
+    # so the revision-currency contract is tested with an identified source
+    # on both sides.
+    items = claim_memory.validated_claims_citing(
+        Store(), {"record_id": "r1", "record_revision": 3, "source_document_id": "doc-1"}
+    )
     assert {item["claim_id"]: item["binding_status"] for item in items} == {"ok": "current", "old": "stale"}
     assert items[0]["citation"] == {"inline": "(Derrida, 12)"}

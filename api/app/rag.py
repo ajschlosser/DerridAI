@@ -34,9 +34,10 @@ from .corpus.corpus_citations import (
     mla_works_cited,
     mla_works_cited_entry,
 )
+from .corpus.corpus_models import translation_disclosure, translation_disclosure_text
 from .cross_encoder import predict_scores
 from .llm_transport import chat_complete, structured_chat_complete
-from .models import RAGPromptMetadataPolicy, RAGRunRequest
+from .models import RAGEvidenceSelection, RAGPromptMetadataPolicy, RAGRunRequest
 from .pipelines.manager import pipeline_manager
 from .pipelines.models import PipelineDefinition
 from .pipelines.overrides import resolve_pipeline_config
@@ -153,6 +154,9 @@ Write an evidence-grounded scholarly answer to the current research question.
 
 Guidelines:
 - Preserve all supplied source-identity, attribution, quotation, stance, target, discourse-role, and proposition-status metadata.
+- Honor any translation_disclosure on an evidence item: machine-translated text is
+  not the author's original wording. Never attribute translated phrasing to the
+  source author, and keep the disclosure visible when discussing such evidence.
 - Treat the supplied source-document author as document authorship only; never substitute a default author when it is absent.
 - Do not equate document authorship with proposition ownership. Distinguish the source author's own claims from positions the passage quotes, describes, reconstructs, endorses, questions, or criticizes.
 - Use the supplied EVIDENCE as the sole basis for substantive claims.
@@ -205,6 +209,9 @@ Write an evidence-grounded scholarly answer to the current research question.
 
 Guidelines:
 - Preserve all supplied source-identity, attribution, quotation, stance, target, discourse-role, and proposition-status metadata.
+- Honor any translation_disclosure on an evidence item: machine-translated text is
+  not the author's original wording. Never attribute translated phrasing to the
+  source author, and keep the disclosure visible when discussing such evidence.
 - Treat the supplied source-document author as document authorship only; never substitute a default author when it is absent.
 - Do not equate document authorship with proposition ownership. Distinguish the source author's own claims from positions the passage quotes, describes, reconstructs, endorses, questions, or criticizes.
 - Use the supplied EVIDENCE as the sole basis for substantive claims.
@@ -293,6 +300,14 @@ def _context_string(
         record = dict(item["record"])
         record.pop("updates", None)
         inline, full = _citation_strings(record)
+        # The documentary translation disclosure is source identity, not
+        # tunable scholarly metadata: it rides the deterministic evidence
+        # envelope (like record_id and source_work) so a prompt metadata policy
+        # can never switch it off, and it is resolved from the Record's own
+        # declarations only — never from request-side query translation or the
+        # interface locale (owner ruling D20).
+        disclosure = translation_disclosure(record)
+        disclosure_text = translation_disclosure_text(disclosure)
         raw_text = " ".join(str(record.get("text") or "").split())
         text_truncated = len(raw_text) > record_char_limit
         compact_text = raw_text[:record_char_limit]
@@ -322,6 +337,7 @@ def _context_string(
             f"record_id={record.get('record_id', '')}",
             f"source_work={source_work_label(record)}",
             f"source_document_author={source_author(record)}",
+            *( [f"translation_disclosure={disclosure_text}"] if disclosure_text else [] ),
             *metadata_lines,
             f"citation={inline}",
             f"text={compact_text}",
@@ -350,6 +366,10 @@ def _context_string(
             "record": record,
             "inline_citation": inline,
             "full_citation": full,
+            # The disclosure itself is not duplicated on the item: the Record
+            # rides with it, and ``translation_disclosure`` is a pure function
+            # of the Record, so any consumer (citation binding, saved
+            # responses, publication) resolves exactly the envelope states.
             "text_truncated": text_truncated,
             "selection_role": item.get("selection_role"),
             "neighbor_of": item.get("neighbor_of"),
@@ -943,30 +963,91 @@ def _resolve_search_collections(
     return with_selected_counts(resolved)
 
 
-def _selected_evidence_candidates(request: RAGRunRequest, store: ChromaStore) -> list[RetrievalCandidate]:
+def _pin_description(pin: Any) -> str:
+    """A human-readable name for one requested selection pin, identifiers only."""
+    if not isinstance(pin, dict):
+        return "selection"
+    if pin.get("collection") or pin.get("chroma_id"):
+        return f"{pin.get('collection') or 'collection'}/{pin.get('chroma_id') or 'id'}"
+    return f"record {pin.get('record_id') or '(no identity)'}"
+
+
+def _selection_pin(selection: RAGEvidenceSelection) -> dict[str, Any]:
+    """The caller's own pin identifiers for one selection — never record content.
+
+    A missing-pin report echoes only what the requester supplied, so reporting
+    an unresolvable selection cannot leak data the requester cannot see.
+    """
+    if selection.collection or selection.chroma_id:
+        return {"collection": selection.collection, "chroma_id": selection.chroma_id}
+    record = selection.record if isinstance(selection.record, dict) else {}
+    return {"record_id": str(record.get("record_id") or "").strip() or None}
+
+
+def _selected_evidence_candidates(
+    request: RAGRunRequest, store: ChromaStore
+) -> tuple[list[RetrievalCandidate], list[dict[str, Any]]]:
     """Resolve user-selected evidence to authoritative records.
 
     DB-backed researcher selections are sent as collection/id pairs so the full
     source stays server-side. Admin-only workspace selections may carry a record
     directly. The resulting candidate shape matches retrieval candidates and can
     therefore enter the existing context/citation pipeline unchanged.
+
+    Every requested selection receives a disposition under the single
+    evidence-admission policy (cELF remediation R21, D12): the same source
+    resolution governs workspace input, ordinary retrieval and pinned choices.
+    A selection whose pin cannot be rehydrated is reported exactly instead of
+    being dropped silently, a selection without Record identity is refused
+    explicitly, and a Record without a source document stays clearly advisory
+    rather than entering the packet as sourced evidence.
     """
+    from .provenance_memory import (
+        SOURCE_ADVISORY,
+        SOURCE_MISSING_IDENTITY,
+        resolve_evidence_source,
+    )
+
+    def _disposition(pin: dict[str, Any], status: str, reason: str | None, **fields: Any) -> dict[str, Any]:
+        return {
+            "pin": pin,
+            "status": status,
+            "reason": reason,
+            "advisory": status == "bound" and fields.get("source_document_id") is None,
+            "record_id": fields.get("record_id"),
+            "record_revision": fields.get("record_revision"),
+            "source_document_id": fields.get("source_document_id"),
+        }
+
     resolved: list[RetrievalCandidate] = []
+    dispositions: list[dict[str, Any]] = []
     seen: set[str] = set()
     for selection in request.selected_evidence or []:
+        pin = _selection_pin(selection)
         record: dict[str, Any] | None = None
         collection = selection.collection
         chroma_id = selection.chroma_id
         if collection and chroma_id:
             record = store.get_record(collection, chroma_id)
-        elif selection.record:
+            if not record:
+                dispositions.append(_disposition(pin, "unresolved", "record_not_found"))
+                continue
+        elif isinstance(selection.record, dict) and selection.record:
             record = dict(selection.record)
             record.pop("updates", None)
-        if not record:
+        else:
+            dispositions.append(_disposition(pin, "unresolved", "no_selection_identity"))
+            continue
+        resolution = resolve_evidence_source(record)
+        if resolution["status"] == SOURCE_MISSING_IDENTITY:
+            # External workspace input without a Record identity cannot
+            # establish what it supports; refuse it explicitly.
+            dispositions.append(_disposition(pin, "unresolved", "record_identity_required"))
             continue
         logical = str(record.get("record_id") or chroma_id or len(resolved))
         key = f"{collection or 'workspace'}::{logical}"
         if key in seen:
+            dispositions.append(_disposition(pin, "duplicate", "already_selected"))
             continue
         seen.add(key)
         resolved.append({
@@ -979,7 +1060,22 @@ def _selected_evidence_candidates(request: RAGRunRequest, store: ChromaStore) ->
             "retrieval_hits": [{"collection": collection or "workspace", "search_type": "selected", "rank": 0}],
             "selected_evidence": True,
         })
-    return resolved
+        if resolution["status"] == SOURCE_ADVISORY:
+            # The selection stays usable as clearly unsourced, advisory
+            # material; it never presents itself as sourced evidence.
+            dispositions.append(_disposition(
+                pin, "bound", "missing_source_document",
+                record_id=resolution["record_id"],
+                record_revision=resolution["record_revision"],
+            ))
+        else:
+            dispositions.append(_disposition(
+                pin, "bound", None,
+                record_id=resolution["record_id"],
+                record_revision=resolution["record_revision"],
+                source_document_id=resolution["source_document_id"],
+            ))
+    return resolved, dispositions
 
 
 def _candidate_diagnostic(item: Mapping[str, Any], rank: int) -> dict[str, Any]:
@@ -1016,6 +1112,69 @@ def _candidate_diagnostics(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, 
         for rank, item in enumerate(rows, start=1)
         if (diagnostic := _candidate_diagnostic(item, rank))["record_id"]
     ]
+
+
+def _fusion_scope(record: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[str, str]:
+    """The fusion key of one retrieval hit: its logical Record ID and document scope.
+
+    Two hits share one fused candidate only when they name the same logical
+    Record *and* the same source document. A Record ID reused under a second
+    document (legacy or foreign data) stays a separate candidate; merging it
+    would fuse two Records' retrieval evidence into a single row.
+    """
+    logical = str(record.get("record_id") or item.get("id") or "")
+    scope = str(record.get("source_document_id") or "")
+    return logical, scope
+
+
+def _fuse_retrieval_hits(
+    raw_results: list[dict[str, Any]], *, rrf_k: float
+) -> tuple[dict[tuple[str, str], dict[str, Any]], set[str]]:
+    """Rank-fuse retrieval hits, keeping each document's Records separate.
+
+    Returns the fused candidates keyed by :func:`_fusion_scope` plus the set of
+    logical Record IDs that appeared under more than one source document, so
+    the caller can surface the ambiguity instead of hiding it in a merged row.
+    """
+    dedup: dict[tuple[str, str], dict[str, Any]] = {}
+    scopes_by_id: dict[str, set[str]] = {}
+    for item in raw_results:
+        record = item["record"]
+        fusion_key = _fusion_scope(record, item)
+        logical, scope = fusion_key
+        scopes_by_id.setdefault(logical, set()).add(scope)
+        rrf = 1.0 / (rrf_k + float(item.get("search_rank") or 1))
+        if fusion_key not in dedup:
+            row = dict(item)
+            row["rrf_score"] = rrf
+            row["retrieval_hits"] = [{
+                "collection": item.get("collection"),
+                "search_type": item.get("search_type"),
+                "rank": item.get("search_rank"),
+            }]
+            dedup[fusion_key] = row
+        else:
+            dedup[fusion_key]["rrf_score"] += rrf
+            dedup[fusion_key]["retrieval_hits"].append({
+                "collection": item.get("collection"),
+                "search_type": item.get("search_type"),
+                "rank": item.get("search_rank"),
+            })
+            # Distances from cosine, L2, and inner-product collections are
+            # not directly comparable. Prefer the best normalized relevance and
+            # carry the distance/metric that produced it for traceability.
+            old_relevance = dedup[fusion_key].get("relevance")
+            new_relevance = item.get("relevance")
+            if new_relevance is not None and (
+                old_relevance is None or float(new_relevance) > float(old_relevance)
+            ):
+                dedup[fusion_key]["distance"] = item.get("distance")
+                dedup[fusion_key]["distance_metric"] = item.get("distance_metric")
+                dedup[fusion_key]["relevance"] = float(new_relevance)
+    ambiguous = {
+        logical for logical, scopes in scopes_by_id.items() if len(scopes) > 1
+    }
+    return dedup, ambiguous
 
 
 def run_rag_pipeline(
@@ -1125,6 +1284,14 @@ def run_rag_pipeline(
                 f"Query decomposition failed ({exc}); using the original prompt."
             )
             parsed_query = {}
+    # Derived query translation lives here and only here. prompt_query_fr is a
+    # retrieval aid for this request and response_language chooses the answer
+    # language; the interface locale picks collections. None of them is a
+    # statement about any Record's text, and none may feed the documentary
+    # translation disclosure (owner ruling D20): the disclosure resolver reads
+    # only the Record's declared documentary fields, and the disclosure never
+    # feeds back into query metadata. The two translation surfaces stay
+    # independent by construction.
     query_metadata: QueryDecomposition = {
         "prompt_query": str(
             parsed_query.get("prompt_query")
@@ -1213,7 +1380,23 @@ def run_rag_pipeline(
     }
 
     scope_seconds = time.perf_counter() - scope_started
-    selected_candidates = _selected_evidence_candidates(request, store)
+    selected_candidates, selected_dispositions = _selected_evidence_candidates(request, store)
+    # Every requested selection's disposition is retained for the run record;
+    # unresolved pins are also surfaced as warnings, naming exactly the pin
+    # that failed and nothing else (R21).
+    unresolved_selections = [
+        item for item in selected_dispositions if item.get("status") != "bound"
+    ]
+    if unresolved_selections:
+        named = unresolved_selections[:10]
+        warnings.append(
+            "Selected evidence could not be admitted: "
+            + "; ".join(
+                f"{_pin_description(item.get('pin'))} ({item.get('reason')})" for item in named
+            )
+            + (f"; and {len(unresolved_selections) - len(named)} more" if len(unresolved_selections) > len(named) else "")
+            + "."
+        )
     if metadata_filter or document_filter:
         # Pinned evidence is user-curated and is not removed by the retrieval
         # filter; record the exception so audit views can label it.
@@ -1574,6 +1757,7 @@ def run_rag_pipeline(
     # Single unambiguous author/work requests were already constrained above;
     # the seed remains useful as a coverage guarantee within that closed scope.
     explicit_scope_seed_ids: set[str] = set()
+    explicit_scope_seed_keys: set[tuple[str, str]] = set()
     explicit_scope_seed_detail: list[dict[str, Any]] = []
     scoped_query = "\n".join(
         value
@@ -1646,6 +1830,7 @@ def run_rag_pipeline(
         if not logical:
             continue
         explicit_scope_seed_ids.add(logical)
+        explicit_scope_seed_keys.add(_fusion_scope(record, seed))
         explicit_scope_seed_detail.append(
             {
                 "works": works,
@@ -1657,58 +1842,35 @@ def run_rag_pipeline(
             }
         )
 
-    # Deduplicate by logical record ID, retaining a retrieval-rank fusion score.
+    # Deduplicate by logical record ID and document scope, retaining a
+    # retrieval-rank fusion score. A key reused under a second document stays a
+    # separate candidate and is reported instead of merged.
     update("deduplicate", 0, 1, f"Fusing {len(raw_results)} retrieval hits")
-    dedup: dict[str, dict[str, Any]] = {}
-    for item in raw_results:
-        record = item["record"]
-        logical = str(
-            record.get("record_id")
-            or item.get("id")
+    dedup, ambiguous_fusion_ids = _fuse_retrieval_hits(
+        raw_results, rrf_k=float(runtime_settings.rrf_k)
+    )
+    for logical in sorted(ambiguous_fusion_ids):
+        warnings.append(
+            f"Record {logical} was retrieved under more than one source document; "
+            "the candidates were kept separate instead of merged."
         )
-        rrf = 1.0 / (float(runtime_settings.rrf_k) + float(item.get("search_rank") or 1))
-        if logical not in dedup:
-            row = dict(item)
-            row["rrf_score"] = rrf
-            row["retrieval_hits"] = [{
-                "collection": item.get("collection"),
-                "search_type": item.get("search_type"),
-                "rank": item.get("search_rank"),
-            }]
-            dedup[logical] = row
-        else:
-            dedup[logical]["rrf_score"] += rrf
-            dedup[logical]["retrieval_hits"].append({
-                "collection": item.get("collection"),
-                "search_type": item.get("search_type"),
-                "rank": item.get("search_rank"),
-            })
-            # Distances from cosine, L2, and inner-product collections are
-            # not directly comparable. Prefer the best normalized relevance and
-            # carry the distance/metric that produced it for traceability.
-            old_relevance = dedup[logical].get("relevance")
-            new_relevance = item.get("relevance")
-            if new_relevance is not None and (
-                old_relevance is None or float(new_relevance) > float(old_relevance)
-            ):
-                dedup[logical]["distance"] = item.get("distance")
-                dedup[logical]["distance_metric"] = item.get("distance_metric")
-                dedup[logical]["relevance"] = float(new_relevance)
 
-    for logical in explicit_scope_seed_ids:
-        if logical not in dedup:
+    for seed_key in explicit_scope_seed_keys:
+        if seed_key not in dedup:
             continue
-        dedup[logical]["explicit_scope_seed"] = True
-        dedup[logical]["selection_role"] = "explicit_scope_seed"
+        dedup[seed_key]["explicit_scope_seed"] = True
+        dedup[seed_key]["selection_role"] = "explicit_scope_seed"
 
     for item in selected_candidates:
         record = item["record"]
-        logical = str(record.get("record_id") or item.get("id"))
+        fusion_key = _fusion_scope(record, item)
         # A selected source wins over the retrieved copy of the same logical
-        # record and receives a deliberately dominant fusion score.
-        item = dict(item)
-        item["rrf_score"] = max(1.0, float((dedup.get(logical) or {}).get("rrf_score") or 0.0))
-        dedup[logical] = item
+        # record and receives a deliberately dominant fusion score. The copy is
+        # typed explicitly: rebinding the loop variable to an untyped dict
+        # would leak a dict[str, object] binding into later loop inference.
+        fused_row: dict[str, Any] = dict(item)
+        fused_row["rrf_score"] = max(1.0, float((dedup.get(fusion_key) or {}).get("rrf_score") or 0.0))
+        dedup[fusion_key] = fused_row
 
     deduped = sorted(
         dedup.values(),
@@ -2185,6 +2347,7 @@ def run_rag_pipeline(
         "query_decomposition_num_predict": runtime_settings.query_decomposition_num_predict,
         "skip_retrieval": request.skip_retrieval,
         "selected_evidence_count": len(selected_candidates),
+        "selected_evidence_dispositions": selected_dispositions,
         "filter_plan": filter_detail,
         "explicit_scope_groups": explicit_scope_seed_detail,
         "explicit_scope_seed_count": len(explicit_scope_seed_ids),

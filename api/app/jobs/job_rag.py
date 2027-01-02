@@ -60,20 +60,6 @@ _RAG_PIPELINE_EXECUTOR = ThreadPoolExecutor(
 )
 
 
-def _optional_int(value: Any) -> int | None:
-    try:
-        return int(value) if value is not None and str(value).strip() else None
-    except (TypeError, ValueError):
-        return None
-
-
-def _first_present(*values: Any) -> Any:
-    for value in values:
-        if value is not None and value != "":
-            return value
-    return None
-
-
 class RAGJobManager(PersistentJobStateMixin):
     JOB_TYPE = "rag"
     """
@@ -266,12 +252,26 @@ class RAGJobManager(PersistentJobStateMixin):
         response_record_id: str,
         owner: str | None,
     ) -> dict[str, list[dict[str, Any]]]:
-        """Persist only citation-marked sentences as conservatively derived claims."""
+        """Persist only citation-marked sentences as conservatively derived claims.
+
+        Every evidence pin the answer requests receives a disposition (cELF
+        remediation R21): a bound pin reports the Record identity, revision
+        and source document as bound; a pin that cannot be bound says exactly
+        why — no Record identity (direct spans without a Record are
+        unsupported and refused explicitly), a cross-document span conflict,
+        or a marker with no evidence item behind it. Span provenance is
+        preserved: a span keeps its own source document and is never relabelled
+        with a conflicting parent identity. Unsourced or unversioned material
+        is bound but flagged advisory, never presented as sourced support.
+        """
+        from ..locator_contract import locator_fields
         from ..provenance_memory import (
+            EvidenceSpan,
             GeneratedClaim,
             SupportBinding,
             persist_generated_claim,
             persist_support_binding,
+            resolve_evidence_source,
         )
 
         # Persist support from the structured/raw generation before citation
@@ -285,6 +285,14 @@ class RAGJobManager(PersistentJobStateMixin):
         }
         claims: list[dict[str, Any]] = []
         bindings: list[dict[str, Any]] = []
+        dispositions: dict[str, dict[str, Any]] = {}
+
+        def disposition(evidence_id: str, **fields: Any) -> None:
+            # One disposition per distinct requested pin, in first-requested
+            # order. The disposition echoes the caller's own identifiers only.
+            if evidence_id not in dispositions:
+                dispositions[evidence_id] = {"evidence_id": evidence_id, **fields}
+
         for match in re.finditer(r"(?P<sentence>[^.!?]+(?:[.!?]|$))", answer):
             sentence = match.group("sentence").strip()
             evidence_ids = extract_evidence_ids(sentence)
@@ -300,54 +308,86 @@ class RAGJobManager(PersistentJobStateMixin):
             ))
             claims.append(claim.model_dump(mode="json"))
             for evidence_id in evidence_ids:
-                item = evidence_by_id.get(evidence_id) or {}
-                record = item.get("record") if isinstance(item.get("record"), dict) else {}
-                if not record.get("record_id"):
+                item = evidence_by_id.get(evidence_id)
+                if not isinstance(item, dict):
+                    disposition(
+                        evidence_id,
+                        status="unresolved",
+                        reason="not_in_evidence",
+                        record_id=None,
+                        record_revision=None,
+                        source_document_id=None,
+                    )
                     continue
-                source_document_id = str(
-                    record.get("source_document_id") or record.get("source_asset_id") or ""
-                ).strip()
+                record = item.get("record") if isinstance(item.get("record"), dict) else {}
+                resolution = resolve_evidence_source(record)
+                if resolution["status"] == "missing_record_identity":
+                    # Evidence that carries spans but no Record cannot
+                    # establish what it supports; refuse it explicitly rather
+                    # than dropping the marker silently.
+                    disposition(
+                        evidence_id,
+                        status="unresolved",
+                        reason="record_identity_required",
+                        record_id=None,
+                        record_revision=None,
+                        source_document_id=None,
+                    )
+                    continue
+                record_document = resolution["source_document_id"]
+                # Never substitute a revision for a missing one: an absent pin
+                # stays absent and the resolver treats it as unresolved, while
+                # a present pin names the exact evidenced state.
+                pinned_revision = resolution["record_revision"]
+                conflicting_documents: list[str] = []
                 source_spans = []
-                if source_document_id:
-                    from ..provenance_memory import EvidenceSpan
-
-                    for span in record.get("source_spans") or []:
-                        if not isinstance(span, dict):
-                            continue
-                        unit_ids = list(span.get("source_unit_ids") or [])
-                        for key in ("source_unit_id", "block_id"):
-                            if span.get(key):
-                                unit_ids.append(span[key])
-                        source_spans.append(EvidenceSpan(
-                            source_document_id=source_document_id,
-                            source_unit_ids=list(
-                                dict.fromkeys(
-                                    str(value)
-                                    for value in unit_ids
-                                    if str(value).strip()
-                                )
-                            ),
-                            physical_page_start=_optional_int(
-                                _first_present(span.get("pdf_page"), span.get("page"))
-                            ),
-                            physical_page_end=_optional_int(
-                                _first_present(span.get("pdf_page"), span.get("page"))
-                            ),
-                            printed_page_start=span.get("printed_page_label"),
-                            printed_page_end=span.get("printed_page_label"),
-                            character_start=_optional_int(
-                                _first_present(span.get("char_start"), span.get("start"))
-                            ),
-                            character_end=_optional_int(
-                                _first_present(span.get("char_end"), span.get("end"))
-                            ),
-                        ))
+                for span in record.get("source_spans") or []:
+                    if not isinstance(span, dict):
+                        continue
+                    unit_ids = list(span.get("source_unit_ids") or [])
+                    for key in ("source_unit_id", "block_id"):
+                        if span.get(key):
+                            unit_ids.append(span[key])
+                    span_document = str(span.get("source_document_id") or "").strip()
+                    if record_document and span_document and span_document != record_document:
+                        # The span names a different document than its Record.
+                        # Preserve the conflict visibly; never copy the parent
+                        # identity over it (R21, C28).
+                        if span_document not in conflicting_documents:
+                            conflicting_documents.append(span_document)
+                        continue
+                    # A span without its own document inherits the Record's
+                    # document unambiguously; a span with a matching document
+                    # keeps it. The locator contract keeps the coordinate
+                    # system intact (R08).
+                    source_spans.append(EvidenceSpan(
+                        source_document_id=span_document or (record_document or ""),
+                        source_unit_ids=list(
+                            dict.fromkeys(
+                                str(value)
+                                for value in unit_ids
+                                if str(value).strip()
+                            )
+                        ),
+                        **locator_fields(span),
+                    ))
+                if conflicting_documents:
+                    disposition(
+                        evidence_id,
+                        status="conflict",
+                        reason="cross_document_span",
+                        record_id=resolution["record_id"],
+                        record_revision=pinned_revision,
+                        source_document_id=record_document,
+                        conflicting_source_document_ids=conflicting_documents,
+                    )
+                    continue
                 binding = persist_support_binding(SupportBinding(
                     claim_id=claim.claim_id,
                     owner=owner,
-                    record_id=str(record["record_id"]),
-                    record_revision=int(record.get("record_revision") or 1),
-                    source_document_id=source_document_id or None,
+                    record_id=str(resolution["record_id"]),
+                    record_revision=pinned_revision,
+                    source_document_id=record_document,
                     source_spans=source_spans,
                     relation="supports",
                     citation={
@@ -357,7 +397,26 @@ class RAGJobManager(PersistentJobStateMixin):
                     },
                 ))
                 bindings.append(binding.model_dump(mode="json"))
-        return {"claims": claims, "support_bindings": bindings}
+                if record_document is None:
+                    reason = "missing_source_document"
+                elif pinned_revision is None:
+                    reason = "absent_record_revision"
+                else:
+                    reason = None
+                disposition(
+                    evidence_id,
+                    status="bound",
+                    record_id=resolution["record_id"],
+                    record_revision=pinned_revision,
+                    source_document_id=record_document,
+                    advisory=record_document is None or pinned_revision is None,
+                    reason=reason,
+                )
+        return {
+            "claims": claims,
+            "support_bindings": bindings,
+            "pin_dispositions": list(dispositions.values()),
+        }
 
     def _acquire_ollama_slot(self, job_id: str) -> CapacityPermit | None:
         with self._lock:
