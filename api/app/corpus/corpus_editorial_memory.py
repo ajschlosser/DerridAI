@@ -150,10 +150,21 @@ class EditorialMemoryMixin:
                     str(block_id) for row in rows
                     for block_id in (row.get("source_unit_ids") or row.get("source_block_ids") or [])
                 ))
-                blocks = (
-                    self.repo.load_blocks(asset_id) if record_ids is None
-                    else self.repo.load_selected_blocks(asset_id, selected_ids)
+                # Resolve against the block-map generation this build's locators were
+                # minted against (R04): after a repagination the live map means
+                # different text under the same positional IDs, and an unprovable
+                # map must never be substituted.
+                blocks, map_state = (
+                    self.repo.load_blocks_for_build(build) if record_ids is None
+                    else self.repo.load_blocks_for_build(build, selected_ids)
                 )
+                if not map_state["proven"] and selected_ids:
+                    self._append_warning(
+                        build_id,
+                        "Editorial memory could not prove the build's block-map generation; "
+                        "source-bound examples were skipped and enrichment continues with "
+                        "record excerpts.",
+                    )
                 blocks_by_id = {
                     str(block.get("block_id") or ""): block
                     for block in blocks
@@ -893,10 +904,12 @@ class EditorialMemoryMixin:
         try:
             build = self.repo.get_build(build_id)
             unit_ids = list(dict.fromkeys(map(str, record.get("source_unit_ids") or record.get("source_block_ids") or [])))
-            blocks = {
-                str(block["block_id"]): block
-                for block in self.repo.load_selected_blocks(str(build.get("asset_id") or ""), unit_ids)
-            }
+            # The record's locators resolve against the build's pinned block-map
+            # generation (R04): an unprovable map leaves the blocks empty, and the
+            # candidates simply are not offered rather than coming from a map that
+            # means different text under the same positional IDs.
+            resolved, _map_state = self.repo.load_blocks_for_build(build, unit_ids)
+            blocks = {str(block["block_id"]): block for block in resolved}
         except (KeyError, OSError):
             blocks = {}
         if not blocks:

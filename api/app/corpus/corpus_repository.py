@@ -759,6 +759,25 @@ class PdfCorpusRepository:
                 raise KeyError(asset_id)
             return load_selected_blocks(self.asset_blocks_path(asset_id), block_ids)
 
+    def load_blocks_for_build(
+        self, build: dict[str, Any], block_ids: list[str] | None = None
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        """The blocks a build's locators name, resolved against its pinned generation.
+
+        The same contract as unit resolution: when the pinned map cannot be proven
+        the blocks are empty and the state says so — positional block IDs mean
+        different text under different paginations, so a build must never resolve
+        them against the current map. ``block_ids`` narrows the resolved map to
+        the named blocks.
+        """
+        blocks, state = self._resolve_build_block_map(build)
+        if block_ids is not None:
+            wanted = {str(block_id) for block_id in block_ids}
+            blocks = [
+                block for block in blocks if str(block.get("block_id") or "") in wanted
+            ]
+        return blocks, state
+
     def update_page_labels(self, asset_id: str, labels: dict[int, str | None]) -> dict[str, Any]:
         """Apply explicit scholarly page-label overrides to a source asset.
 
