@@ -118,3 +118,48 @@ export const SinglePage: Story = {
 export const NarrowLaptop: Story = {
   decorators: [() => ({ template: '<div style="max-width:860px"><story /></div>' })],
 };
+
+// Reviewers can create a region without dragging: the "Add region" button
+// places a region at the default footprint (the infobox preset position,
+// stepped down for each region that already exists) and selects it. The
+// reviewer then refines it with the arrow keys on the page overlay. This
+// story shows the layout right after one press of the button: the main text
+// plus the new region.
+export const RegionAddedWithoutDragging: Story = {
+  args: {
+    asset: {
+      ...asset,
+      filename: "glossed-edition.pdf",
+      document_layout: {
+        page_layout: "single",
+        reading_order: "left_to_right",
+        main_text_pdf_start: 8,
+        thread_mode: "continuous",
+        layout_regions: [
+          {
+            id: "main",
+            role: "main",
+            thread: "thread_a",
+            flow: "with_main",
+            x0: 0,
+            y0: 0,
+            x1: 1,
+            y1: 1,
+            applies_to: "all",
+          },
+          {
+            id: "radded",
+            role: "infobox",
+            thread: "thread_b",
+            flow: "separate",
+            x0: 0.52,
+            y0: 0.08,
+            x1: 0.94,
+            y1: 0.36,
+            applies_to: "all",
+          },
+        ],
+      },
+    },
+  },
+};

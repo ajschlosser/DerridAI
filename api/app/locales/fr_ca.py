@@ -11133,4 +11133,6 @@ FR_CA: dict[str, str] = {'loading.loading': "Chargement…",
  'pdf_corpus.details_issue_count': 'Problèmes ({count})',
  'pdf_corpus.review_draft_persistence_failed': "Impossible d’enregistrer le brouillon de révision dans ce navigateur. Gardez la fiche ouverte et copiez les modifications avant de quitter.",
  'pdf_corpus.save_field_before_setup': "Enregistrez ou annulez la modification du champ avant de commencer une autre construction.",
+ 'pdf_corpus.add_region': 'Ajouter une région',
+ 'pdf_corpus.add_region_status': 'Région ajoutée. Le document comporte désormais {count} régions. La nouvelle région est sélectionnée : utilisez les flèches pour la déplacer ou maintenez Maj et une flèche pour la redimensionner.',
 }

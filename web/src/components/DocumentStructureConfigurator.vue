@@ -61,6 +61,7 @@ const emit = defineEmits<{
 const i18n = useI18nStore();
 const current = ref(1);
 const drawing = ref(false);
+const regionAnnouncement = ref("");
 const selectedRegionId = ref("");
 const marginPreference = ref<"left" | "right">("left");
 const pageBlocks = ref<SourceBlock[]>([]);
@@ -110,6 +111,7 @@ watch(
     const margin = draft.value.layout_regions?.find((region) => region.role.startsWith("margin"));
     if (margin) marginPreference.value = marginSide(margin);
     drawing.value = false;
+    regionAnnouncement.value = "";
   },
   { immediate: true, deep: true },
 );
@@ -256,6 +258,9 @@ function recipeHint(recipe: LayoutRecipe) {
 }
 function replaceRegions(next: LayoutRegion[]) {
   draft.value.layout_regions = next.map((region) => canonicalRegion(region));
+  // Any structural change retires the previous add-region announcement so
+  // its region count never goes stale on screen.
+  regionAnnouncement.value = "";
   const extra = next.find((region) => region.role !== "main");
   selectedRegionId.value = extra?.id || next[0]?.id || "";
 }
@@ -326,6 +331,34 @@ function onDraw(rect: { x0: number; y0: number; x1: number; y1: number }) {
   replaceRegions(next);
   selectedRegionId.value = created.id;
   drawing.value = false;
+}
+// The "Add region" button creates a region without dragging: the reviewer
+// presses one control and the region appears at a predictable footprint
+// instead of having to be drawn. The footprint matches the infobox preset
+// and steps toward the bottom of the page for each region that already
+// exists, so repeated presses do not stack exactly on top of one another.
+// The reviewer then refines the placement with the keyboard move and resize
+// controls on the page overlay.
+const ADD_REGION_WIDTH = 0.42;
+const ADD_REGION_HEIGHT = 0.28;
+const ADD_REGION_STEP = 0.06;
+
+function addRegionRect(existing: LayoutRegion[]) {
+  const index = existing.filter((region) => region.role !== "main").length;
+  const x0 = Math.min(0.52 + ADD_REGION_STEP * index, 1 - ADD_REGION_WIDTH);
+  const y0 = Math.min(0.08 + ADD_REGION_STEP * index, 1 - ADD_REGION_HEIGHT);
+  return { x0, y0, x1: x0 + ADD_REGION_WIDTH, y1: y0 + ADD_REGION_HEIGHT };
+}
+
+function addRegion() {
+  if (props.disabled || atRegionLimit.value) return;
+  const created = regionFromRect(addRegionRect(regions.value), current.value, regions.value);
+  const next = [...regions.value];
+  if (!next.some((region) => region.role === "main")) next.unshift(fullPageMain());
+  next.push(created);
+  replaceRegions(next);
+  selectedRegionId.value = created.id;
+  regionAnnouncement.value = i18n.tf("pdf_corpus.add_region_status", { count: next.length });
 }
 function removeRegion(id: string) {
   let next = regions.value.filter((region) => region.id !== id);
@@ -724,6 +757,14 @@ function visibleOnPage(region: LayoutRegion) {
               }}
             </button>
             <button
+              class="btn"
+              type="button"
+              :disabled="disabled || atRegionLimit"
+              @click="addRegion"
+            >
+              {{ i18n.t("pdf_corpus.add_region") }}
+            </button>
+            <button
               v-if="regions.length"
               class="btn"
               type="button"
@@ -733,6 +774,9 @@ function visibleOnPage(region: LayoutRegion) {
               {{ i18n.t("pdf_corpus.reset_pattern") }}
             </button>
           </div>
+          <p v-if="regionAnnouncement" class="region-announcement" role="status">
+            {{ regionAnnouncement }}
+          </p>
         </fieldset>
 
         <fieldset class="compact-fieldset">
@@ -1069,6 +1113,16 @@ function visibleOnPage(region: LayoutRegion) {
   color: var(--tone-info-fg);
   border-bottom: 1px solid var(--tone-info-border);
   font-size: 0.8125rem;
+}
+.region-announcement {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--tone-info-border);
+  border-radius: 8px;
+  background: var(--tone-info-bg);
+  color: var(--tone-info-fg);
+  font-size: 0.8125rem;
+  line-height: 1.45;
 }
 .rules {
   display: grid;
