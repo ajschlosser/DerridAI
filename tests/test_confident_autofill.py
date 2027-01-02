@@ -36,6 +36,48 @@ NULL_DISCOURSE = {name: None for name in cb.DiscourseMetadataModel.model_fields}
 NULL_DISCOURSE["semantic_function"] = []
 
 
+@pytest.fixture(autouse=True)
+def _release_chroma_state(monkeypatch):
+    """Keep this file's build-manager Chroma work from leaking into later files.
+
+    PdfCorpusBuildManager opens chromadb clients for two derived projections:
+    the background metadata-exemplar projection and the synchronous
+    evidence-cascade source-embedding projection. chromadb reference-counts one
+    shared System per persistence path and releases it only when the last client
+    for that path is closed; these clients are never closed, so a path-keyed
+    System (with its open SQLite handle under CHROMA_PATH) would outlive this
+    file. The admin backup/restore suite later nukes and reopens that same path
+    and would reuse the stale System, making every Chroma write fail with
+    SQLITE_READONLY_DBMOVED ("attempt to write a readonly database"). Suppress
+    the background scheduling and release Chroma state after each test.
+    """
+    # Stop the async exemplar projection from opening Chroma clients mid-test
+    # (the same suppression conftest's isolated_metadata_projection applies).
+    monkeypatch.setattr(
+        cb.PdfCorpusBuildManager, "_schedule_metadata_exemplar_projection",
+        lambda *args: None,
+    )
+    yield
+    # Release the Chroma state this file opened (the sync evidence-projection
+    # client and any residue) so no stale System survives into later test
+    # files. Stopping every System would stale the app store's cached client,
+    # so drop that cache too: the next file that resolves it builds a fresh
+    # client instead of reusing a handle on a stopped System.
+    from app import services
+
+    services.store._client = None
+    try:
+        from chromadb.api.shared_system_client import SharedSystemClient
+    except Exception:  # chromadb stubbed/absent: nothing to release.
+        return
+    for system in list(SharedSystemClient._identifier_to_system.values()):
+        try:
+            system.stop()
+        except Exception:
+            pass
+    SharedSystemClient.clear_system_cache()
+
+
 def test_structured_output_cannot_return_assessments_without_metadata():
     """The response schema rejects assessments-only and partial metadata replies.
 
