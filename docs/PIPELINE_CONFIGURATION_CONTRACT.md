@@ -205,26 +205,26 @@ definition ID/version. The current native CLI embeds definitions so a file is se
 future server-attached import surface may additionally support immutable references, but it must
 resolve and freeze them before execution begins.
 
-## Transitional status of CorpusProcessingConfig
+## Status of CorpusProcessingConfig
 
-The current `CorpusProcessingConfig` and its `build_request()` adapter are a
-bootstrap layer. They are useful now, but they must not become a permanent
-parallel source of pipeline semantics.
+The v1 `CorpusProcessingConfig` and its `build_request()` adapter were removed
+(owner ruling D22, 2027-01-02). The v2 run envelope defined above is the only
+accepted corpus configuration contract:
 
-During migration:
-
-- source, metadata, provider-secret, review, publication, and workspace concerns
-  may remain CLI-envelope fields;
-- settings that correspond to a registered pipeline stage should move into
+- `build_request()` works directly on the v2 envelope; there is no adapter
+  layer and no legacy reading of v1 documents;
+- a file declaring version 1, an unknown format marker, or an unsupported
+  version is rejected with a clear configuration error. The file is preserved
+  on disk — it is never migrated, relabeled, or deleted;
+- settings that correspond to a registered pipeline stage still belong in
   `PipelineDefinition` stage configuration or a typed
   `PipelineConfigOverrideSet`;
-- the CLI adapter may translate legacy v1 YAML into the shared contract;
 - new Pipeline Studio stage settings should not require a new bespoke CLI
   mapping when the setting already exists in `StrategySpec.config_schema`.
 
-The migration is complete when adding a normal configurable pipeline-stage
-property requires changing the backend strategy contract and its implementation,
-but not hand-editing a second CLI schema.
+Adding a normal configurable pipeline-stage property should require changing
+the backend strategy contract and its implementation, but not hand-editing a
+second CLI schema.
 
 ## Format version versus pipeline version
 
@@ -549,8 +549,10 @@ Version 2 embeds the exact definitions, canonical hashes, strategy versions, and
 used by the unattended Corpus Builder feature set. The headless runner persists those bindings in
 the build request, and migrated pipeline adapters resolve the frozen run binding before consulting
 mutable system assignments. A v2 run therefore keeps its pipeline identity even if an administrator
-changes the system assignment after the run starts. Legacy v1 input is still accepted by
-deterministically freezing the current/default bundle before execution.
+changes the system assignment after the run starts. Legacy v1 input is
+rejected clearly: the v1 compatibility bridge was removed by owner ruling D22,
+only the current v2 run envelope is accepted, and a rejected file is preserved
+on disk rather than migrated or deleted.
 
 ## Implementation sequence
 
@@ -562,7 +564,7 @@ Status values are `DONE`, `IN PROGRESS`, `TODO`, and `BLOCKED`.
 | C1. Document shared contract      | DONE        | This document defines ownership, versioning, migration, export/import, and drift rules.                                                                         |
 | C2. Contract identity             | DONE        | The API catalog and native CLI expose one application/contract/strategy-version compatibility identity.                                                         |
 | C3. CLI v2 envelope               | DONE        | The v2 envelope embeds exact definitions, hashes, strategy versions, and typed overrides; headless execution resolves the frozen run bindings.                  |
-| C4. Legacy CLI migration          | DONE        | `derridai config migrate` deterministically wraps v1 settings with the currently resolved Corpus Builder pipeline bundle.                                       |
+| C4. Legacy CLI migration          | DONE        | Completed, then retired by owner ruling D22: the v1 bridge and `derridai config migrate` are removed; v1 documents are rejected clearly and preserved on disk.  |
 | C5. Pipeline Studio export/import | DONE        | Pipeline Studio/API export and strict idempotent import preserve canonical definitions; headless corpus definitions can also export a secret-free run envelope. |
 | C6. Generated frontend contracts  | IN PROGRESS | Continue replacing hand-maintained workflow semantics with server-derived catalog/types/fixtures.                                                               |
 | C7. Drift CI                      | IN PROGRESS | Backend/CLI tests cover compatibility identity, migration, hashes, and required strategies; broader frontend/property drift gates remain.                       |

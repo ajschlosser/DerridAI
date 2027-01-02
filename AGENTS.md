@@ -49,14 +49,23 @@ Verify implemented behavior against code and tests. If implementation and requir
 
 ### Development-stage compatibility policy
 
-DerridAI is under active development and has not reached a stable
-public release. Only the latest application version and current
-canonical data contracts are supported.
+DerridAI is under active development, has not reached a stable
+public release, and has no active users. Only the latest application
+version and current canonical data contracts are supported. There is
+no need to remain compatible with a prior release or even with the
+commit immediately before HEAD: the owner typically tests from a clean
+state, so no migration path for older artifacts is required.
 
 - Do not introduce backward-compatibility layers, legacy readers,
   migration bridges, deprecated aliases, transitional schemas,
   dual-read/dual-write mechanisms, or compatibility shims unless
   explicitly requested by the repository owner.
+- Owner ruling (D19/D22, 2027-01-02): remove the v1
+  `CorpusProcessingConfig` run-config adapter and the legacy plaintext
+  `.jsonl` publication reader. Accept only the current compressed
+  `.jsonl.zst` ledger format and the current v2 run envelope, and
+  reject anything else clearly. Do not keep these as compatibility
+  shims.
 - When changing a contract, update its producers, consumers,
   documentation, fixtures, and tests together.
 - Remove superseded implementations when replacing them.
