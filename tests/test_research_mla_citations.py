@@ -82,6 +82,52 @@ def test_in_text_uses_author_and_pages_and_adds_the_title_only_when_needed() -> 
     assert mla_in_text(subtitled, include_title=True) == "(Derrida, *Of Grammatology* 23\u201325)"
 
 
+AUDIO_LEGACY = {
+    "record_id": "r4", "canonical_work_id": "w-audio", "work": "Séminaire",
+    "document_author": "Jacques Derrida",
+    "source_spans": [
+        {"block_id": "a1", "locator_kind": "time", "start": 12.5, "end": 19.25,
+         "speaker": "SPEAKER_1"},
+    ],
+}
+AUDIO_EXPLICIT_KEYS = {
+    "record_id": "r5", "canonical_work_id": "w-audio2", "work": "Séminaire",
+    "document_author": "Jacques Derrida",
+    "source_spans": [{"block_id": "a2", "time_start": 12.5, "time_end": 19.25}],
+}
+AUDIO_UNBOUNDED = {
+    "record_id": "r6", "canonical_work_id": "w-audio3", "work": "Séminaire",
+    "document_author": "Jacques Derrida",
+    "source_spans": [{"block_id": "a3", "locator_kind": "time"}],
+}
+
+
+def test_time_locators_cite_their_seconds_through_the_locator_contract() -> None:
+    """Audio citations render the recorded seconds; the contract resolves both shapes.
+
+    A time span's seconds come from its explicit time keys or its
+    marker-resolved generic pair (locator contract). The legacy marker shape
+    rendered before; the explicit-key shape now renders too instead of being
+    missed by a marker-only filter.
+    """
+    assert mla_in_text(AUDIO_LEGACY, include_title=False) == "(Derrida 00:00:12\u201300:00:19)"
+    assert mla_in_text(AUDIO_EXPLICIT_KEYS, include_title=False) == (
+        "(Derrida 00:00:12\u201300:00:19)"
+    )
+
+
+def test_time_span_without_bounds_never_crashes_a_citation() -> None:
+    """A time-marked span with no usable seconds contributes no timestamp.
+
+    The citation used to read the generic keys directly and raised KeyError
+    on a time-marked span without bounds. The contract never invents a
+    bound: the citation renders without a timestamp instead (its review
+    marker is the channel for the missing state).
+    """
+    assert mla_in_text(AUDIO_UNBOUNDED, include_title=False) == "(Derrida)"
+    assert mla_works_cited_entry(AUDIO_UNBOUNDED) == "Derrida, Jacques. *Séminaire*."
+
+
 def test_bound_answer_ends_with_an_unnumbered_alphabetical_mla_works_cited() -> None:
     evidence = _evidence(NIETZSCHE, GRAMMATOLOGIE, DISSEMINATION)
     answer = _bind_sources("Presence [[E1]] and the pharmakon [[E2]], read by Heidegger [[E0]].", evidence, True)

@@ -37,7 +37,6 @@ EXPORT_FORMAT = "derridai-research-thread-export-v2"
 _LOCATOR_FIELDS = (
     "printed_page_start", "printed_page_end", "printed_page_label",
     "physical_page_start", "physical_page_end", "page_start", "page_end", "page",
-    "start_seconds", "end_seconds",
 )
 
 

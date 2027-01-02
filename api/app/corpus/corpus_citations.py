@@ -22,6 +22,7 @@ import re
 from typing import Any
 
 from ..bibliography import _mla_author_name, _mla_citation
+from ..locator_contract import TIME, locator_fields
 from ..research.research_semantics import (
     SPEAKER_ID,
     semantic_text,
@@ -45,6 +46,29 @@ def _translation_disclosure_note(record: dict[str, Any]) -> str:
     return translation_disclosure_text(translation_disclosure(record))
 
 
+def _time_span_bounds(record: dict[str, Any]) -> list[tuple[float | int, float | int, str]]:
+    """(start seconds, end seconds, speaker) for the record's time locators.
+
+    Resolution goes through the locator contract: a time span's seconds come
+    from its explicit time keys or its marker-resolved generic pair, exactly
+    as recorded. A time span whose bounds are missing or unusable contributes
+    no timestamp — its review marker is the channel for that state, and the
+    contract never invents a bound here.
+    """
+    resolved: list[tuple[float | int, float | int, str]] = []
+    for span in record.get("source_spans") or []:
+        if not isinstance(span, dict):
+            continue
+        fields = locator_fields(span)
+        if fields["locator_kind"] != TIME:
+            continue
+        start, end = fields["time_start"], fields["time_end"]
+        if start is None or end is None:
+            continue
+        resolved.append((start, end, str(span.get("speaker") or "")))
+    return resolved
+
+
 def _citation_strings(record: dict[str, Any]) -> tuple[str, str]:
     author = source_author(record) or semantic_text(record, SPEAKER_ID)
     work = source_work_label(record)
@@ -61,15 +85,13 @@ def _citation_strings(record: dict[str, Any]) -> tuple[str, str]:
         pages = str(page_start)
     else:
         pages = f"{page_start}-{page_end}"
-    timed_spans = [span for span in record.get("source_spans") or []
-                   if span.get("locator_kind") == "time"]
-    if timed_spans:
+    timed = _time_span_bounds(record)
+    if timed:
         from ..source.source_audio import _timestamp_label
 
         pages = "; ".join(
-            _timestamp_label(float(span["start"]), float(span["end"]))
-            + (f" [{span['speaker']}]" if span.get("speaker") else "")
-            for span in timed_spans
+            _timestamp_label(start, end) + (f" [{speaker}]" if speaker else "")
+            for start, end, speaker in timed
         )
     # MLA in-text form: author surname and short title, then the locator with
     # no comma, colon or "p." ("Derrida, Of Grammatology 61"). The title is
@@ -142,11 +164,11 @@ def mla_works_cited_entry(record: dict[str, Any]) -> str:
 
 
 def _mla_locator(record: dict[str, Any]) -> str:
-    timed = [span for span in record.get("source_spans") or [] if span.get("locator_kind") == "time"]
+    timed = _time_span_bounds(record)
     if timed:
         from ..source.source_audio import _timestamp_label
 
-        return "; ".join(_timestamp_label(float(span["start"]), float(span["end"])) for span in timed)
+        return "; ".join(_timestamp_label(start, end) for start, end, _speaker in timed)
     start, end = record.get("page_start"), record.get("page_end")
     if start is None:
         return ""
