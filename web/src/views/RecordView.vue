@@ -67,6 +67,23 @@ const recordSchema = ref<MetadataSchema | null>(null);
 const schemaCache = new Map<string, MetadataSchema | null>();
 const editOpen = ref(false);
 const inspectorCollapsed = ref(false);
+// The sticky header wraps with its title, the font and the viewport, so content that must stay
+// clear of it (WCAG 2.4.11) follows its measured height instead of a fixed offset.
+const workspaceHeader = ref<InstanceType<typeof RecordWorkspaceHeader> | null>(null);
+let headerObserver: ResizeObserver | null = null;
+watch(workspaceHeader, (header) => {
+  headerObserver?.disconnect();
+  headerObserver = null;
+  const element = header?.$el;
+  if (!(element instanceof HTMLElement) || typeof ResizeObserver === "undefined") return;
+  headerObserver = new ResizeObserver(() => {
+    document.documentElement.style.setProperty(
+      "--record-header-height",
+      `${Math.ceil(element.getBoundingClientRect().height)}px`,
+    );
+  });
+  headerObserver.observe(element);
+});
 const inspectorWidth = ref(
   Math.max(
     310,
@@ -460,6 +477,8 @@ onMounted(() => {
   void load();
 });
 onBeforeUnmount(() => {
+  headerObserver?.disconnect();
+  document.documentElement.style.removeProperty("--record-header-height");
   readRequest += 1;
   graphRequest += 1;
   semanticRequest += 1;
@@ -499,6 +518,7 @@ onBeforeUnmount(() => {
     <template v-if="snapshot.available">
       <UiLoadingState v-if="loading" variant="inline" :label="i18n.t('loading.updating')" />
       <RecordWorkspaceHeader
+        ref="workspaceHeader"
         :work="work"
         :author="author"
         :year="year"
@@ -792,6 +812,11 @@ onBeforeUnmount(() => {
 }
 .record-context-link {
   cursor: pointer;
+}
+/* Focus moving backwards scrolls these into view; keep them out from under the sticky header. */
+.record-context-strip button,
+.record-workspace-grid :deep(.record-reading-pane :is(button, input, [tabindex])) {
+  scroll-margin-top: calc(var(--record-header-height, 80px) + 12px);
 }
 .record-context-spacer {
   flex: 1;

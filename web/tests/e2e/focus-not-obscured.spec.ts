@@ -249,6 +249,37 @@ for (const route of ROUTES) {
   });
 }
 
+// The record header wraps to a height set by its content and the installed fonts. Forcing a tall
+// header keeps this independent of the fonts on the machine running the suite.
+test("the record inspector stays clear of a tall sticky record header", async ({ page }) => {
+  await openRoute(page, "/record", "researcher");
+  await expect(page.getByText(/On Cosmopolitanism/).first()).toBeVisible({ timeout: 15_000 });
+  await page.addStyleTag({ content: ".record-workspace-header { min-height: 220px !important; }" });
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const header = document.querySelector(".record-workspace-header")!;
+        const tabs = document.querySelector(".record-inspector-tabs")!;
+        return tabs.getBoundingClientRect().top - header.getBoundingClientRect().bottom;
+      }),
+    )
+    .toBeGreaterThanOrEqual(0);
+  // Backwards from the inspector: the browser scrolls each control to the top edge, which is
+  // where the sticky header sits.
+  await page.locator(".record-inspector-tabs [aria-selected='true']").focus();
+  const stops: StopAudit[] = [await auditActiveElement(page)];
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("Shift+Tab");
+    stops.push(await auditActiveElement(page));
+  }
+  expect(stops.some((stop) => stop.label === "Hide inspector")).toBe(true);
+  expectCleanTraversal({ stops, trap: null, cycled: false }, "/record backwards");
+
+  await page.evaluate(() => window.scrollTo(0, 0));
+  expectCleanTraversal(await traverseKeyboard(page), "/record with a tall header");
+});
+
 // A running job makes the operations dock appear in the top bar on every
 // route; its summary and dropdown are focusable chrome that floating panels
 // elsewhere could cover.

@@ -239,21 +239,21 @@ function contextWindow(profile: ProviderProfile) {
 .provider-summary-title {
   display: flex;
   align-items: center;
-  gap: 7px;
+  flex-wrap: wrap;
+  gap: 2px 7px;
   min-width: 0;
 }
+/* Profile and model names wrap instead of clipping, so narrow viewports and WCAG text spacing
+   (1.4.10/1.4.12) never hide which model is selected. */
 .provider-summary-title b {
+  min-width: 0;
   font-size: 0.8125rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .provider-summary-copy small {
   font-size: 0.8125rem;
   color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 .provider-default-chip {
   padding: 2px 6px;

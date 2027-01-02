@@ -229,3 +229,19 @@ for (const route of ROUTES) {
     ).toEqual([]);
   });
 }
+
+// Long names force the condition directly, so this does not depend on installed font metrics.
+test("long provider and model names wrap in the provider summary at 320 CSS px", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await openRoute(page, "/locale");
+  const copy = page.locator(".provider-summary-copy").first();
+  await expect(copy).toBeVisible({ timeout: 15_000 });
+  const clipped = await copy.evaluate((element) => {
+    const lines = Array.from(element.querySelectorAll<HTMLElement>("b, small"));
+    for (const line of lines) line.textContent = "organization/a-very-long-model-name:latest-q8";
+    return lines.filter((line) => line.scrollWidth > line.clientWidth).map((line) => line.tagName);
+  });
+  expect(clipped).toEqual([]);
+});
