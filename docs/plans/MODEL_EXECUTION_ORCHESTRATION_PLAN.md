@@ -31,10 +31,10 @@ escalation, and adjudication. Basalt and other new providers fit the plan's "ano
 profile" abstraction.  
 Primary scope: provider delegation, metadata enrichment, validation-driven escalation, fan-out,
 adjudication, observability, and Pipeline Studio integration.  
-Related architecture: [ARCHITECTURE.md](ARCHITECTURE.md),
+Related architecture: [ARCHITECTURE.md](../ARCHITECTURE.md),
 [CONCURRENCY_ARCHITECTURE_PLAN.md](CONCURRENCY_ARCHITECTURE_PLAN.md),
-[PIPELINE_MIGRATION_HANDOFF.md](PIPELINE_MIGRATION_HANDOFF.md), and
-[requirements/LLM_PROVIDERS.md](requirements/LLM_PROVIDERS.md).
+[PIPELINE_MIGRATION_HANDOFF.md](../archive/PIPELINE_MIGRATION_HANDOFF.md), and
+[requirements/LLM_PROVIDERS.md](../requirements/LLM_PROVIDERS.md).
 
 ## Decision summary
 

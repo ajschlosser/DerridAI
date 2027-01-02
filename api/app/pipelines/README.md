@@ -20,7 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 `api/app/pipelines/` implements DerridAI's declarative, versioned computational pipeline system. Pipelines choose and connect server-owned strategies for retrieval, reranking, evidence recovery, metadata work, research, and related computations without allowing a pipeline definition to weaken scholarly provenance or authority rules.
 
-See [the backend map](../README.md), [the global architecture](../../../docs/ARCHITECTURE.md), [the Pipeline migration handoff](../../../docs/PIPELINE_MIGRATION_HANDOFF.md), and [the Pipeline Configuration Contract](../../../docs/PIPELINE_CONFIGURATION_CONTRACT.md).
+See [the backend map](../README.md), [the global architecture](../../../docs/ARCHITECTURE.md), [the Pipeline migration handoff](../../../docs/archive/PIPELINE_MIGRATION_HANDOFF.md), and [the Pipeline Configuration Contract](../../../docs/PIPELINE_CONFIGURATION_CONTRACT.md).
 
 ## Core model
 

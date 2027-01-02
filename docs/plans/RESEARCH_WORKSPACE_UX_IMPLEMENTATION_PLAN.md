@@ -21,7 +21,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 **Scope:** Research (`/rag`), persisted Research threads and turns, Research Library entry points, evidence/claim inspection, and follow-up composition.  
 **Status (reviewed 2026-12-27):** Phases 0–5 are implemented and merged (PRs #605–#613 and the Phase 0 baseline in §14); the follow-up layout/UX refinements from the #618 mockup review merged as #614–#622 (recorded per-item in §15). Two items remain: §15 item 4 (evidence warnings — rules decided 2026-10-16, not yet implemented) and §15 item 6 (manual screen-reader, keyboard-only, 200–400% zoom and reduced-motion review). Phases 1–2 merged into `master` in PR #605 with a passing quality gate; Phase 3 merged in PR #606 with a passing quality gate.
 **Design input:** October 2026 Research / Research Threads UX assessment; treat illustrative mockups as proposals, not live screenshots.  
-**Normative authority:** [cELF 1.0](../SPECIFICATION.md), [research requirements](requirements/RESEARCH_RETRIEVAL_AND_EVIDENCE.md), [architecture](ARCHITECTURE.md), [current user guide](USER_GUIDE.md), and [contributor instructions](../AGENTS.md).
+**Normative authority:** [cELF 1.0](../../SPECIFICATION.md), [research requirements](../requirements/RESEARCH_RETRIEVAL_AND_EVIDENCE.md), [architecture](../ARCHITECTURE.md), [current user guide](../USER_GUIDE.md), and [contributor instructions](../../AGENTS.md).
 
 ## 1. Product objectives and boundaries
 
@@ -54,7 +54,7 @@ Make a single Research workspace in which a researcher can find an inquiry, read
 | Composer | `ResearchComposer.vue` `compact` mode hides most scope/settings controls | Follow-up effective execution settings can be difficult to discover |
 | Persistence | `api/app/research/research_thread_store.py`, `researchThreadsApi`, owner-scoped queries, immutable per-attempt result keys | Reuse existing contracts; no new thread storage needed for initial phases |
 
-The original [Research Threads Implementation Plan](RESEARCH_THREADS_IMPLEMENTATION_PLAN.md) covers data and backend workflow. This plan is specifically a follow-on interaction/design migration. Verify the latest branch before each phase.
+The original [Research Threads Implementation Plan](../archive/RESEARCH_THREADS_IMPLEMENTATION_PLAN.md) covers data and backend workflow. This plan is specifically a follow-on interaction/design migration. Verify the latest branch before each phase.
 
 ## 3. Target information architecture
 

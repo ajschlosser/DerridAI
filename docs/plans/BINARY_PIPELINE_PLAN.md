@@ -94,7 +94,7 @@ FastAPI and the CLI are transport adapters. Neither owns the corpus algorithm.
 
 The binary must not evolve a second configuration language that shadows Pipeline
 Studio. The synchronization and compatibility rules are defined in
-[PIPELINE_CONFIGURATION_CONTRACT.md](PIPELINE_CONFIGURATION_CONTRACT.md).
+[PIPELINE_CONFIGURATION_CONTRACT.md](../PIPELINE_CONFIGURATION_CONTRACT.md).
 
 The existing backend pipeline system is the authority:
 

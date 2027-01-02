@@ -321,7 +321,7 @@ The two boundary questions segmentation asks a model now run through the `corpus
 
 ### 4.19 Workflow semantics: purposes, scholarly effects and Pipeline Studio information architecture
 
-Pipeline purpose, strategy family and scholarly effect are now separate server-owned dimensions (see [Architecture → Pipeline semantics](ARCHITECTURE.md#pipeline-semantics)).
+Pipeline purpose, strategy family and scholarly effect are now separate server-owned dimensions (see [Architecture → Pipeline semantics](../ARCHITECTURE.md#pipeline-semantics)).
 
 - `pipelines/purposes.py` registers each purpose's workflow category, consuming feature, input/output/authority semantics and required guarantees, plus closed vocabularies (categories, guarantees, phases, scholarly effects, effect notes) with locale keys. `pipelines/workflows.py` maps each purpose to its one adapter and replaces the manager's two `if` chains; adapters' strategy allowlists are module constants (`SUPPORTED_STRATEGIES`, `memory.supported_strategies()`).
 - A new purpose needs: a `PipelinePurposeSpec`, a `PURPOSE_ADAPTERS` entry, en-US/fr-CA keys for its six texts, and a regenerated Storybook/Vitest catalog fixture.

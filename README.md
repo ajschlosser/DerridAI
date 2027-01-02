@@ -381,12 +381,12 @@ Start with the narrowest architectural map for the part you intend to change. Th
 - `tests/` — backend, regression, contract, release-consistency, and architecture tests.
 - `web/tests/frontend/` — Vitest component/domain tests.
 - `web/tests/e2e/` — Playwright application, Storybook, accessibility, and characterization coverage.
-- `docs/` — current architecture/domain contracts and historical release notes.
+- `docs/` — living documentation, active plans, archived point-in-time records, normative requirements, and release notes; see [docs/README.md](docs/README.md) for the index.
 - `data/` — local runtime state; git-ignored except placeholders. Never commit its contents.
 
 ## Documentation
 
-Start with the documents describing current behavior:
+Start with the documents describing current behavior (full index with plans and archive: [docs/README.md](docs/README.md)):
 
 - [User Guide](docs/USER_GUIDE.md) — feature and workflow reference
 - [Architecture](docs/ARCHITECTURE.md) — runtime boundaries, authority, persistence, and data flow
