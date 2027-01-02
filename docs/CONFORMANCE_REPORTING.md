@@ -139,11 +139,13 @@ The verification result is a statement about the disposition's state, never a
 claim itself. The full conformance claim remains the owner's act, citing the
 verified disposition and the package's limitations.
 
-> **Open decision (owner).** The signature form itself — for example a GPG
-> detached signature, a minisign/signify signature, or an SSH signature — is
-> an owner decision. The mechanism records whatever form the owner declares
-> and delegates cryptographic verification to that form's tooling; it does
-> not pick a form silently.
+> **Owner decision (recorded 2027-01-03).** Release dispositions standardize
+> on a **GPG detached signature**. The owner signs the package's canonical
+> bytes with their GPG key and records the form, the signature value, and the
+> signer in the disposition; cryptographic verification is delegated to GPG's
+> tooling. The mechanism itself stays form-agnostic — it records whatever
+> form a disposition declares — so a future change of standard would be a
+> documentation decision, not a code change.
 
 ## Where the same facts surface
 
