@@ -15,12 +15,9 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Threaded pipeline configuration and legacy migration boundaries."""
-import sys
 import types
 
 import pytest
-
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 from app.chroma_store import ChromaStore
 from app.models import RAGRunRequest
 from app.pipelines.defaults import built_in_pipeline

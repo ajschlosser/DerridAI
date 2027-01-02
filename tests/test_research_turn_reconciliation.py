@@ -23,13 +23,11 @@ How: real SQLite thread store, a dict standing in for the Research job manager.
 from __future__ import annotations
 
 import sys
-import types
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app.research import research_threads  # noqa: E402

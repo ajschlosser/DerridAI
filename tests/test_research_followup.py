@@ -17,12 +17,9 @@
 """Follow-up history resolves queries without becoming documentary support."""
 import copy
 import json
-import sys
 import types
 
 import pytest
-
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 from app import rag
 from app.models import RAGRunRequest
 from app.research.research_followup import (
