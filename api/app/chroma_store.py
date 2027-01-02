@@ -28,6 +28,7 @@ from typing import Any
 import chromadb
 import httpx
 
+from . import operation_events
 from .chroma_backup import BackupMixin
 
 # These codec names no longer have internal users after the write,
@@ -296,6 +297,29 @@ class ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin):
             commit=True,
         )
 
+    def _invalidate_backend_derived_caches(self) -> None:
+        """Drop corpus-derived caches after a committed backend switch.
+
+        These caches describe collections on the previous target. The new
+        target can legitimately hold same-named collections with different
+        content, and the record-size cache key carries no target identity, so
+        a committed switch must clear them and advance the research-filter
+        epoch exactly like a collection mutation does. Without this, Research
+        sizing and inventory could serve the previous target's derivations
+        against the new one (R32).
+        """
+        inventory_cache = getattr(self, "_research_filter_cache", None)
+        if isinstance(inventory_cache, dict):
+            inventory_cache.clear()
+        scope_cache = getattr(self, "_research_scope_cache", None)
+        if isinstance(scope_cache, dict):
+            scope_cache.clear()
+        size_cache = getattr(self, "_record_size_cache", None)
+        if isinstance(size_cache, dict):
+            size_cache.clear()
+        self._research_filter_epoch = getattr(self, "_research_filter_epoch", 0) + 1
+        operation_events.note_resource_changed("vector_collections")
+
     def _connect(
         self,
         *,
@@ -360,6 +384,7 @@ class ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin):
                 # Reconnected: the replaced client keeps its system alive
                 # otherwise, pinning a path that is no longer ours.
                 self._close_client_quietly(previous)
+            self._invalidate_backend_derived_caches()
             return self.health()
 
         next_http = {
@@ -393,6 +418,7 @@ class ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin):
         self._client = client
         if previous is not None and previous is not client:
             self._close_client_quietly(previous)
+        self._invalidate_backend_derived_caches()
         return self.health()
 
     def _health_from(
@@ -753,6 +779,51 @@ class ChromaStore(QueryMixin, WriteMixin, ResponseCacheMixin, BackupMixin):
         if provider == "ollama" and not model:
             model = settings.ollama_embed_model
         return provider, model
+
+    def declared_embedding_spec(self, collection) -> tuple[str, str | None] | None:
+        """The collection's own declared embedding contract, or None if it declared none.
+
+        A declared contract is whatever the collection's metadata persists —
+        typically written at creation (``create_store`` preflight) or by an
+        administrator (``set_embedding``). It never falls back to the current
+        server default.
+        """
+        metadata = dict(getattr(collection, "metadata", None) or {})
+        provider = str(metadata.get(self._PROVIDER_KEY) or "").strip()
+        if not provider:
+            return None
+        if not provider.startswith("profile:"):
+            provider = provider.lower()
+        model_value = metadata.get(self._MODEL_KEY)
+        model = str(model_value).strip() if model_value else None
+        return provider, model
+
+    def semantic_embedding_spec(self, collection) -> tuple[str, str | None]:
+        """Resolve the embedding contract for semantic use of one collection.
+
+        A collection with a declared contract always resolves its own
+        provider/model, whatever the server default says today.
+
+        A collection with no declared contract is quarantined (owner decision
+        D10): semantic retrieval or upsert would silently adopt today's
+        server default, and embedding models are not interchangeable even at
+        the same dimension — a default change mid-session would query one
+        vector space with another without any visible failure. Instead of
+        adopting the default silently, this raises a visible, actionable
+        error: declare the collection's contract or rebuild it from a
+        verified source.
+        """
+        declared = self.declared_embedding_spec(collection)
+        if declared is not None:
+            return declared
+        name = str(getattr(collection, "name", "") or "")
+        raise ValueError(
+            f"Collection {name!r} has no declared embedding contract, so semantic "
+            "use would silently adopt today's server embedding default. Vectors "
+            "from different models are not interchangeable, even at the same "
+            "dimension. Declare this collection's embedding contract or rebuild "
+            "it from a verified source before semantic retrieval or upsert."
+        )
 
     def _distance_metric(self, collection) -> str | None:
         """Return the declared collection metric, or None for legacy collections.

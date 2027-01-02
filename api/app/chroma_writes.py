@@ -339,6 +339,7 @@ class WriteMixin:
         def _storage_id_for_record(record: dict[str, Any], *, id_field: str, id_prefix: str | None) -> str: ...
         def _collection(self, name: str): ...
         def _embedding_spec(self, collection) -> tuple[str, str | None]: ...
+        def semantic_embedding_spec(self, collection) -> tuple[str, str | None]: ...
         def _ensure_vector_dimension(self, collection, vectors: list[list[float]]) -> int | None: ...
         def _language_children(self, source_name: str) -> list[dict[str, Any]]: ...
         def _language_spec(self, collection) -> tuple[list[str], str, str | None]: ...
@@ -359,7 +360,7 @@ class WriteMixin:
         replace_updates_by_id: dict[str, list[dict[str, Any]]] | None = None,
     ) -> dict[str, Any]:
         col = self._collection(store)
-        provider, model = self._embedding_spec(col)
+        provider, model = self.semantic_embedding_spec(col)
         audit_entries_by_id = audit_entries_by_id or {}
         replace_updates_by_id = replace_updates_by_id or {}
         if not records:
@@ -594,7 +595,7 @@ class WriteMixin:
         embedding_field: str = "embedding",
     ) -> dict[str, Any]:
         col = self._collection(store)
-        provider, model = self._embedding_spec(col)
+        provider, model = self.semantic_embedding_spec(col)
         existing = col.get(
             ids=[chroma_id],
             include=["documents", "metadatas", "embeddings"],

@@ -100,3 +100,105 @@ def test_parse_json_object_requires_top_level_object():
 
     with pytest.raises(sj.StructuredJsonMalformedError):
         sj.parse_json_object('[{"answer": 1}]')
+
+
+# --- Strict single-object variant (the research filter proposal contract) -------
+#
+# The lenient parser above extracts the first complete object from a wrapped or
+# malformed reply. The strict variant is for contracts that demand exactly one
+# complete top-level proposal: a malformed outer reply must never yield a
+# successful fragment.
+
+
+def test_strict_parse_accepts_one_complete_object():
+    result = sj.parse_single_json_object_result('{"answer": 1}')
+    assert result.value == {"answer": 1}
+    assert result.repaired is False
+
+
+def test_strict_parse_strips_code_fences_around_the_one_object():
+    result = sj.parse_single_json_object_result('```json\n{"answer": 1}\n```')
+    assert result.value == {"answer": 1}
+
+
+def test_strict_parse_repairs_malformed_but_complete_single_object():
+    result = sj.parse_single_json_object_result('{"answer": 1, "items": ["a", "b",],}')
+    assert result.value == {"answer": 1, "items": ["a", "b"]}
+    assert result.repaired is True
+
+
+def test_strict_parse_honours_provider_output_limit_before_anything_else(monkeypatch):
+    called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("repair must not run after a provider output-limit finish")
+
+    monkeypatch.setattr(sj, "repair_json", fail_if_called)
+    # Even a syntactically complete body is truncated when the provider says the
+    # output limit stopped the generation.
+    with pytest.raises(sj.StructuredJsonTruncatedError) as error:
+        sj.parse_single_json_object_result('{"answer": 1}', finish_reason="length")
+
+    assert called is False
+    assert error.value.finish_reason == "length"
+
+
+def test_strict_parse_rejects_missing_brace_as_truncated_without_repair(monkeypatch):
+    called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("json-repair must not run on a structurally truncated answer")
+
+    monkeypatch.setattr(sj, "repair_json", fail_if_called)
+    with pytest.raises(sj.StructuredJsonTruncatedError) as error:
+        sj.parse_single_json_object_result('{"answer": [1, 2')
+
+    assert called is False
+    assert error.value.truncated is True
+
+
+def test_strict_parse_rejects_trailing_second_object():
+    with pytest.raises(sj.StructuredJsonMalformedError):
+        sj.parse_single_json_object_result('{"answer": 1} {"other": 2}')
+
+
+def test_strict_parse_rejects_complete_object_followed_by_partial_object():
+    # The S11/S17 shape: a complete first proposal followed by a cut-off second
+    # one. The lenient parser would return the first; the strict variant must not.
+    with pytest.raises(sj.StructuredJsonMalformedError):
+        sj.parse_single_json_object_result('{"answer": 1} {"other": [2,')
+
+
+def test_strict_parse_rejects_content_beyond_the_object():
+    with pytest.raises(sj.StructuredJsonMalformedError):
+        sj.parse_single_json_object_result('{"answer": 1} trailing prose')
+
+    with pytest.raises(sj.StructuredJsonMalformedError):
+        sj.parse_single_json_object_result('leading prose {"answer": 1}')
+
+
+def test_strict_parse_rejects_arrays_without_reaching_inside():
+    with pytest.raises(sj.StructuredJsonMalformedError):
+        sj.parse_single_json_object_result('[{"answer": 1}, {"answer": 2}]')
+
+    with pytest.raises(sj.StructuredJsonMalformedError):
+        sj.parse_single_json_object_result('[{"answer": 1}, {"answer": 2')
+
+    with pytest.raises(sj.StructuredJsonMalformedError):
+        sj.parse_single_json_object_result('42')
+
+
+def test_strict_parse_rejects_empty_response():
+    with pytest.raises(sj.StructuredJsonMalformedError):
+        sj.parse_single_json_object_result("")
+
+
+def test_lenient_parser_still_extracts_from_wrapped_replies():
+    # I9: the text-touchup path keeps the lenient shared policy; the strict
+    # variant must not have changed it.
+    raw = 'Model preface\n{"answer": 1}\nprovider diagnostic'
+    assert sj.parse_json_object(raw) == {"answer": 1}

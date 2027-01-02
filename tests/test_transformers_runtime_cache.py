@@ -178,3 +178,55 @@ def test_the_real_pinned_artifacts_are_https_and_complete() -> None:
         assert real.DOWNLOAD_BYTES > 10_000_000
     finally:
         importlib.reload(cache)
+
+
+# --- R33/T33: the reusable browser cache is tested separately from the
+# --- authoritative input. The cache is disposable convenience: it may satisfy
+# --- a download, but it never replaces the pinned artifact table as the
+# --- authority on what counts as valid runtime content.
+
+
+def test_adopted_legacy_cache_with_tampered_content_is_reverified_before_use() -> None:
+    """Legacy adoption moves bytes; it never vouches for them.
+
+    A correct-size-but-tampered legacy cache is adopted into the explicit
+    location, the size-only ``cached`` flag says True, but the content is
+    never returned: use-time SHA-256 verification catches it and the pinned
+    artifact is downloaded again.
+    """
+    legacy = cache.legacy_runtime_dir()
+    legacy.mkdir(parents=True)
+    tampered_name = "ort-wasm-simd-threaded.mjs"
+    for item in cache.ARTIFACTS:
+        payload = (
+            b"X" * len(_PAYLOADS[item["role"]])
+            if item["filename"] == tampered_name
+            else _PAYLOADS[item["role"]]
+        )
+        legacy.joinpath(item["filename"]).write_bytes(payload)
+
+    assert cache.is_cached() is True  # size-only convenience flag
+    repair = _Opener()
+    files = cache.ensure_runtime(repair)
+
+    assert [url.rsplit("/", 1)[-1] for url in repair.requested] == [tampered_name]
+    assert files["wasm_factory"] == _PAYLOADS["wasm_factory"]
+    assert cache.runtime_dir().joinpath(tampered_name).read_bytes() == _PAYLOADS["wasm_factory"]
+
+
+def test_unfamiliar_files_in_the_cache_are_retained_but_never_returned() -> None:
+    """Unfamiliar cache content cannot change what a runtime fetch means.
+
+    The export returns exactly the pinned roles. Extra files sitting in the
+    cache directory are retained per policy (the module owns only its own
+    artifact files) and are never served as runtime content.
+    """
+    cache.ensure_runtime(_Opener())
+    unfamiliar = cache.runtime_dir() / "unexpected-extra.js"
+    unfamiliar.write_bytes(b"console.log('not a pinned artifact')")
+
+    files = cache.ensure_runtime(_Opener())
+
+    assert set(files) == {item["role"] for item in cache.ARTIFACTS}
+    assert unfamiliar.exists()
+    assert files["engine"] == _PAYLOADS["engine"]

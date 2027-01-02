@@ -375,3 +375,70 @@ def test_failed_record_transaction_rolls_back_document_context(prepared, monkeyp
         repo.update_record(bid, changed)
     assert repo.get_record(bid, "r1") == original
     assert repo.document_context(bid) == before
+
+
+def test_source_metadata_change_stales_v2_annotations_while_text_stays_fixed():
+    """T32/R32: hold the text fixed while changing source metadata.
+
+    A version-2 annotation is bound to both the record text and the source
+    fingerprint. Changing a source binding field without changing the text
+    must still stale the projection, so a stale annotation can never be
+    presented as current.
+    """
+    text = "The trace is not a presence."
+    record = {
+        "record_id": "r1",
+        "text": text,
+        "source_document_id": "doc-1",
+        "document_intelligence": {
+            "version": 2,
+            "record_text_sha256": di._sha256(text),
+            "record_source_fingerprint": context.record_fingerprint(
+                {"record_id": "r1", "text": text, "source_document_id": "doc-1"}
+            ),
+        },
+    }
+    assert di.record_annotations_current(record) is True
+
+    # Text unchanged; the source binding changes.
+    record["source_document_id"] = "doc-2"
+    assert di.record_annotations_current(record) is False
+
+
+def test_v1_annotations_keep_the_text_hash_only_version_scope():
+    """Q15's intentional version scope, pinned.
+
+    A version-1 annotation predates the source-fingerprint contract; it is
+    judged by its text hash alone. A text change still stales it, and any
+    version-2 annotation is held to both bindings.
+    """
+    text = "The trace is not a presence."
+    legacy = {
+        "record_id": "r1",
+        "text": text,
+        "document_intelligence": {
+            "version": 1,
+            "record_text_sha256": di._sha256(text),
+        },
+    }
+    assert di.record_annotations_current(legacy) is True
+
+    legacy["text"] = "A different passage entirely."
+    assert di.record_annotations_current(legacy) is False
+
+
+def test_explicitly_stale_annotations_are_never_current():
+    text = "The trace is not a presence."
+    record = {
+        "record_id": "r1",
+        "text": text,
+        "document_intelligence": {
+            "version": 2,
+            "stale": True,
+            "record_text_sha256": di._sha256(text),
+            "record_source_fingerprint": context.record_fingerprint(
+                {"record_id": "r1", "text": text}
+            ),
+        },
+    }
+    assert di.record_annotations_current(record) is False

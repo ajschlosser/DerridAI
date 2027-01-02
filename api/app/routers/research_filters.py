@@ -140,6 +140,7 @@ def resolve_research_filter(body: ResearchFilterResolveRequest, request: Request
     from ..content_filter import enforce_researcher_text
     from ..http_auth import request_user
     from ..research.research_filter_model import resolve_with_local_model
+    from ..structured_json import StructuredJsonTruncatedError
     from ..system_store import system_store
 
     user = request_user(request)
@@ -161,6 +162,13 @@ def resolve_research_filter(body: ResearchFilterResolveRequest, request: Request
         raise HTTPException(status_code=409, detail="The scope model is busy; try again later")
     try:
         return resolve_with_local_model(body.instructions, catalog, profile=profile)
+    except StructuredJsonTruncatedError as exc:
+        # The provider stopped on an output limit; the partial reply was never
+        # extracted or repaired. Say so instead of reporting a generic failure.
+        raise HTTPException(
+            status_code=422,
+            detail="The local model's scope proposal was cut off before it was complete; try again or use explicit filters",
+        ) from exc
     except (ValueError, KeyError, TypeError) as exc:
         raise HTTPException(status_code=422, detail="The local model did not return a valid scope proposal") from exc
     except httpx.HTTPError as exc:

@@ -604,13 +604,26 @@ class ChromaMetadataExemplarIndex:
                 int(metadata.get(self.SCHEMA_KEY) or 0) == self.SCHEMA_VERSION
             )
             embedding_current = True
-            embedding_spec = getattr(self.store, "_embedding_spec", None)
+            # Prefer the collection's DECLARED contract (R32/D10): the lenient
+            # resolver falls back to today's server default, which would treat
+            # an undeclared collection as current and silently query it with
+            # whatever the default is now. A derived collection that declares
+            # nothing cannot prove which model built it, so it is rebuilt.
+            # Stores without a declared-spec resolver (test doubles) keep the
+            # lenient behavior.
+            embedding_spec = getattr(self.store, "declared_embedding_spec", None)
+            if not callable(embedding_spec):
+                embedding_spec = getattr(self.store, "_embedding_spec", None)
             if callable(embedding_spec) and expected_provider:
-                current_provider, current_model = embedding_spec(collection)
-                embedding_current = (
-                    current_provider == expected_provider
-                    and (current_model or None) == (expected_model or None)
-                )
+                declared = embedding_spec(collection)
+                if declared is None:
+                    embedding_current = False
+                else:
+                    current_provider, current_model = declared
+                    embedding_current = (
+                        current_provider == expected_provider
+                        and (current_model or None) == (expected_model or None)
+                    )
             if schema_current and embedding_current:
                 return collection
             # This collection is derived. Schema or embedding-contract changes

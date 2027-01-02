@@ -250,3 +250,177 @@ def test_computational_output_traits_cannot_create_reviewer_authority(authority)
 
     with pytest.raises(ValidationError, match="reviewer authority"):
         PortSpec(name="items", data_type="candidate_set", produced_traits=[authority])
+
+
+# --- R33/T33: contract versioning discipline ---------------------------------
+#
+# A pipeline definition is identified by name@version plus a content hash, and
+# every exported binding pins the strategy versions it needs. These tests pin
+# the versioning mechanics the run envelope relies on: content changes are
+# visible, strategy drift is refused, and contract labels stay versioned.
+
+
+def test_changed_definition_content_under_the_same_name_changes_the_hash() -> None:
+    """A changed prompt or parameter under an unchanged name is still a change.
+
+    The hash-pinned run envelope can only refuse a stale binding if the hash
+    actually moves when definition content (for example a stage's config,
+    which is where prompts and parameters live) changes under the same
+    pipeline_id@version. The graph shape alone staying identical is not
+    enough for the binding to be accepted.
+    """
+    pipeline = next(
+        item
+        for item in BUILT_IN_PIPELINES
+        if item.pipeline_id == "research.current" and item.version == 1
+    )
+    baseline = pipeline_hash(pipeline)
+
+    stage = next(item for item in pipeline.stages if item.id == "rerank")
+    changed_config = {**stage.config, "top_k": stage.config["top_k"] + 1}
+    stages = [
+        stage.model_copy(update={"config": changed_config})
+        if item is stage
+        else item
+        for item in pipeline.stages
+    ]
+    changed = pipeline.model_copy(update={"stages": stages})
+
+    assert changed.pipeline_id == pipeline.pipeline_id
+    assert changed.version == pipeline.version
+    assert [item.id for item in changed.stages] == [
+        item.id for item in pipeline.stages
+    ]
+    assert pipeline_hash(changed) != baseline
+
+
+def test_strategy_requirements_are_pinned_and_drift_is_refused() -> None:
+    """Strategy implementation drift under an unchanged id is a visible refusal.
+
+    A strategy version change is an implementation contract change. An export
+    pins the versions it was built against; running it against a different
+    version must fail loudly rather than silently reinterpret the definition.
+    """
+    from app.pipelines.compatibility import (
+        pipeline_strategy_requirements,
+        validate_pipeline_strategy_requirements,
+    )
+
+    pipeline = next(
+        item
+        for item in BUILT_IN_PIPELINES
+        if item.pipeline_id == "research.current" and item.version == 1
+    )
+    requirements = pipeline_strategy_requirements(pipeline)
+    assert requirements
+
+    # The pinned versions match the current registry exactly.
+    validate_pipeline_strategy_requirements(requirements)
+
+    drifted = {
+        strategy_id: version + 1 for strategy_id, version in requirements.items()
+    }
+    with pytest.raises(ValueError, match="this DerridAI installation provides v"):
+        validate_pipeline_strategy_requirements(drifted)
+
+    missing = {
+        strategy_id: version - 1
+        for strategy_id, version in requirements.items()
+        if version > 1
+    }
+    if missing:
+        with pytest.raises(ValueError, match="this DerridAI installation provides v"):
+            validate_pipeline_strategy_requirements(missing)
+
+
+def test_pipeline_contract_version_boundaries_are_both_directions() -> None:
+    """Unsupported contract versions are refused whether older or newer."""
+    from app.pipelines.compatibility import (
+        PIPELINE_CONTRACT_VERSION,
+        validate_pipeline_contract_version,
+    )
+
+    validate_pipeline_contract_version(PIPELINE_CONTRACT_VERSION)
+
+    with pytest.raises(ValueError, match="older than this DerridAI runtime"):
+        validate_pipeline_contract_version(PIPELINE_CONTRACT_VERSION - 1)
+
+    with pytest.raises(ValueError, match="newer than this DerridAI runtime"):
+        validate_pipeline_contract_version(PIPELINE_CONTRACT_VERSION + 1)
+
+
+def test_run_envelope_refuses_a_binding_whose_purpose_is_not_its_feature() -> None:
+    """An incompatible run config is refused before any source is touched.
+
+    Each headless feature must bind a pipeline whose purpose matches the
+    feature. Swapping in a differently-purposed definition (hash and strategy
+    requirements recomputed so the earlier checks pass) must still fail on
+    the purpose mismatch rather than execute the wrong pipeline.
+    """
+    from app.corpus.corpus_run_config import (
+        HEADLESS_CORPUS_PIPELINE_FEATURES,
+        default_run_envelope,
+    )
+    from app.pipelines.compatibility import pipeline_strategy_requirements
+    from app.pipelines.defaults import built_in_pipeline
+    from app.pipelines.service import pipeline_hash
+
+    envelope = default_run_envelope(use_system_assignments=False)
+    payload = envelope.public_snapshot()
+    feature = HEADLESS_CORPUS_PIPELINE_FEATURES[0]
+    assignment = payload["pipelines"]["assignments"][feature]
+
+    foreign = built_in_pipeline("research.current", 1)
+    assert foreign is not None
+    assert foreign.purpose != feature
+    assignment["definition"] = foreign.model_dump(mode="json")
+    assignment["pipeline_hash"] = pipeline_hash(foreign)
+    assignment["required_strategies"] = pipeline_strategy_requirements(foreign)
+
+    from app.corpus.corpus_run_config import CorpusRunConfigV2
+
+    with pytest.raises(ValueError, match=f"requires purpose {feature!r}"):
+        CorpusRunConfigV2.model_validate(payload)
+
+
+def test_routing_contracts_carry_their_version_label_and_refuse_others() -> None:
+    """Versioned interchange contracts reject a different version's label.
+
+    ``metadata-candidate-routing-v1`` and ``metadata-candidate-collection-v1``
+    are the versioned alternative to bare stage labels: the contract identity
+    travels with every request, and a payload claiming another version is
+    refused instead of reinterpreted.
+    """
+    from app.pipelines.metadata_candidate_collection import CandidateBinding
+    from app.pipelines.metadata_candidate_routing import InferenceRequest
+
+    binding_payload = {
+        "record_id": "r1",
+        "record_revision": 1,
+        "source_fingerprint": "fingerprint",
+        "schema_hash": "schema-hash",
+        "context_hash": "context-hash",
+    }
+    binding = CandidateBinding.model_validate(binding_payload)
+    assert binding.contract == "metadata-candidate-collection-v1"
+    with pytest.raises(ValidationError):
+        CandidateBinding.model_validate(
+            {**binding_payload, "contract": "metadata-candidate-collection-v2"}
+        )
+
+    request = InferenceRequest(
+        binding=binding,
+        field_name="position_holder",
+        route="INFER",
+        text="Derrida writes about the trace.",
+        source_document_id="doc-1",
+        field_definition={"type": "string"},
+    )
+    assert request.contract == "metadata-candidate-routing-v1"
+    assert (
+        request.model_dump()["contract"] == "metadata-candidate-routing-v1"
+    )
+    with pytest.raises(ValidationError):
+        InferenceRequest.model_validate(
+            {**request.model_dump(), "contract": "metadata-candidate-routing-v2"}
+        )

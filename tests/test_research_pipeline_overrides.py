@@ -5,6 +5,14 @@
 # it under the terms of the GNU Affero General Public License as
 # published by the Free Software Foundation, either version 3 of the
 # License, or (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU Affero General Public License for more details.
+#
+# You should have received a copy of the GNU Affero General Public License
+# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 from __future__ import annotations
 
@@ -159,3 +167,48 @@ def test_invalid_override_targets_are_rejected(
             pipeline,
             run_overrides=_override(stages),
         )
+
+
+def test_override_resolution_retains_graph_and_records_provenance() -> None:
+    """R33/T33: an explicit override changes values, not the pipeline graph.
+
+    The retained comparison surface is the baseline/effective identity pair,
+    the stage graph, and per-value provenance. Overrides must never add,
+    remove or reorder stages; the summary keeps precedence and both hashes so
+    a historical run can be compared against the definition it was authored
+    against.
+    """
+    pipeline = built_in_pipeline("research.current", 1)
+    assert pipeline is not None
+
+    baseline_graph = [(stage.id, stage.strategy) for stage in pipeline.stages]
+
+    unoverridden = resolve_pipeline_config(pipeline)
+    assert unoverridden.baseline_hash == unoverridden.effective_hash
+    assert unoverridden.summary()["effective_pipeline_hash"] == unoverridden.baseline_hash
+
+    resolution = resolve_pipeline_config(
+        pipeline,
+        run_overrides=_override({"rerank": {"top_k": 48}}),
+    )
+
+    # The graph is retained exactly: same stages, same strategies, same order.
+    assert [(stage.id, stage.strategy) for stage in resolution.effective.stages] == baseline_graph
+    assert [(stage.id, stage.strategy) for stage in resolution.baseline.stages] == baseline_graph
+
+    # The effective identity moves while the baseline identity is retained.
+    assert resolution.baseline_hash == unoverridden.baseline_hash
+    assert resolution.effective_hash != resolution.baseline_hash
+
+    summary = resolution.summary()
+    assert summary["precedence"] == ["pipeline", "settings", "run"]
+    assert summary["baseline_pipeline_hash"] == resolution.baseline_hash
+    assert summary["effective_pipeline_hash"] == resolution.effective_hash
+    assert summary["run_overrides"]["stages"]["rerank"]["top_k"] == 48
+
+    provenance = resolution.provenance["rerank"]["top_k"]
+    assert provenance["pipeline"] == 24
+    assert provenance["settings"] is None
+    assert provenance["run"] == 48
+    assert provenance["effective"] == 48
+    assert provenance["source"] == "run"

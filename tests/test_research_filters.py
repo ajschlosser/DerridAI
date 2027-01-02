@@ -26,6 +26,10 @@ from app.research.research_filters import (
     normalize_document_filter,
     normalize_metadata_filter,
 )
+from app.structured_json import (
+    StructuredJsonMalformedError,
+    StructuredJsonTruncatedError,
+)
 from pydantic import ValidationError
 
 
@@ -127,6 +131,11 @@ def test_filter_plan_survives_request_roundtrip_and_defaults_to_none() -> None:
 class _CaptureCollection:
     def __init__(self) -> None:
         self.metadata = {"hnsw:space": "cosine"}
+        # D10/R32: a semantic-path fixture declares its embedding contract
+        # (the value _capture_store's _embedding_spec patch used to inject).
+        # An undeclared collection is quarantined from semantic use instead
+        # of silently adopting the server default.
+        self.metadata["__derridai_embedding_provider"] = "chroma"
         self.last_get = None
         self.get_calls = []
         self.last_query = None
@@ -527,3 +536,252 @@ def test_inventory_rejects_hidden_collections_and_is_researcher_post_only(monkey
     assert exc.value.status_code == 404
     assert non_admin_route_allowed("researcher", "/api/research/filters/inventory", "POST")
     assert not non_admin_route_allowed("researcher", "/api/research/filters/inventory", "GET")
+
+
+# --- R20/T20: the scope-model completion contract on both engine families -------
+
+
+class _ScopeFakeResponse:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def json(self):
+        return self._payload
+
+    def raise_for_status(self):
+        return None
+
+
+class _ScopeFakeClient:
+    """Stands in for httpx.Client; returns one queued provider payload."""
+
+    def __init__(self, payload):
+        self._payload = payload
+
+    @classmethod
+    def install(cls, monkeypatch, payload):
+        from app.research import research_filter_model
+
+        monkeypatch.setattr(
+            research_filter_model.httpx,
+            "Client",
+            lambda *args, **kwargs: cls(payload),
+        )
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def post(self, url, json=None):  # noqa: A002 - httpx call shape
+        return _ScopeFakeResponse(self._payload)
+
+
+def _scope_payload(engine: str, content: str, stop: str | None = None) -> dict:
+    """Build the provider response envelope for one engine family."""
+    if engine == "openai":
+        return {"choices": [{"message": {"content": content}, "finish_reason": stop}]}
+    return {"message": {"content": content}, "done_reason": stop}
+
+
+def _scope_profile(engine: str) -> dict:
+    if engine == "openai":
+        return {
+            "type": "openai",
+            "model": "scope-test-model",
+            "base_url": "http://127.0.0.1:8080/v1",
+            "api_key": "",
+        }
+    return {"type": "ollama", "model": "scope-test-model", "base_url": "http://127.0.0.1:11434"}
+
+
+_SCOPE_CATALOG = [
+    {"key": "work", "type": "string", "values": ["Of Grammatology"]},
+    {"key": "language", "type": "string", "values": ["French"]},
+    {"key": "page_start", "type": "number", "values": []},
+]
+
+_SCOPE_VALID = (
+    '{"predicates": [{"field": "work", "operator": "$eq", '
+    '"value": "Of Grammatology"}], "unresolved": []}'
+)
+
+_SCOPE_MATRIX = [
+    pytest.param(None, _SCOPE_VALID, None, id="valid-proposal"),
+    pytest.param(
+        StructuredJsonTruncatedError,
+        # Missing brace: the object never balances.
+        '{"predicates": [{"field": "work", "operator": "$eq", "value": "Of Grammatology"}',
+        None,
+        id="missing-brace",
+    ),
+    pytest.param(
+        StructuredJsonTruncatedError,
+        # A syntactically complete body is still truncated when the provider
+        # reports an output-limit stop; the stop reason must win over parsing.
+        _SCOPE_VALID,
+        "length",
+        id="valid-body-with-length-stop",
+    ),
+    pytest.param(
+        StructuredJsonMalformedError,
+        "[" + _SCOPE_VALID + ", " + _SCOPE_VALID + "]",
+        None,
+        id="complete-array",
+    ),
+    pytest.param(
+        StructuredJsonMalformedError,
+        "[" + _SCOPE_VALID + ', {"predicates": [{"field": "language"',
+        None,
+        id="cut-array",
+    ),
+    pytest.param(
+        StructuredJsonMalformedError,
+        _SCOPE_VALID + " " + _SCOPE_VALID,
+        None,
+        id="trailing-objects",
+    ),
+    pytest.param(
+        StructuredJsonMalformedError,
+        # The reproduced S11 shape: a complete first proposal followed by a
+        # cut-off second one. The fragment must never surface as a proposal.
+        _SCOPE_VALID + ' {"predicates": [{"field": "language"',
+        None,
+        id="trailing-cut-object",
+    ),
+    pytest.param(
+        ValueError,
+        '{"predicates": [{"field": "speaker", "operator": "$eq", "value": "Derrida"}], "unresolved": []}',
+        None,
+        id="unknown-field",
+    ),
+    pytest.param(
+        ValueError,
+        '{"predicates": [{"field": "page_start", "operator": "$gte", "value": 999}], "unresolved": []}',
+        None,
+        id="invented-number",
+    ),
+    pytest.param(
+        ValueError,
+        '{"predicates": [{"field": "work", "operator": "$eq", "value": "Being and Time"}], "unresolved": []}',
+        None,
+        id="disallowed-value",
+    ),
+]
+
+
+@pytest.mark.parametrize("engine", ["openai", "ollama"])
+@pytest.mark.parametrize(("expected_error", "content", "stop"), _SCOPE_MATRIX)
+def test_scope_model_completion_matrix(monkeypatch, engine, expected_error, content, stop) -> None:
+    """T20 on both engines: a malformed fragment is never a successful proposal.
+
+    The inventory and instruction checks stay in force: unknown fields, values
+    outside the supplied inventory, and numbers absent from the instruction are
+    rejected even when the JSON itself is complete.
+    """
+    from app.research import research_filter_model
+
+    _ScopeFakeClient.install(monkeypatch, _scope_payload(engine, content, stop))
+    instructions = "Only pages 100 to 200."
+    if expected_error is None:
+        result = research_filter_model.resolve_with_local_model(
+            instructions, _SCOPE_CATALOG, profile=_scope_profile(engine)
+        )
+        assert result["source"] == "model_assisted"
+        assert result["model"] == "scope-test-model"
+        assert result["expression"] == 'work = "Of Grammatology"'
+        assert result["unresolved"] == []
+    else:
+        with pytest.raises(expected_error):
+            research_filter_model.resolve_with_local_model(
+                instructions, _SCOPE_CATALOG, profile=_scope_profile(engine)
+            )
+
+
+@pytest.mark.parametrize("engine", ["openai", "ollama"])
+def test_scope_model_work_a_and_french_tests_both_constraints_and_partial_separately(
+    monkeypatch, engine
+) -> None:
+    """T20: a complete two-constraint answer and a partial answer, separately.
+
+    A proposal carrying both explicit hard constraints (work A and French)
+    passes and keeps both predicates. A partial answer that proposes only one
+    of the two constraints also passes the syntax and inventory checks: those
+    checks verify what was proposed against the supplied inventory and
+    instruction, and cannot establish coverage of the instruction. That limit
+    is why the UI presents the result as unverified scope with its unresolved
+    wording and never applies the expression automatically (R20).
+    """
+    import json
+
+    from app.research import research_filter_model
+
+    instructions = "Only Of Grammatology sources in French."
+
+    both = json.dumps(
+        {
+            "predicates": [
+                {"field": "work", "operator": "$eq", "value": "Of Grammatology"},
+                {"field": "language", "operator": "$eq", "value": "French"},
+            ],
+            "unresolved": [],
+        }
+    )
+    _ScopeFakeClient.install(monkeypatch, _scope_payload(engine, both))
+    complete = research_filter_model.resolve_with_local_model(
+        instructions, _SCOPE_CATALOG, profile=_scope_profile(engine)
+    )
+    assert complete["expression"] == 'work = "Of Grammatology" and language = "French"'
+    assert complete["unresolved"] == []
+
+    partial = json.dumps(
+        {
+            "predicates": [
+                {"field": "work", "operator": "$eq", "value": "Of Grammatology"},
+            ],
+            "unresolved": [],
+        }
+    )
+    _ScopeFakeClient.install(monkeypatch, _scope_payload(engine, partial))
+    partial_result = research_filter_model.resolve_with_local_model(
+        instructions, _SCOPE_CATALOG, profile=_scope_profile(engine)
+    )
+    # Accepted by the proposal checks — which is exactly the coverage gap the
+    # UI must not paper over: never present this as verified complete scope.
+    assert partial_result["expression"] == 'work = "Of Grammatology"'
+    assert partial_result["unresolved"] == []
+
+
+def test_resolve_endpoint_reports_cut_off_proposals_as_truncated(monkeypatch) -> None:
+    """A provider output-limit stop reaches the caller as a distinct 422."""
+    from types import SimpleNamespace
+
+    from app import content_filter, http_auth
+    from app.research import research_filter_model
+    from app.routers import research_filters as routes
+    from app.structured_json import StructuredJsonTruncatedError
+    from app.system_store import system_store
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(http_auth, "request_user", lambda request: SimpleNamespace(role="admin"))
+    monkeypatch.setattr(content_filter, "enforce_researcher_text", lambda value: None)
+    monkeypatch.setattr(system_store, "researcher_profile", lambda key: None)
+    monkeypatch.setattr(
+        routes,
+        "research_filter_inventory",
+        lambda body: {"fields": [{"key": "role", "type": "string", "values": ["witness"]}]},
+    )
+
+    def cut_off(*args, **kwargs):
+        raise StructuredJsonTruncatedError("cut off", finish_reason="length")
+
+    monkeypatch.setattr(research_filter_model, "resolve_with_local_model", cut_off)
+    request = routes.ResearchFilterResolveRequest(collection="corpus", instructions="only witnesses")
+    with pytest.raises(HTTPException) as exc:
+        routes.resolve_research_filter(request, None)
+    assert exc.value.status_code == 422
+    assert "cut off" in exc.value.detail
+    # The single scope slot was released even though the proposal failed.
+    assert routes._model_slot.acquire(blocking=False)
+    routes._model_slot.release()

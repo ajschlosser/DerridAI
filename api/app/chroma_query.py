@@ -73,6 +73,7 @@ class QueryMixin:
         def _collection(self, name: str): ...
         def _distance_metric(self, collection) -> str | None: ...
         def _embedding_spec(self, collection) -> tuple[str, str | None]: ...
+        def semantic_embedding_spec(self, collection) -> tuple[str, str | None]: ...
 
 
     def search(
@@ -85,7 +86,7 @@ class QueryMixin:
         col = self._collection(store)
         if col.count() == 0:
             return []
-        provider, model = self._embedding_spec(col)
+        provider, model = self.semantic_embedding_spec(col)
         vector = self.embeddings.embed_query(
             query,
             provider=provider,
@@ -531,7 +532,7 @@ class QueryMixin:
         count = col.count()
         if count == 0:
             return []
-        provider, model = self._embedding_spec(col)
+        provider, model = self.semantic_embedding_spec(col)
         distance_metric = self._distance_metric(col)
         vector = self.embeddings.embed_query(
             query,
@@ -614,7 +615,7 @@ class QueryMixin:
         if count == 0:
             return []
 
-        provider, model = self._embedding_spec(col)
+        provider, model = self.semantic_embedding_spec(col)
         distance_metric = self._distance_metric(col)
         query_vector = self.embeddings.embed_query(
             query,
