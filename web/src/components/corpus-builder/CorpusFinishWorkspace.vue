@@ -275,8 +275,21 @@ function fixBlocker(code?: string) {
           })
         }}
       </p>
-      <p v-if="publication.celf_conformant === true" class="conformant">
+      <!-- An unqualified conformance label may only come from full conformance.
+           The file-level evaluator hardcodes behavioral/deployment evidence to
+           not-evaluated, so a passing scoped report renders its scope facts
+           instead of quoting "conformant" without them. -->
+      <p
+        v-if="
+          publication.celf_conformant === true &&
+          publication.celf_conformance?.full_conformance === true
+        "
+        class="conformant"
+      >
         {{ i18n.t("pdf_corpus.publication_celf_conformant") }}
+      </p>
+      <p v-else-if="publication.celf_conformant === true" class="conformant">
+        {{ i18n.t("pdf_corpus.publication_celf_conformant_scoped") }}
       </p>
       <p v-if="publication.celf_conformant === false" class="not-conformant">
         {{

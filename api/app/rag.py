@@ -34,9 +34,10 @@ from .corpus.corpus_citations import (
     mla_works_cited,
     mla_works_cited_entry,
 )
+from .corpus.corpus_models import translation_disclosure, translation_disclosure_text
 from .cross_encoder import predict_scores
 from .llm_transport import chat_complete, structured_chat_complete
-from .models import RAGPromptMetadataPolicy, RAGRunRequest
+from .models import RAGEvidenceSelection, RAGPromptMetadataPolicy, RAGRunRequest
 from .pipelines.manager import pipeline_manager
 from .pipelines.models import PipelineDefinition
 from .pipelines.overrides import resolve_pipeline_config
@@ -153,6 +154,9 @@ Write an evidence-grounded scholarly answer to the current research question.
 
 Guidelines:
 - Preserve all supplied source-identity, attribution, quotation, stance, target, discourse-role, and proposition-status metadata.
+- Honor any translation_disclosure on an evidence item: machine-translated text is
+  not the author's original wording. Never attribute translated phrasing to the
+  source author, and keep the disclosure visible when discussing such evidence.
 - Treat the supplied source-document author as document authorship only; never substitute a default author when it is absent.
 - Do not equate document authorship with proposition ownership. Distinguish the source author's own claims from positions the passage quotes, describes, reconstructs, endorses, questions, or criticizes.
 - Use the supplied EVIDENCE as the sole basis for substantive claims.
@@ -205,6 +209,9 @@ Write an evidence-grounded scholarly answer to the current research question.
 
 Guidelines:
 - Preserve all supplied source-identity, attribution, quotation, stance, target, discourse-role, and proposition-status metadata.
+- Honor any translation_disclosure on an evidence item: machine-translated text is
+  not the author's original wording. Never attribute translated phrasing to the
+  source author, and keep the disclosure visible when discussing such evidence.
 - Treat the supplied source-document author as document authorship only; never substitute a default author when it is absent.
 - Do not equate document authorship with proposition ownership. Distinguish the source author's own claims from positions the passage quotes, describes, reconstructs, endorses, questions, or criticizes.
 - Use the supplied EVIDENCE as the sole basis for substantive claims.
@@ -293,6 +300,14 @@ def _context_string(
         record = dict(item["record"])
         record.pop("updates", None)
         inline, full = _citation_strings(record)
+        # The documentary translation disclosure is source identity, not
+        # tunable scholarly metadata: it rides the deterministic evidence
+        # envelope (like record_id and source_work) so a prompt metadata policy
+        # can never switch it off, and it is resolved from the Record's own
+        # declarations only — never from request-side query translation or the
+        # interface locale (owner ruling D20).
+        disclosure = translation_disclosure(record)
+        disclosure_text = translation_disclosure_text(disclosure)
         raw_text = " ".join(str(record.get("text") or "").split())
         text_truncated = len(raw_text) > record_char_limit
         compact_text = raw_text[:record_char_limit]
@@ -322,6 +337,7 @@ def _context_string(
             f"record_id={record.get('record_id', '')}",
             f"source_work={source_work_label(record)}",
             f"source_document_author={source_author(record)}",
+            *( [f"translation_disclosure={disclosure_text}"] if disclosure_text else [] ),
             *metadata_lines,
             f"citation={inline}",
             f"text={compact_text}",
@@ -350,6 +366,10 @@ def _context_string(
             "record": record,
             "inline_citation": inline,
             "full_citation": full,
+            # The disclosure itself is not duplicated on the item: the Record
+            # rides with it, and ``translation_disclosure`` is a pure function
+            # of the Record, so any consumer (citation binding, saved
+            # responses, publication) resolves exactly the envelope states.
             "text_truncated": text_truncated,
             "selection_role": item.get("selection_role"),
             "neighbor_of": item.get("neighbor_of"),
@@ -447,6 +467,22 @@ def partition_sufficient_records(
     return kept, excluded
 
 
+# ---------------------------------------------------------------------------
+# The evidence-marker grammar (cELF remediation R23).
+#
+# One declared grammar serves extraction, binding, rendering and durable claim
+# provenance alike; no consumer re-derives marker syntax on its own. The tag is
+# ``E`` followed by digits, case-sensitively: a lowercase ``e0`` is not a
+# citation marker (it is reported instead of bound — see ``unbound_evidence_tokens``).
+# Generators do not always obey one wrapper, so the grammar declares the full
+# set of accepted wrappers; every consumer sees exactly this set.
+#
+# The version changes whenever the grammar's semantics change (tag syntax,
+# accepted wrappers, or the attachment policy below), so a persisted claim can
+# name the contract its offsets and attachments were produced under (D23).
+# ---------------------------------------------------------------------------
+MARKER_GRAMMAR_VERSION = "evidence-marker-v2"
+
 _EVIDENCE_TAG_GROUP = r"((?:E\d+)(?:\s*[,;]\s*E\d+)*)"
 # Memory-guidance prompt tags are internal grounding context, never citation syntax.
 # If a model echoes one, strip it before the answer reaches the reader.
@@ -461,16 +497,66 @@ EVIDENCE_MARKER_PATTERNS = (
     rf"\(\s*{_EVIDENCE_TAG_GROUP}\s*\)",
     rf"\{{\s*{_EVIDENCE_TAG_GROUP}\s*\}}",
 )
+# The declared extraction contract for durable claims: language-aware sentence
+# segmentation (abbreviation-safe), the attachment policy below, and marker
+# stripping with whitespace normalization for claim text.
+CLAIM_EXTRACTION_CONTRACT = "claim-sentence-attachment-v2"
+
+
+class MarkerOccurrence:
+    """One marker occurrence at its exact offsets in the source text."""
+
+    __slots__ = ("start", "end", "raw", "ids", "attachment")
+
+    def __init__(self, start: int | None, end: int | None, raw: str, ids: list[str]) -> None:
+        self.start = start
+        self.end = end
+        self.raw = raw
+        self.ids = ids
+        # How this marker attached to a claim: "within_sentence" (the marker sat
+        # in a segment carrying claim text), "trailing_citation" (a marker-only
+        # segment attached back to the preceding claim) or "unresolved" (no
+        # claim text anywhere for it to attach to).
+        self.attachment: str = "within_sentence"
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"MarkerOccurrence(start={self.start}, end={self.end}, ids={self.ids!r})"
+
+
+def iter_evidence_markers(text: str) -> list[MarkerOccurrence]:
+    """Every grammar marker in ``text`` as an occurrence, in text order.
+
+    Wrapper patterns can overlap (``[[E0]]`` also contains a single-bracket
+    form). The longest match at the earliest position wins, so one occurrence
+    per marker is reported exactly once — extraction, binding, rendering and
+    provenance all consume these same offsets.
+    """
+    value = str(text or "")
+    candidates: list[MarkerOccurrence] = []
+    for pattern in EVIDENCE_MARKER_PATTERNS:
+        for match in re.finditer(pattern, value):
+            ids = re.findall(r"\bE\d+\b", match.group(1))
+            if not ids:
+                continue
+            candidates.append(MarkerOccurrence(match.start(), match.end(), match.group(0), ids))
+    candidates.sort(key=lambda item: (item.start, -(item.end - item.start)))
+    kept: list[MarkerOccurrence] = []
+    last_end = -1
+    for candidate in candidates:
+        if candidate.start < last_end:
+            continue
+        kept.append(candidate)
+        last_end = candidate.end
+    return kept
 
 
 def extract_evidence_ids(text: str) -> list[str]:
     """Return evidence IDs from every marker syntax accepted by citation binding."""
     ids: list[str] = []
-    for pattern in EVIDENCE_MARKER_PATTERNS:
-        for match in re.finditer(pattern, str(text or "")):
-            for tag in re.findall(r"\bE\d+\b", match.group(1)):
-                if tag not in ids:
-                    ids.append(tag)
+    for occurrence in iter_evidence_markers(text):
+        for tag in occurrence.ids:
+            if tag not in ids:
+                ids.append(tag)
     return ids
 
 
@@ -484,6 +570,11 @@ def strip_evidence_markers(text: str) -> str:
 
 
 _BARE_EVIDENCE_TOKEN = re.compile(r"\bE\d+\b")
+# A marker wrapper whose tag is lowercase is citation-shaped but outside the
+# case-sensitive grammar. It is reported, never bound and never rewritten.
+_LOWER_MARKER_FORM = re.compile(
+    r"[\[\(\{]{1,2}\s*[eE]\d+(?:\s*[,;]\s*[eE]\d+)*\s*[\]\)\}]{1,2}"
+)
 
 
 def unbound_evidence_tokens(text: str) -> list[str]:
@@ -495,7 +586,9 @@ def unbound_evidence_tokens(text: str) -> list[str]:
     It reaches the reader as bare prose. Report it; never rewrite it - a bare
     "E7" can also be legitimate prose (Euclidean space, a model designation),
     and inventing a citation there would be worse than surfacing the
-    ambiguity.
+    ambiguity. Lowercase forms inside a marker wrapper are included: the
+    grammar is case-sensitive, so ``[[e0]]`` stays prose and must stay visible
+    as an unresolved intent rather than vanish silently.
     """
     value = str(text or "")
     for pattern in EVIDENCE_MARKER_PATTERNS:
@@ -505,7 +598,140 @@ def unbound_evidence_tokens(text: str) -> list[str]:
     for match in _BARE_EVIDENCE_TOKEN.finditer(value):
         if match.group(0) not in tokens:
             tokens.append(match.group(0))
+    for match in _LOWER_MARKER_FORM.finditer(value):
+        wrapped = match.group(0).strip()
+        if re.search(r"[eE]\d+", wrapped) and not re.search(r"\bE\d+", wrapped):
+            if wrapped not in tokens:
+                tokens.append(wrapped)
     return tokens
+
+
+class ClaimSegment:
+    """One claim sentence with its attached markers, at offsets in the answer.
+
+    Offsets name positions in the text the claims were extracted from (the raw
+    answer when it is retained; otherwise the rendered fallback, which the
+    persisted ``text_basis`` declares). A segment whose offsets could not be
+    recovered carries ``None`` offsets rather than an invented position.
+    """
+
+    __slots__ = ("start", "end", "text", "markers")
+
+    def __init__(
+        self,
+        start: int | None,
+        end: int | None,
+        text: str,
+        markers: list[MarkerOccurrence],
+    ) -> None:
+        self.start = start
+        self.end = end
+        self.text = text
+        self.markers = markers
+
+    @property
+    def claim_text(self) -> str:
+        return strip_evidence_markers(self.text)
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return f"ClaimSegment(start={self.start}, end={self.end}, markers={len(self.markers)})"
+
+
+def segment_claims(
+    answer: str,
+    language: str | None = None,
+) -> tuple[list[ClaimSegment], list[MarkerOccurrence]]:
+    """Segment an answer into claims with their citation markers attached.
+
+    The declared attachment policy (cELF remediation R23):
+
+    * The answer is split into sentences with the language-aware,
+      abbreviation-safe splitter. A marker attaches to the sentence that
+      contains it whenever claim text precedes the marker inside that
+      sentence — markers before or inside a claim's punctuation tag that
+      claim, however many clauses or qualifications it carries.
+    * A marker at a sentence boundary (only whitespace or other markers
+      before it) follows the trailing-citation convention: it attaches back
+      to the nearest preceding sentence with claim text, so a marker after
+      a period cites the sentence it follows instead of attaching to the
+      next one.
+    * A marker with no preceding claim text anywhere attaches forward to
+      its own segment's text when that segment carries claim text (a
+      marker-leading sentence), and stays unresolved otherwise.
+    * Unresolved markers are returned separately for explicit disposition,
+      never bound silently.
+
+    Returns ``(claims, unresolved_markers)``. Claims carry marker-stripped
+    text and their occurrences, in answer order; offsets name positions in
+    ``answer``.
+    """
+    from .language_segmentation import split_sentences
+
+    text = str(answer or "")
+    if not text:
+        return [], []
+
+    pieces = split_sentences(text, language)
+    segments: list[tuple[int | None, int | None, str]] = []
+    cursor = 0
+    for piece in pieces:
+        index = text.find(piece, cursor)
+        if index < 0:
+            # Defensive: the splitter is lossless and ordered, so this cannot
+            # normally happen. Never invent an offset (D15).
+            segments.append((None, None, piece))
+            continue
+        segments.append((index, index + len(piece), piece))
+        cursor = index + len(piece)
+
+    # Every sentence carrying claim text is an attachment target, whether or
+    # not it carries markers of its own: a trailing marker cites the nearest
+    # preceding claim text, not merely the nearest preceding cited sentence.
+    text_segments: list[ClaimSegment] = []
+    unresolved: list[MarkerOccurrence] = []
+    for start, end, piece in segments:
+        # Occurrences are computed against the piece, then re-anchored in the
+        # full answer so every consumer shares one offset space.
+        occurrences = [
+            MarkerOccurrence(
+                (start + occurrence.start) if start is not None else None,
+                (start + occurrence.end) if start is not None else None,
+                occurrence.raw,
+                occurrence.ids,
+            )
+            for occurrence in iter_evidence_markers(piece)
+        ]
+        segment = ClaimSegment(start, end, piece, [])
+        has_claim_text = bool(strip_evidence_markers(piece))
+        for occurrence in occurrences:
+            offset = (
+                occurrence.start - start
+                if start is not None and occurrence.start is not None
+                else None
+            )
+            prefix = piece[:offset] if offset is not None else ""
+            if strip_evidence_markers(prefix).strip():
+                # Claim text precedes the marker inside this sentence.
+                occurrence.attachment = "within_sentence"
+                segment.markers.append(occurrence)
+            elif text_segments:
+                # Sentence boundary: the trailing-citation convention attaches
+                # the marker back to the nearest preceding claim.
+                occurrence.attachment = "trailing_citation"
+                text_segments[-1].markers.append(occurrence)
+            elif has_claim_text:
+                # No preceding claim anywhere; the marker leads its own
+                # sentence's text.
+                occurrence.attachment = "within_sentence"
+                segment.markers.append(occurrence)
+            else:
+                # Nothing to attach to: an explicit unresolved outcome.
+                occurrence.attachment = "unresolved"
+                unresolved.append(occurrence)
+        if has_claim_text:
+            text_segments.append(segment)
+    claims = [segment for segment in text_segments if segment.markers]
+    return claims, unresolved
 
 
 _JSON_OUTPUT_REQUEST_PATTERN = re.compile(
@@ -632,23 +858,65 @@ def _generation_contract_issues(
     if prose_required and _json_like_answer(answer):
         issues.append("structured_json")
 
+    used_ids = extract_evidence_ids(answer)
+    if require_evidence_markers and not used_ids:
+        issues.append("missing_evidence_markers")
+    return issues
+
+
+def unknown_evidence_markers(
+    answer: str,
+    evidence: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Marker IDs the answer uses that the current evidence packet cannot back.
+
+    Unknown markers are checked on every generation attempt in both citation
+    modes (cELF remediation D14). With binding enabled the caller treats them
+    as a blocking contract issue; with binding disabled they are warned about
+    and kept unbound — an invalid marker is never silently bound, and a
+    disabled binding never turns a marker into support.
+    """
     valid_ids = {
         str(item.get("evidence_id") or "").strip()
         for item in evidence
         if str(item.get("evidence_id") or "").strip()
     }
-    used_ids = extract_evidence_ids(answer)
-    if require_evidence_markers:
-        unknown_ids = sorted({
-            evidence_id
-            for evidence_id in used_ids
-            if evidence_id not in valid_ids
-        })
-        if unknown_ids:
-            issues.append("unknown_evidence_markers:" + ",".join(unknown_ids))
-        if not used_ids:
-            issues.append("missing_evidence_markers")
-    return issues
+    return sorted({
+        evidence_id
+        for evidence_id in extract_evidence_ids(answer)
+        if evidence_id not in valid_ids
+    })
+
+
+def generation_attempt_contract(
+    answer: str,
+    evidence: Sequence[Mapping[str, Any]],
+    *,
+    prose_required: bool,
+    bind_citations: bool,
+    prompt: str,
+    instructions: str,
+) -> tuple[list[str], list[str]]:
+    """Evaluate one generation attempt against the output/evidence contract.
+
+    Returns ``(contract_issues, unknown_marker_ids)``. The unknown-marker
+    check runs on every attempt in both citation modes (D14): with binding
+    enabled an unknown marker is a blocking contract issue; with binding
+    disabled it stays out of the contract issues so the caller can warn and
+    keep it unbound instead of rejecting or regenerating.
+    """
+    issues = _generation_contract_issues(
+        answer,
+        evidence,
+        prose_required=prose_required,
+        require_evidence_markers=bind_citations,
+    )
+    if _non_substantive_research_opening(answer, prompt, instructions, prose_required=prose_required):
+        issues.append("non_substantive_opening")
+    unknown = unknown_evidence_markers(answer, evidence)
+    if unknown and bind_citations:
+        issues.append("unknown_evidence_markers:" + ",".join(unknown))
+    return issues, unknown
 
 
 def _annotate_mla(evidence: list[EvidenceItem], answer: str) -> None:
@@ -680,6 +948,17 @@ def _bind_sources(
 ) -> str:
     """Replace evidence markers with parenthetical citations.
 
+    Rendering walks the marker ranges the declared grammar parsed, exactly
+    once (cELF remediation R23/R24): the same ``iter_evidence_markers`` scan
+    that extraction, provenance and the unbound-token report consume. Only
+    those original ranges are ever rendered, and replacement text is never
+    re-scanned — inserted titles and bibliographic text are literals, so a
+    title like ``Study of [E1]`` rides the citation as written and is never
+    re-parsed into a new citation. A tag whose evidence carries no citable
+    form keeps its original marker text instead of degrading into a bare
+    token or empty parentheses: an unrenderable citation stays visibly
+    unbound.
+
     ``citation_map`` overrides the run's inline citations (for example with MLA
     in-text forms, without their parentheses) for exports.
     """
@@ -689,23 +968,30 @@ def _bind_sources(
             for item in evidence
         }
 
-    def replace_group(match: re.Match[str]) -> str:
-        inside = match.group(1)
-        tags = re.findall(r"\bE\d+\b", inside)
-        if not tags:
-            return match.group(0)
-        rendered = [
-            citation_map.get(tag, tag)
-            for tag in tags
-        ]
-        return "(" + "; ".join(dict.fromkeys(rendered)) + ")"
-
     used_ids = set(extract_evidence_ids(answer))
     # Generators do not always obey one citation wrapper exactly. Keep rendering
     # and durable claim/support persistence on the same accepted marker syntax.
     bound = _STRAY_MEMORY_TAG_PATTERN.sub("", answer)
-    for pattern in EVIDENCE_MARKER_PATTERNS:
-        bound = re.sub(pattern, replace_group, bound)
+    # One pass over the text: splice rendered citations at the parsed marker
+    # offsets only. Because the scan never revisits replacement text, a marker
+    # inside an inserted title or citation can never become a second citation.
+    pieces: list[str] = []
+    cursor = 0
+    for occurrence in iter_evidence_markers(bound):
+        if occurrence.start is None or occurrence.end is None:
+            continue  # defensive: the scan always yields concrete offsets
+        pieces.append(bound[cursor : occurrence.start])
+        rendered = [str(citation_map.get(tag) or "").strip() for tag in occurrence.ids]
+        if all(rendered):
+            pieces.append("(" + "; ".join(dict.fromkeys(rendered)) + ")")
+        else:
+            # At least one tag in the marker has no citable form. Keep the
+            # whole marker as its original text rather than mixing a citation
+            # with a bare or empty token.
+            pieces.append(occurrence.raw)
+        cursor = occurrence.end
+    pieces.append(bound[cursor:])
+    bound = "".join(pieces)
 
     if include_works_cited and used_ids:
         # MLA 9 from each cited Record's metadata: alphabetical, one entry per work.
@@ -943,30 +1229,91 @@ def _resolve_search_collections(
     return with_selected_counts(resolved)
 
 
-def _selected_evidence_candidates(request: RAGRunRequest, store: ChromaStore) -> list[RetrievalCandidate]:
+def _pin_description(pin: Any) -> str:
+    """A human-readable name for one requested selection pin, identifiers only."""
+    if not isinstance(pin, dict):
+        return "selection"
+    if pin.get("collection") or pin.get("chroma_id"):
+        return f"{pin.get('collection') or 'collection'}/{pin.get('chroma_id') or 'id'}"
+    return f"record {pin.get('record_id') or '(no identity)'}"
+
+
+def _selection_pin(selection: RAGEvidenceSelection) -> dict[str, Any]:
+    """The caller's own pin identifiers for one selection — never record content.
+
+    A missing-pin report echoes only what the requester supplied, so reporting
+    an unresolvable selection cannot leak data the requester cannot see.
+    """
+    if selection.collection or selection.chroma_id:
+        return {"collection": selection.collection, "chroma_id": selection.chroma_id}
+    record = selection.record if isinstance(selection.record, dict) else {}
+    return {"record_id": str(record.get("record_id") or "").strip() or None}
+
+
+def _selected_evidence_candidates(
+    request: RAGRunRequest, store: ChromaStore
+) -> tuple[list[RetrievalCandidate], list[dict[str, Any]]]:
     """Resolve user-selected evidence to authoritative records.
 
     DB-backed researcher selections are sent as collection/id pairs so the full
     source stays server-side. Admin-only workspace selections may carry a record
     directly. The resulting candidate shape matches retrieval candidates and can
     therefore enter the existing context/citation pipeline unchanged.
+
+    Every requested selection receives a disposition under the single
+    evidence-admission policy (cELF remediation R21, D12): the same source
+    resolution governs workspace input, ordinary retrieval and pinned choices.
+    A selection whose pin cannot be rehydrated is reported exactly instead of
+    being dropped silently, a selection without Record identity is refused
+    explicitly, and a Record without a source document stays clearly advisory
+    rather than entering the packet as sourced evidence.
     """
+    from .provenance_memory import (
+        SOURCE_ADVISORY,
+        SOURCE_MISSING_IDENTITY,
+        resolve_evidence_source,
+    )
+
+    def _disposition(pin: dict[str, Any], status: str, reason: str | None, **fields: Any) -> dict[str, Any]:
+        return {
+            "pin": pin,
+            "status": status,
+            "reason": reason,
+            "advisory": status == "bound" and fields.get("source_document_id") is None,
+            "record_id": fields.get("record_id"),
+            "record_revision": fields.get("record_revision"),
+            "source_document_id": fields.get("source_document_id"),
+        }
+
     resolved: list[RetrievalCandidate] = []
+    dispositions: list[dict[str, Any]] = []
     seen: set[str] = set()
     for selection in request.selected_evidence or []:
+        pin = _selection_pin(selection)
         record: dict[str, Any] | None = None
         collection = selection.collection
         chroma_id = selection.chroma_id
         if collection and chroma_id:
             record = store.get_record(collection, chroma_id)
-        elif selection.record:
+            if not record:
+                dispositions.append(_disposition(pin, "unresolved", "record_not_found"))
+                continue
+        elif isinstance(selection.record, dict) and selection.record:
             record = dict(selection.record)
             record.pop("updates", None)
-        if not record:
+        else:
+            dispositions.append(_disposition(pin, "unresolved", "no_selection_identity"))
+            continue
+        resolution = resolve_evidence_source(record)
+        if resolution["status"] == SOURCE_MISSING_IDENTITY:
+            # External workspace input without a Record identity cannot
+            # establish what it supports; refuse it explicitly.
+            dispositions.append(_disposition(pin, "unresolved", "record_identity_required"))
             continue
         logical = str(record.get("record_id") or chroma_id or len(resolved))
         key = f"{collection or 'workspace'}::{logical}"
         if key in seen:
+            dispositions.append(_disposition(pin, "duplicate", "already_selected"))
             continue
         seen.add(key)
         resolved.append({
@@ -979,7 +1326,22 @@ def _selected_evidence_candidates(request: RAGRunRequest, store: ChromaStore) ->
             "retrieval_hits": [{"collection": collection or "workspace", "search_type": "selected", "rank": 0}],
             "selected_evidence": True,
         })
-    return resolved
+        if resolution["status"] == SOURCE_ADVISORY:
+            # The selection stays usable as clearly unsourced, advisory
+            # material; it never presents itself as sourced evidence.
+            dispositions.append(_disposition(
+                pin, "bound", "missing_source_document",
+                record_id=resolution["record_id"],
+                record_revision=resolution["record_revision"],
+            ))
+        else:
+            dispositions.append(_disposition(
+                pin, "bound", None,
+                record_id=resolution["record_id"],
+                record_revision=resolution["record_revision"],
+                source_document_id=resolution["source_document_id"],
+            ))
+    return resolved, dispositions
 
 
 def _candidate_diagnostic(item: Mapping[str, Any], rank: int) -> dict[str, Any]:
@@ -1016,6 +1378,69 @@ def _candidate_diagnostics(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, 
         for rank, item in enumerate(rows, start=1)
         if (diagnostic := _candidate_diagnostic(item, rank))["record_id"]
     ]
+
+
+def _fusion_scope(record: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[str, str]:
+    """The fusion key of one retrieval hit: its logical Record ID and document scope.
+
+    Two hits share one fused candidate only when they name the same logical
+    Record *and* the same source document. A Record ID reused under a second
+    document (legacy or foreign data) stays a separate candidate; merging it
+    would fuse two Records' retrieval evidence into a single row.
+    """
+    logical = str(record.get("record_id") or item.get("id") or "")
+    scope = str(record.get("source_document_id") or "")
+    return logical, scope
+
+
+def _fuse_retrieval_hits(
+    raw_results: list[dict[str, Any]], *, rrf_k: float
+) -> tuple[dict[tuple[str, str], dict[str, Any]], set[str]]:
+    """Rank-fuse retrieval hits, keeping each document's Records separate.
+
+    Returns the fused candidates keyed by :func:`_fusion_scope` plus the set of
+    logical Record IDs that appeared under more than one source document, so
+    the caller can surface the ambiguity instead of hiding it in a merged row.
+    """
+    dedup: dict[tuple[str, str], dict[str, Any]] = {}
+    scopes_by_id: dict[str, set[str]] = {}
+    for item in raw_results:
+        record = item["record"]
+        fusion_key = _fusion_scope(record, item)
+        logical, scope = fusion_key
+        scopes_by_id.setdefault(logical, set()).add(scope)
+        rrf = 1.0 / (rrf_k + float(item.get("search_rank") or 1))
+        if fusion_key not in dedup:
+            row = dict(item)
+            row["rrf_score"] = rrf
+            row["retrieval_hits"] = [{
+                "collection": item.get("collection"),
+                "search_type": item.get("search_type"),
+                "rank": item.get("search_rank"),
+            }]
+            dedup[fusion_key] = row
+        else:
+            dedup[fusion_key]["rrf_score"] += rrf
+            dedup[fusion_key]["retrieval_hits"].append({
+                "collection": item.get("collection"),
+                "search_type": item.get("search_type"),
+                "rank": item.get("search_rank"),
+            })
+            # Distances from cosine, L2, and inner-product collections are
+            # not directly comparable. Prefer the best normalized relevance and
+            # carry the distance/metric that produced it for traceability.
+            old_relevance = dedup[fusion_key].get("relevance")
+            new_relevance = item.get("relevance")
+            if new_relevance is not None and (
+                old_relevance is None or float(new_relevance) > float(old_relevance)
+            ):
+                dedup[fusion_key]["distance"] = item.get("distance")
+                dedup[fusion_key]["distance_metric"] = item.get("distance_metric")
+                dedup[fusion_key]["relevance"] = float(new_relevance)
+    ambiguous = {
+        logical for logical, scopes in scopes_by_id.items() if len(scopes) > 1
+    }
+    return dedup, ambiguous
 
 
 def run_rag_pipeline(
@@ -1125,6 +1550,14 @@ def run_rag_pipeline(
                 f"Query decomposition failed ({exc}); using the original prompt."
             )
             parsed_query = {}
+    # Derived query translation lives here and only here. prompt_query_fr is a
+    # retrieval aid for this request and response_language chooses the answer
+    # language; the interface locale picks collections. None of them is a
+    # statement about any Record's text, and none may feed the documentary
+    # translation disclosure (owner ruling D20): the disclosure resolver reads
+    # only the Record's declared documentary fields, and the disclosure never
+    # feeds back into query metadata. The two translation surfaces stay
+    # independent by construction.
     query_metadata: QueryDecomposition = {
         "prompt_query": str(
             parsed_query.get("prompt_query")
@@ -1213,7 +1646,23 @@ def run_rag_pipeline(
     }
 
     scope_seconds = time.perf_counter() - scope_started
-    selected_candidates = _selected_evidence_candidates(request, store)
+    selected_candidates, selected_dispositions = _selected_evidence_candidates(request, store)
+    # Every requested selection's disposition is retained for the run record;
+    # unresolved pins are also surfaced as warnings, naming exactly the pin
+    # that failed and nothing else (R21).
+    unresolved_selections = [
+        item for item in selected_dispositions if item.get("status") != "bound"
+    ]
+    if unresolved_selections:
+        named = unresolved_selections[:10]
+        warnings.append(
+            "Selected evidence could not be admitted: "
+            + "; ".join(
+                f"{_pin_description(item.get('pin'))} ({item.get('reason')})" for item in named
+            )
+            + (f"; and {len(unresolved_selections) - len(named)} more" if len(unresolved_selections) > len(named) else "")
+            + "."
+        )
     if metadata_filter or document_filter:
         # Pinned evidence is user-curated and is not removed by the retrieval
         # filter; record the exception so audit views can label it.
@@ -1413,6 +1862,10 @@ def run_rag_pipeline(
     raw_results: list[dict[str, Any]] = []
     total_units = len(collections) * max(1, len(effective_search_types))
     unit = 0
+    # Semantic-route failures that the lexical route absorbed. Each record keeps
+    # the requested versus effective routes and the cause, so a fallback never
+    # looks like successful similarity inference in the saved result (R31).
+    semantic_route_fallbacks: list[dict[str, Any]] = []
 
     if request.skip_retrieval:
         update("retrieval", 1, 1, f"Retrieval skipped · {len(selected_candidates)} selected evidence records")
@@ -1475,14 +1928,32 @@ def run_rag_pipeline(
                 )
             except ValueError as exc:
                 # Precomputed-vector collections remain useful through the lexical
-                # route even though they cannot embed a new query.
+                # route even though they cannot embed a new query. The fallback
+                # must be disclosed persistently, not only as a progress event:
+                # the saved result records the requested versus effective routes
+                # and the cause, and a true semantic failure never appears as
+                # successful similarity inference (R31).
                 if "lexical" not in effective_search_types:
                     raise
+                semantic_route_fallbacks.append({
+                    "collection": collection["name"],
+                    "status": "failed",
+                    "requested_routes": sorted({"similarity", "mmr"} & set(effective_search_types)),
+                    "effective_routes": ["lexical"],
+                    "error_type": type(exc).__name__,
+                    "reason": str(exc)[:300],
+                })
                 update(
                     "retrieval",
                     unit,
                     total_units,
                     f"Semantic route unavailable for {collection['name']}: {exc}",
+                )
+                warnings.append(
+                    f"Semantic retrieval route failed for collection {collection['name']!r} "
+                    f"({type(exc).__name__}: {str(exc)[:200]}); the lexical route served "
+                    "retrieval instead, so no similarity candidates were produced for "
+                    "this run."
                 )
 
         if "similarity" in effective_search_types:
@@ -1574,6 +2045,7 @@ def run_rag_pipeline(
     # Single unambiguous author/work requests were already constrained above;
     # the seed remains useful as a coverage guarantee within that closed scope.
     explicit_scope_seed_ids: set[str] = set()
+    explicit_scope_seed_keys: set[tuple[str, str]] = set()
     explicit_scope_seed_detail: list[dict[str, Any]] = []
     scoped_query = "\n".join(
         value
@@ -1646,6 +2118,7 @@ def run_rag_pipeline(
         if not logical:
             continue
         explicit_scope_seed_ids.add(logical)
+        explicit_scope_seed_keys.add(_fusion_scope(record, seed))
         explicit_scope_seed_detail.append(
             {
                 "works": works,
@@ -1657,58 +2130,35 @@ def run_rag_pipeline(
             }
         )
 
-    # Deduplicate by logical record ID, retaining a retrieval-rank fusion score.
+    # Deduplicate by logical record ID and document scope, retaining a
+    # retrieval-rank fusion score. A key reused under a second document stays a
+    # separate candidate and is reported instead of merged.
     update("deduplicate", 0, 1, f"Fusing {len(raw_results)} retrieval hits")
-    dedup: dict[str, dict[str, Any]] = {}
-    for item in raw_results:
-        record = item["record"]
-        logical = str(
-            record.get("record_id")
-            or item.get("id")
+    dedup, ambiguous_fusion_ids = _fuse_retrieval_hits(
+        raw_results, rrf_k=float(runtime_settings.rrf_k)
+    )
+    for logical in sorted(ambiguous_fusion_ids):
+        warnings.append(
+            f"Record {logical} was retrieved under more than one source document; "
+            "the candidates were kept separate instead of merged."
         )
-        rrf = 1.0 / (float(runtime_settings.rrf_k) + float(item.get("search_rank") or 1))
-        if logical not in dedup:
-            row = dict(item)
-            row["rrf_score"] = rrf
-            row["retrieval_hits"] = [{
-                "collection": item.get("collection"),
-                "search_type": item.get("search_type"),
-                "rank": item.get("search_rank"),
-            }]
-            dedup[logical] = row
-        else:
-            dedup[logical]["rrf_score"] += rrf
-            dedup[logical]["retrieval_hits"].append({
-                "collection": item.get("collection"),
-                "search_type": item.get("search_type"),
-                "rank": item.get("search_rank"),
-            })
-            # Distances from cosine, L2, and inner-product collections are
-            # not directly comparable. Prefer the best normalized relevance and
-            # carry the distance/metric that produced it for traceability.
-            old_relevance = dedup[logical].get("relevance")
-            new_relevance = item.get("relevance")
-            if new_relevance is not None and (
-                old_relevance is None or float(new_relevance) > float(old_relevance)
-            ):
-                dedup[logical]["distance"] = item.get("distance")
-                dedup[logical]["distance_metric"] = item.get("distance_metric")
-                dedup[logical]["relevance"] = float(new_relevance)
 
-    for logical in explicit_scope_seed_ids:
-        if logical not in dedup:
+    for seed_key in explicit_scope_seed_keys:
+        if seed_key not in dedup:
             continue
-        dedup[logical]["explicit_scope_seed"] = True
-        dedup[logical]["selection_role"] = "explicit_scope_seed"
+        dedup[seed_key]["explicit_scope_seed"] = True
+        dedup[seed_key]["selection_role"] = "explicit_scope_seed"
 
     for item in selected_candidates:
         record = item["record"]
-        logical = str(record.get("record_id") or item.get("id"))
+        fusion_key = _fusion_scope(record, item)
         # A selected source wins over the retrieved copy of the same logical
-        # record and receives a deliberately dominant fusion score.
-        item = dict(item)
-        item["rrf_score"] = max(1.0, float((dedup.get(logical) or {}).get("rrf_score") or 0.0))
-        dedup[logical] = item
+        # record and receives a deliberately dominant fusion score. The copy is
+        # typed explicitly: rebinding the loop variable to an untyped dict
+        # would leak a dict[str, object] binding into later loop inference.
+        fused_row: dict[str, Any] = dict(item)
+        fused_row["rrf_score"] = max(1.0, float((dedup.get(fusion_key) or {}).get("rrf_score") or 0.0))
+        dedup[fusion_key] = fused_row
 
     deduped = sorted(
         dedup.values(),
@@ -1755,6 +2205,9 @@ def run_rag_pipeline(
             "retrieval_skipped": bool(request.skip_retrieval),
             "selected_evidence_count": len(selected_candidates),
             "filter_plan": filter_detail,
+            "requested_search_types": list(request.search_types),
+            "effective_search_types": list(effective_search_types),
+            "semantic_route_fallbacks": semantic_route_fallbacks,
             "routes": [
                 {
                     "collection": item["name"],
@@ -2160,6 +2613,10 @@ def run_rag_pipeline(
         "search_types": list(effective_search_types),
         "requested_search_types": list(request.search_types),
         "available_search_types": sorted(available_search_types),
+        # Requested versus effective retrieval routes: a semantic route that
+        # failed over to lexical is recorded here, never presented as having
+        # run (R31).
+        "semantic_route_fallbacks": semantic_route_fallbacks,
         "post_rerank_diversity": pipeline_plan.post_rerank_diversity,
         "k": request.k,
         "effective_k": effective_retrieve_k,
@@ -2185,6 +2642,7 @@ def run_rag_pipeline(
         "query_decomposition_num_predict": runtime_settings.query_decomposition_num_predict,
         "skip_retrieval": request.skip_retrieval,
         "selected_evidence_count": len(selected_candidates),
+        "selected_evidence_dispositions": selected_dispositions,
         "filter_plan": filter_detail,
         "explicit_scope_groups": explicit_scope_seed_detail,
         "explicit_scope_seed_count": len(explicit_scope_seed_ids),
@@ -2292,17 +2750,33 @@ def run_rag_pipeline(
         request.prompt,
         request.instructions or "",
     )
-    contract_issues = _generation_contract_issues(
-        raw_answer,
-        evidence,
-        prose_required=prose_required,
-        require_evidence_markers=request.bind_citations,
-    )
-    if _non_substantive_research_opening(
-        raw_answer, request.prompt, request.instructions or "",
-        prose_required=prose_required,
-    ):
-        contract_issues.append("non_substantive_opening")
+
+    def evaluate_attempt(answer: str) -> tuple[list[str], list[str]]:
+        """Contract issues plus unknown-marker IDs for one generation attempt.
+
+        Unknown markers are checked on every attempt in both citation modes
+        (cELF remediation D14): blocking when binding is enabled, warned and
+        kept unbound when binding is disabled.
+        """
+        return generation_attempt_contract(
+            answer,
+            evidence,
+            prose_required=prose_required,
+            bind_citations=request.bind_citations,
+            prompt=request.prompt,
+            instructions=request.instructions or "",
+        )
+
+    def warn_unbound_unknown_markers(unknown: list[str]) -> None:
+        if unknown and not request.bind_citations:
+            warnings.append(
+                "Generation cited evidence markers outside the current evidence packet ("
+                + ", ".join(unknown)
+                + "); citation binding is disabled, so they were kept unbound as prose."
+            )
+
+    contract_issues, unknown_markers = evaluate_attempt(raw_answer)
+    warn_unbound_unknown_markers(unknown_markers)
     initial_contract_issues = list(contract_issues)
     output_contract_retry = bool(contract_issues)
     prose_contract_retry = "structured_json" in contract_issues
@@ -2354,17 +2828,11 @@ packet, and do not switch to prose unless the researcher requested prose.
                 "</OPENING_STYLE_CORRECTION>"
             )
         raw_answer = generate_answer(correction_prompt, None)
-        contract_issues = _generation_contract_issues(
-            raw_answer,
-            evidence,
-            prose_required=prose_required,
-            require_evidence_markers=request.bind_citations,
-        )
-        if _non_substantive_research_opening(
-            raw_answer, request.prompt, request.instructions or "",
-            prose_required=prose_required,
-        ):
-            contract_issues.append("non_substantive_opening")
+        contract_issues, unknown_markers = evaluate_attempt(raw_answer)
+        # D14: the unknown-marker check runs on the second attempt too, even
+        # with binding disabled (warn, keep unbound; never silently drop it).
+        warn_unbound_unknown_markers(unknown_markers)
+        if "non_substantive_opening" in contract_issues:
             warnings.append(
                 "The regenerated answer retained a generic introduction; its text was preserved."
             )

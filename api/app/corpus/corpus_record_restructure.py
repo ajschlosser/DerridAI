@@ -30,6 +30,8 @@ import re
 import uuid
 from typing import Any
 
+from ..locator_contract import PAGE, TIME, classify_span
+from ..record_revision import declared_record_revision
 from .corpus_record_quality import iso_now
 from .corpus_segmentation import _construct_records
 
@@ -50,16 +52,32 @@ def normalize_source_units(
     blocks: list[dict[str, Any]],
     *,
     source_document_id: str,
+    block_map_generation: int | None = None,
+    stale_source_map: bool = False,
 ) -> list[dict[str, Any]]:
     """Normalize legacy block rows into the build's source-unit representation.
 
     Older builds have no unit store and only carry ``source_block_ids`` on
     records.  A block is therefore the compatibility unit until a structural
     edit explicitly replaces it.
+
+    ``blocks`` must be the extraction map the build's locators were minted
+    against: block IDs are positional, so merging them with a map from a
+    different pagination would silently redirect saved locators (R04).
+    ``block_map_generation`` records the generation that proved the bindings;
+    ``stale_source_map`` marks a build whose map cannot be proven, so its
+    units surface as stale instead of being merged with incompatible blocks.
     """
     by_id = {str(block.get("block_id")): block for block in blocks if block.get("block_id")}
     source: list[dict[str, Any]] = []
     seen: set[str] = set()
+
+    def generation_stamp(item: dict[str, Any]) -> None:
+        if block_map_generation is not None:
+            item["block_map_generation"] = block_map_generation
+        if stale_source_map:
+            item["stale_source_map"] = True
+
     for raw in rows or []:
         if not isinstance(raw, dict):
             continue
@@ -84,6 +102,7 @@ def normalize_source_units(
             "active": bool(raw.get("active", True)),
         }
         item.setdefault("locator_kind", block.get("locator_kind"))
+        generation_stamp(item)
         source.append(item)
         seen.add(unit_id)
     for block in blocks:
@@ -91,7 +110,7 @@ def normalize_source_units(
         if not block_id or block_id in seen:
             continue
         text = str(block.get("text") or "")
-        source.append({
+        item = {
             **dict(block),
             "source_unit_id": block_id,
             "unit_id": block_id,
@@ -103,7 +122,9 @@ def normalize_source_units(
             "parent_unit_ids": [],
             "consumed_ranges": [],
             "active": True,
-        })
+        }
+        generation_stamp(item)
+        source.append(item)
     return source
 
 
@@ -111,27 +132,36 @@ def safe_neighbor_absorption(left: dict[str, Any], right: dict[str, Any]) -> boo
     """Whether two adjacent source units may be folded into one replacement.
 
     Missing locators are deliberately unsafe.  This keeps a structural edit
-    from silently erasing an unknown page/time/type boundary.
+    from silently erasing an unknown page/time/type boundary. The kind comes
+    from the locator contract (R08): an explicit marker decides the coordinate
+    system, and an unmarked generic start/end pair is ambiguous — it has
+    carried both seconds and character offsets — so it is never guessed as
+    time or page either. Unprovable kinds stay unsafe.
     """
     if str(left.get("type") or "") != str(right.get("type") or ""):
         return False
-    left_kind = str(left.get("locator_kind") or ("time" if left.get("start") is not None else "page"))
-    right_kind = str(right.get("locator_kind") or ("time" if right.get("start") is not None else "page"))
+    left_kind = classify_span(left)
+    right_kind = classify_span(right)
     if left_kind != right_kind:
         return False
-    if left_kind == "time":
+    if left_kind == TIME:
         try:
             left_end = left.get("locator_end", left.get("end"))
             right_start = right.get("locator_start", right.get("start"))
             return abs(float(right_start) - float(left_end)) <= 0.001
         except (TypeError, ValueError):
             return False
-    try:
-        left_page = int(left.get("page"))
-        right_page = int(right.get("page"))
-    except (TypeError, ValueError):
-        return False
-    return left_page == right_page
+    if left_kind == PAGE:
+        try:
+            left_page = int(left.get("page"))
+            right_page = int(right.get("page"))
+        except (TypeError, ValueError):
+            return False
+        return left_page == right_page
+    # CHAR, PRINTED, AMBIGUOUS and no-locator units have no proven adjacency
+    # semantics here; folding them could erase a boundary the source never
+    # declared, so they are never absorbed.
+    return False
 
 
 def assert_active_source_unit_ownership(
@@ -556,6 +586,11 @@ def reconcile_recoverable_source_unit_references(
         )
         record["source_topology_reconciliation_history"] = history[-50:]
         record["source_unit_ids"] = replacement
+        # A moved source-unit binding changes what the Record's locators
+        # resolve to, even when the text is preserved. Advance the revision so
+        # pins bound to the previous membership become visibly stale instead of
+        # silently resolving against the new units.
+        record["record_revision"] = declared_record_revision(record, operation="the record restructure") + 1
         changed_records += 1
 
     return changed_records
@@ -870,6 +905,9 @@ def repair_record_source_topology(
         ]
         history.append(event)
         record["source_topology_reconciliation_history"] = history[-50:]
+        # As in the recoverable-reference repair, a moved binding invalidates
+        # pins bound to the previous membership: advance the revision.
+        record["record_revision"] = declared_record_revision(record, operation="the source-topology reconciliation") + 1
         events.append({"record_id": record_id, **event})
     return events
 
@@ -891,6 +929,12 @@ def synchronize_record_source_projection(
     for record in records:
         unit_ids = record_source_unit_ids(record)
         if not unit_ids or any(unit_id not in active for unit_id in unit_ids):
+            continue
+        if any((active[unit_id] or {}).get("stale_source_map") for unit_id in unit_ids):
+            # A unit whose source map cannot be proven has unverified text. Deriving
+            # the Record's extraction projection from it would overwrite preserved
+            # provenance instead of validating it, so stale-bound Records are left
+            # untouched and validation reports them stale (R04).
             continue
         if not record.get("source_unit_ids"):
             record["source_unit_ids"] = list(unit_ids)
@@ -1001,7 +1045,7 @@ def mint_record(
         "operation": operation,
         "transaction_id": transaction_id,
         "parent_record_ids": [str(parent.get("record_id")) for parent in parents],
-        "parent_revisions": {str(parent.get("record_id")): int(parent.get("record_revision") or 1) for parent in parents},
+        "parent_revisions": {str(parent.get("record_id")): declared_record_revision(parent, operation="the structural-edit lineage") for parent in parents},
         "source_blocks_precise": precise,
         "at": iso_now(),
     }

@@ -22,16 +22,54 @@ import re
 from typing import Any
 
 from ..bibliography import _mla_author_name, _mla_citation
-from ..research.research_semantics import (
-    SPEAKER_ID,
-    semantic_text,
-    source_author,
-    source_work_label,
-)
+from ..locator_contract import TIME, locator_fields
+from ..research.research_semantics import source_author, source_work_label
+from .corpus_models import translation_disclosure, translation_disclosure_text
+
+
+def _translation_disclosure_note(record: dict[str, Any]) -> str:
+    """The documentary translation disclosure as one deterministic sentence.
+
+    Owner ruling D20 preserves the disclosure from import through evidence
+    selection, publication and citation: a citation of a disclosed translation
+    carries what the Record itself declares about how its text came to be in
+    its current language. The resolver and renderer are the contract functions
+    in ``corpus_models`` — the citation surface only renders them, so every
+    consumer states the same disclosure. An undeclared Record renders nothing
+    (omitted is not a state), and a declared method is never invented.
+    """
+    return translation_disclosure_text(translation_disclosure(record))
+
+
+def _time_span_bounds(record: dict[str, Any]) -> list[tuple[float | int, float | int, str]]:
+    """(start seconds, end seconds, speaker) for the record's time locators.
+
+    Resolution goes through the locator contract: a time span's seconds come
+    from its explicit time keys or its marker-resolved generic pair, exactly
+    as recorded. A time span whose bounds are missing or unusable contributes
+    no timestamp — its review marker is the channel for that state, and the
+    contract never invents a bound here.
+    """
+    resolved: list[tuple[float | int, float | int, str]] = []
+    for span in record.get("source_spans") or []:
+        if not isinstance(span, dict):
+            continue
+        fields = locator_fields(span)
+        if fields["locator_kind"] != TIME:
+            continue
+        start, end = fields["time_start"], fields["time_end"]
+        if start is None or end is None:
+            continue
+        resolved.append((start, end, str(span.get("speaker") or "")))
+    return resolved
 
 
 def _citation_strings(record: dict[str, Any]) -> tuple[str, str]:
-    author = source_author(record) or semantic_text(record, SPEAKER_ID)
+    # Author stays document authorship only (cELF remediation R24): a speaker
+    # field is who is heard in a record, never who wrote it. When no author is
+    # recorded the citation simply omits one — it is never fabricated from a
+    # speaker identity.
+    author = source_author(record)
     work = source_work_label(record)
     edition = str(record.get("edition") or "")
     year = record.get("year") or ""
@@ -46,15 +84,13 @@ def _citation_strings(record: dict[str, Any]) -> tuple[str, str]:
         pages = str(page_start)
     else:
         pages = f"{page_start}-{page_end}"
-    timed_spans = [span for span in record.get("source_spans") or []
-                   if span.get("locator_kind") == "time"]
-    if timed_spans:
+    timed = _time_span_bounds(record)
+    if timed:
         from ..source.source_audio import _timestamp_label
 
         pages = "; ".join(
-            _timestamp_label(float(span["start"]), float(span["end"]))
-            + (f" [{span['speaker']}]" if span.get("speaker") else "")
-            for span in timed_spans
+            _timestamp_label(start, end) + (f" [{speaker}]" if speaker else "")
+            for start, end, speaker in timed
         )
     # MLA in-text form: author surname and short title, then the locator with
     # no comma, colon or "p." ("Derrida, Of Grammatology 61"). The title is
@@ -70,12 +106,16 @@ def _citation_strings(record: dict[str, Any]) -> tuple[str, str]:
         f"{parts[-1]}, {' '.join(parts[:-1])}"
         if len(parts) > 1 else author
     )
+    # The disclosure rides the full citation (D20): the in-text form stays
+    # compact, as MLA in-text citations carry no notes.
+    disclosure_note = _translation_disclosure_note(record)
     full = (
         # No author is assumed: when the record names none, the citation simply omits it.
         f"{reversed_name + '. ' if reversed_name else ''}{work}."
         f"{f' {translator} trans.' if translator else ''}"
         f"{f' {edition}.' if edition else ''}"
         f"{f' {year}.' if year else ''}"
+        f"{f' {disclosure_note}' if disclosure_note else ''}"
     )
     return inline.strip(), re.sub(r"\s+", " ", full).strip()
 
@@ -114,16 +154,20 @@ def mla_works_cited_entry(record: dict[str, Any]) -> str:
     """One MLA 9 Works Cited entry from recorded metadata; titles carry Markdown italics.
 
     Values are formatted, never corrected: a wrong recorded year stays visible for review.
+    A disclosed translation adds its documentary disclosure note (D20): the method,
+    the declared translator and the original reference ride the entry that cites the work.
     """
-    return re.sub(r"\s+", " ", _mla_citation(_mla_metadata(record), emphasis=_markdown_italic)).strip()
+    entry = re.sub(r"\s+", " ", _mla_citation(_mla_metadata(record), emphasis=_markdown_italic)).strip()
+    disclosure_note = _translation_disclosure_note(record)
+    return f"{entry} {disclosure_note}" if disclosure_note else entry
 
 
 def _mla_locator(record: dict[str, Any]) -> str:
-    timed = [span for span in record.get("source_spans") or [] if span.get("locator_kind") == "time"]
+    timed = _time_span_bounds(record)
     if timed:
         from ..source.source_audio import _timestamp_label
 
-        return "; ".join(_timestamp_label(float(span["start"]), float(span["end"])) for span in timed)
+        return "; ".join(_timestamp_label(start, end) for start, end, _speaker in timed)
     start, end = record.get("page_start"), record.get("page_end")
     if start is None:
         return ""

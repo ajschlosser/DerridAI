@@ -36,8 +36,6 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 
 from app.corpus import corpus_builder as cb
 from app.field_assertions import current_assertion_by_name
@@ -186,7 +184,12 @@ def test_metadata_decision_is_durable_and_moves_record_out_of_metadata_queue(tmp
 
 
 def test_review_decision_returns_next_record_and_authoritative_queue_counts(tmp_path: Path):
-    """Accepting r1 returns r2 as next, refreshed queue counts, and confirms LLM-inferred fields."""
+    """Accepting r1 returns r2 as next with refreshed queue counts; LLM fields stay unreviewed.
+
+    The acceptance decides the Record only (R12 / owner ruling A3): the
+    model-inferred discourse_role keeps its unreviewed authority through
+    acceptance and is confirmed only by an explicit field decision.
+    """
     repo, build = install_repo(tmp_path, [ready_record("r1","b1"), ready_record("r2","b2")])
     manager = cb.PdfCorpusBuildManager(repo, max_workers=1)
     result = manager.review_decision(build["build_id"], "r1", "accepted", expected_revision=1, review_queue="ready")
@@ -195,11 +198,11 @@ def test_review_decision_returns_next_record_and_authoritative_queue_counts(tmp_
     assert result["next_record"]["record_id"] == "r2"
     assert result["queue_counts"]["accepted"] == 1
     assert result["queue_counts"]["ready"] == 1
-    assert result["record"]["metadata_field_status"]["discourse_role"]["status"] == "human_confirmed"
+    assert result["record"]["metadata_field_status"]["discourse_role"]["status"] == "model_inferred"
     discourse_assertion = current_assertion_by_name(result["record"], "discourse_role")
     assert discourse_assertion is not None
     assert discourse_assertion.derivation_method == "model"
-    assert discourse_assertion.authority_status == "human_confirmed"
+    assert discourse_assertion.authority_status == "unreviewed"
 
 
 def test_queue_counts_follow_search_filter_without_being_limited_to_selected_queue(tmp_path: Path):

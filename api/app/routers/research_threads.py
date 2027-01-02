@@ -104,24 +104,58 @@ def get_thread(thread_id: str, request: Request) -> dict[str, Any]:
 
 @router.patch("/api/research/threads/{thread_id}")
 def patch_thread(thread_id: str, body: ThreadPatch, request: Request) -> dict[str, Any]:
+    """Sparse update: only fields present in the request body are changed.
+
+    Supplied-field semantics: an omitted field keeps its stored value. None of
+    the patchable fields supports clearing with null — a thread always keeps a
+    non-empty title, and archived/pinned are toggled back with ``false`` — so
+    an explicit null is rejected with guidance instead of being silently read
+    as an omission.
+    """
     user = request_user(request)
+    supplied = body.model_fields_set
+    if "title" in supplied:
+        if body.title is None:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "title cannot be null; omit it to keep the current title "
+                    "or send a non-empty string to rename the thread."
+                ),
+            )
+        if not " ".join(body.title.split()):
+            raise HTTPException(
+                status_code=422,
+                detail="title must not be empty; send a non-empty title or omit it.",
+            )
+    if "archived" in supplied and body.archived is None:
+        raise HTTPException(
+            status_code=422,
+            detail="archived cannot be null; send false to unarchive or omit it.",
+        )
+    if "pinned" in supplied and body.pinned is None:
+        raise HTTPException(
+            status_code=422,
+            detail="pinned cannot be null; send false to unpin or omit it.",
+        )
     owner = user.username
     store = research_threads.thread_store()
     try:
         thread = store.get_thread(thread_id, owner)
-        if body.title is not None:
+        if "title" in supplied:
             if user.role != "admin":
                 enforce_researcher_text({"title": body.title})
             thread = store.rename_thread(thread_id, owner, body.title)
-        if body.archived is not None:
+        if "archived" in supplied:
             thread = store.set_archived(thread_id, owner, body.archived)
-        if body.pinned is not None:
+        if "pinned" in supplied:
             thread = store.set_pinned(thread_id, owner, body.pinned)
     except ThreadNotFound as exc:
         raise _not_found() from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    research_threads.notify_changed()
+    if supplied:
+        research_threads.notify_changed()
     return {key: value for key, value in thread.items() if key != "turns"}
 
 

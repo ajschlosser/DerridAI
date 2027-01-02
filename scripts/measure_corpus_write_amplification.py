@@ -17,7 +17,7 @@
 
 """Baseline the Corpus Builder's write-amplification paths with an instrumented stub provider.
 
-Why: the stage-cache and write-amplification plan (docs/CORPUS_BUILDER_CACHE_AND_WRITE_AMPLIFICATION_PLAN.md,
+Why: the stage-cache and write-amplification plan (docs/plans/CORPUS_BUILDER_CACHE_AND_WRITE_AMPLIFICATION_PLAN.md,
 increment I0) requires reproducible persistence baselines before any improvement is claimed: how
 often build.json, the boundary checkpoint, the LLM trace, and the record store are rewritten per
 phase, how many bytes each path serializes against what it finally contributes, and how much
@@ -91,26 +91,6 @@ os.environ.update(
 )
 
 
-def _install_rag_stub() -> None:
-    """Keep optional vector-store imports out of a persistence measurement.
-
-    Mirrors tests/test_corpus_build_resilience.py: attributes the stub omits fall through to the
-    real module, so nothing else in the process loses access to it.
-    """
-    import types
-
-    rag_stub = types.ModuleType("app.rag")
-    rag_stub._extract_json = lambda value: json.loads(value)
-    rag_stub._citation_strings = lambda record: (
-        f"({record.get('document_author') or 'Unknown'}, {record.get('year') or 'n.d.'}: {record.get('page_start') or '?'})",
-        f"{record.get('document_author') or 'Unknown'}. {record.get('work') or 'Untitled'}."
-    )
-    rag_stub.chat_complete = lambda **kwargs: "{}"
-    rag_stub.run_rag_pipeline = lambda *args, **kwargs: {}
-    sys.modules.setdefault("app.rag", rag_stub)
-
-
-_install_rag_stub()
 sys.path.insert(0, str(ROOT / "api"))
 
 from app.corpus import corpus_build_manager as cbm  # noqa: E402

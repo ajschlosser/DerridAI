@@ -27,14 +27,12 @@ from __future__ import annotations
 
 import sys
 import threading
-import types
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app import main, operation_events  # noqa: E402

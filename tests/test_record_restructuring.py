@@ -341,6 +341,7 @@ def test_reconciliation_repairs_retired_sourceunit_to_conserving_descendants():
     ]
     records = [{
         "record_id": "r1",
+        "record_revision": 1,
         "source_unit_ids": ["u-old"],
         "source_block_ids": ["b1"],
         "source_extracted_text": "Alpha Beta",
@@ -380,6 +381,7 @@ def test_reconciliation_does_not_guess_ambiguous_sourceunit_ownership():
     records = [
         {
             "record_id": "r1",
+            "record_revision": 1,
             "source_unit_ids": ["u-old"],
             "source_block_ids": ["b1"],
             "source_extracted_text": "Alpha",
@@ -387,6 +389,7 @@ def test_reconciliation_does_not_guess_ambiguous_sourceunit_ownership():
         },
         {
             "record_id": "r2",
+            "record_revision": 1,
             "source_unit_ids": ["u-old"],
             "source_block_ids": ["b1"],
             "source_extracted_text": "Alpha",
@@ -422,6 +425,7 @@ def test_reconciliation_can_recover_unique_projection_when_stale_unit_is_missing
     ]
     records = [{
         "record_id": "r1",
+        "record_revision": 1,
         "source_unit_ids": ["missing-old-unit"],
         "source_block_ids": ["b1"],
         "source_extracted_text": "Alpha Beta",
@@ -456,6 +460,7 @@ def test_reconciliation_resolves_duplicate_active_ownership_when_projection_is_u
     records = [
         {
             "record_id": "r1",
+            "record_revision": 1,
             "source_unit_ids": ["u-left"],
             "source_block_ids": ["b1"],
             "source_extracted_text": "Alpha",
@@ -463,6 +468,7 @@ def test_reconciliation_resolves_duplicate_active_ownership_when_projection_is_u
         },
         {
             "record_id": "r2",
+            "record_revision": 1,
             "source_unit_ids": ["u-left"],
             "source_block_ids": ["b1"],
             "source_extracted_text": "Beta",
@@ -528,6 +534,7 @@ def test_source_projection_reconciliation_is_audited():
     ]
     records = [{
         "record_id": "r1",
+        "record_revision": 1,
         "source_unit_ids": ["u1"],
         "source_block_ids": ["b1"],
         "source_extracted_text": "stale projection",

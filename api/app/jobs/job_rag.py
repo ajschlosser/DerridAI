@@ -17,12 +17,11 @@
 from __future__ import annotations
 
 import copy
-import re
 import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, Literal
 
 from .. import operation_events
 from ..chroma_store import ChromaStore
@@ -39,13 +38,14 @@ from ..models import RAGGradeRequest, RAGRunRequest
 from ..persistence import job_repository
 from ..pipelines.store import pipeline_store
 from ..pipelines.tracing import build_research_trace
-from ..rag import extract_evidence_ids, run_rag_pipeline, strip_evidence_markers
+from ..rag import run_rag_pipeline
 from ..research import research_threads
 from .job_state import (
     JobPayloadList,
     PersistentJobStateMixin,
     error_details,
     iso_now,
+    raw_error_text,
     store_job_error,
 )
 
@@ -60,31 +60,43 @@ _RAG_PIPELINE_EXECUTOR = ThreadPoolExecutor(
 )
 
 
-def _optional_int(value: Any) -> int | None:
-    try:
-        return int(value) if value is not None and str(value).strip() else None
-    except (TypeError, ValueError):
-        return None
+def _failure_code_detail(code: str, exc: BaseException) -> str:
+    """Bounded coded diagnostic: the stable code and the exception class only.
 
+    An exception's own text can quote the prompts, source text, evidence, or
+    credentials carried by the failed payload, so it never enters a job record,
+    event, or warning (R34). The code and class stay actionable: they identify
+    the failing write and its failure family for an operator.
+    """
 
-def _first_present(*values: Any) -> Any:
-    for value in values:
-        if value is not None and value != "":
-            return value
-    return None
+    return f"{code} ({type(exc).__name__})"
 
 
 class RAGJobManager(PersistentJobStateMixin):
     JOB_TYPE = "rag"
     """
-    RAG scheduling uses provider-profile concurrency gates.
+    RAG scheduling separates administrator-owned global capacity from
+    request-local scheduling (cELF remediation R34, owner decision D25).
 
-    * Ollama retains a runtime GPU-oriented gate and also receives the selected
-      profile's requested maximum.
+    * The shared Ollama runtime ceiling is administrator capacity: only the
+      administrative limit action (``set_ollama_limit``) moves it. Every
+      Ollama job also passes through this process-wide gate, so the ceiling
+      bounds aggregate runtime work no matter what individual runs request.
+    * A run's own concurrency request is request-local scheduling: it may ask
+      for less work within the shared ceiling, and can never raise the ceiling
+      or change it for anyone else. The request value is recorded on the job's
+      scheduling block for audit; the job's effective ceiling is the request
+      capped by the administrator ceiling.
     * OpenAI-compatible / FreeLLM jobs receive independent daemon threads but
-      wait behind the selected provider profile's max_concurrent_requests gate.
-      Large limits preserve high parallelism without forcing unrelated provider
-      profiles to share one global bottleneck.
+      wait behind the selected provider profile's max_concurrent_requests
+      gate. Profile ceilings stay independent of the Ollama gate and of each
+      other: a large profile limit preserves high parallelism without forcing
+      unrelated provider profiles to share one global bottleneck.
+
+    Failure diagnostics on this manager are bounded and coded (R34): a
+    persistence or provider failure is recorded with its stable code and the
+    exception's class, never the exception's own text, because the failed
+    payload can carry prompts, source text, evidence, or credentials.
     """
 
     def __init__(
@@ -153,8 +165,15 @@ class RAGJobManager(PersistentJobStateMixin):
         ):
             raise ValueError("Research request does not match its owned turn")
         if turn_id:
-            # Bind before the worker can finish so completion always finds the turn.
-            research_threads.bind_job(turn_id, str(owner or ""), job_id)
+            # Bind before the worker can finish so completion always finds the
+            # turn. The audited attempt fences the bind: a job prepared for a
+            # superseded attempt can never take ownership of the turn.
+            research_threads.bind_job(
+                turn_id,
+                str(owner or ""),
+                job_id,
+                attempt=thread_audit["attempt"] if thread_audit else None,
+            )
         request_summary = body.model_dump(
             exclude={"api_key", "auto_grade_api_key", "selected_evidence"}
         )
@@ -167,22 +186,16 @@ class RAGJobManager(PersistentJobStateMixin):
             }
             for item in body.selected_evidence
         ]
+        # Request-local scheduling (R34/D25): the run's own Ollama request may
+        # reduce work within the administrator-owned shared ceiling. It never
+        # moves the ceiling itself; only the administrative limit action does.
         requested_ollama_limit = (
-            body.ollama_concurrency_limit
-            if body.provider == "ollama"
+            max(1, min(32, int(body.ollama_concurrency_limit)))
+            if body.provider == "ollama" and body.ollama_concurrency_limit is not None
             else None
         )
 
         with self._lock:
-            if requested_ollama_limit is not None:
-                self._ollama_max_concurrent = max(
-                    1,
-                    min(32, int(requested_ollama_limit)),
-                )
-                capacity_coordinator.set_limit(
-                    "ollama_runtime", "global", self._ollama_max_concurrent
-                )
-
             profile_limit = provider_limit(
                 body.max_concurrent_requests, default=32, maximum=64
             )
@@ -193,6 +206,7 @@ class RAGJobManager(PersistentJobStateMixin):
             }
             if body.provider == "ollama":
                 scheduling["ollama_global_limit"] = self._ollama_max_concurrent
+                scheduling["ollama_request_limit"] = requested_ollama_limit
             job = {
                 "id": job_id,
                 "type": "rag",
@@ -266,102 +280,271 @@ class RAGJobManager(PersistentJobStateMixin):
         response_record_id: str,
         owner: str | None,
     ) -> dict[str, list[dict[str, Any]]]:
-        """Persist only citation-marked sentences as conservatively derived claims."""
+        """Persist citation-marked claims and their support bindings atomically.
+
+        The structured relation is extracted from the raw generation before
+        citation rendering removes evidence markers (cELF remediation R23):
+
+        * One declared marker grammar and one declared attachment policy serve
+          extraction and presentation alike: a marker attaches to the sentence
+          that contains it, a marker-only segment attaches back to the
+          preceding claim (the trailing-citation convention), and markers with
+          no claim to attach to stay explicitly unresolved.
+        * Every claim persists its generation identity (run, response,
+          provider, model, attempt — D23), its granularity, the text basis
+          its offsets name (D15: raw-answer offsets are preferred; a rendered
+          fallback is declared as such), the marker grammar version, the
+          extraction contract version, and the intended relation with its
+          basis. A marker's existence records intent, never support.
+        * Claims and bindings persist as one transaction: a failed write
+          leaves no partial claim row and no orphan binding behind.
+
+        Every evidence pin the answer requests receives a disposition (cELF
+        remediation R21): a bound pin reports the Record identity, revision
+        and source document as bound; a pin that cannot be bound says exactly
+        why — no Record identity (direct spans without a Record are
+        unsupported and refused explicitly), a cross-document span conflict,
+        a marker with no evidence item behind it, or a marker with no claim
+        text for it to attach to. Span provenance is preserved: a span keeps
+        its own source document and is never relabelled with a conflicting
+        parent identity. Unsourced or unversioned material is bound but
+        flagged advisory, never presented as sourced support.
+        """
+        from ..locator_contract import locator_fields
         from ..provenance_memory import (
+            EvidenceSpan,
             GeneratedClaim,
             SupportBinding,
-            persist_generated_claim,
-            persist_support_binding,
+            persist_claim_provenance_group,
+            resolve_evidence_source,
+        )
+        from ..rag import (
+            CLAIM_EXTRACTION_CONTRACT,
+            MARKER_GRAMMAR_VERSION,
+            segment_claims,
+            strip_evidence_markers,
         )
 
         # Persist support from the structured/raw generation before citation
-        # rendering removes evidence markers. Fall back to the rendered answer
-        # only for historical or externally supplied results without raw_answer.
-        answer = str(result.get("raw_answer") or result.get("answer") or "")
+        # rendering removes evidence markers. The raw answer is the preferred
+        # text basis (D15): its offsets are the answer's real positions. A
+        # historical or externally supplied result without a raw answer falls
+        # back to the rendered answer, and the persisted text basis declares
+        # that degradation instead of presenting rendered offsets as raw ones.
+        raw_answer = str(result.get("raw_answer") or "")
+        text_basis: Literal["raw_answer", "rendered_fallback"]
+        if raw_answer:
+            text_basis = "raw_answer"
+            answer_text = raw_answer
+        else:
+            text_basis = "rendered_fallback"
+            answer_text = str(result.get("answer") or "")
+        query_metadata = result.get("query_metadata")
+        language = (
+            str(query_metadata.get("response_language") or "") or None
+            if isinstance(query_metadata, dict)
+            else None
+        )
+        generation_provider = str(result.get("provider") or "") or None
+        generation_model = str(result.get("model") or "") or None
+        generation_attempt = None
+        for stage in result.get("stages") or []:
+            if isinstance(stage, dict) and stage.get("name") == "generation":
+                detail = stage.get("detail") if isinstance(stage.get("detail"), dict) else {}
+                raw_attempts = detail.get("attempts")
+                try:
+                    generation_attempt = int(raw_attempts) if raw_attempts else None
+                except (TypeError, ValueError):
+                    generation_attempt = None
+                break
+
         evidence_by_id = {
             str(item.get("evidence_id") or ""): item
             for item in result.get("evidence") or []
             if isinstance(item, dict) and item.get("evidence_id")
         }
-        claims: list[dict[str, Any]] = []
-        bindings: list[dict[str, Any]] = []
-        for match in re.finditer(r"(?P<sentence>[^.!?]+(?:[.!?]|$))", answer):
-            sentence = match.group("sentence").strip()
-            evidence_ids = extract_evidence_ids(sentence)
+        claims: list[GeneratedClaim] = []
+        bindings: list[SupportBinding] = []
+        dispositions: dict[str, dict[str, Any]] = {}
+
+        def disposition(evidence_id: str, **fields: Any) -> None:
+            # One disposition per distinct requested pin, in first-requested
+            # order. The disposition echoes the caller's own identifiers only.
+            if evidence_id not in dispositions:
+                dispositions[evidence_id] = {"evidence_id": evidence_id, **fields}
+
+        claim_segments, unresolved_markers = segment_claims(answer_text, language)
+        for segment in claim_segments:
+            evidence_ids: list[str] = []
+            for occurrence in segment.markers:
+                for evidence_id in occurrence.ids:
+                    if evidence_id not in evidence_ids:
+                        evidence_ids.append(evidence_id)
             if not evidence_ids:
                 continue
-            claim = persist_generated_claim(GeneratedClaim(
+            claim = GeneratedClaim(
                 run_id=run_id,
                 response_record_id=response_record_id or None,
                 owner=owner,
-                claim_text=strip_evidence_markers(sentence),
-                answer_start=match.start(),
-                answer_end=match.end(),
-            ))
-            claims.append(claim.model_dump(mode="json"))
+                claim_text=strip_evidence_markers(segment.text),
+                answer_start=segment.start,
+                answer_end=segment.end,
+                granularity="sentence",
+                text_basis=text_basis,
+                marker_grammar_version=MARKER_GRAMMAR_VERSION,
+                extraction_contract=CLAIM_EXTRACTION_CONTRACT,
+                generation_provider=generation_provider,
+                generation_model=generation_model,
+                generation_attempt=generation_attempt,
+            )
+            claims.append(claim)
             for evidence_id in evidence_ids:
-                item = evidence_by_id.get(evidence_id) or {}
-                record = item.get("record") if isinstance(item.get("record"), dict) else {}
-                if not record.get("record_id"):
+                item = evidence_by_id.get(evidence_id)
+                if not isinstance(item, dict):
+                    disposition(
+                        evidence_id,
+                        status="unresolved",
+                        reason="not_in_evidence",
+                        record_id=None,
+                        record_revision=None,
+                        source_document_id=None,
+                    )
                     continue
-                source_document_id = str(
-                    record.get("source_document_id") or record.get("source_asset_id") or ""
-                ).strip()
+                record = item.get("record") if isinstance(item.get("record"), dict) else {}
+                resolution = resolve_evidence_source(record)
+                if resolution["status"] == "missing_record_identity":
+                    # Evidence that carries spans but no Record cannot
+                    # establish what it supports; refuse it explicitly rather
+                    # than dropping the marker silently.
+                    disposition(
+                        evidence_id,
+                        status="unresolved",
+                        reason="record_identity_required",
+                        record_id=None,
+                        record_revision=None,
+                        source_document_id=None,
+                    )
+                    continue
+                record_document = resolution["source_document_id"]
+                # Never substitute a revision for a missing one: an absent pin
+                # stays absent and the resolver treats it as unresolved, while
+                # a present pin names the exact evidenced state.
+                pinned_revision = resolution["record_revision"]
+                conflicting_documents: list[str] = []
                 source_spans = []
-                if source_document_id:
-                    from ..provenance_memory import EvidenceSpan
-
-                    for span in record.get("source_spans") or []:
-                        if not isinstance(span, dict):
-                            continue
-                        unit_ids = list(span.get("source_unit_ids") or [])
-                        for key in ("source_unit_id", "block_id"):
-                            if span.get(key):
-                                unit_ids.append(span[key])
-                        source_spans.append(EvidenceSpan(
-                            source_document_id=source_document_id,
-                            source_unit_ids=list(
-                                dict.fromkeys(
-                                    str(value)
-                                    for value in unit_ids
-                                    if str(value).strip()
-                                )
-                            ),
-                            physical_page_start=_optional_int(
-                                _first_present(span.get("pdf_page"), span.get("page"))
-                            ),
-                            physical_page_end=_optional_int(
-                                _first_present(span.get("pdf_page"), span.get("page"))
-                            ),
-                            printed_page_start=span.get("printed_page_label"),
-                            printed_page_end=span.get("printed_page_label"),
-                            character_start=_optional_int(
-                                _first_present(span.get("char_start"), span.get("start"))
-                            ),
-                            character_end=_optional_int(
-                                _first_present(span.get("char_end"), span.get("end"))
-                            ),
-                        ))
-                binding = persist_support_binding(SupportBinding(
+                for span in record.get("source_spans") or []:
+                    if not isinstance(span, dict):
+                        continue
+                    unit_ids = list(span.get("source_unit_ids") or [])
+                    for key in ("source_unit_id", "block_id"):
+                        if span.get(key):
+                            unit_ids.append(span[key])
+                    span_document = str(span.get("source_document_id") or "").strip()
+                    if record_document and span_document and span_document != record_document:
+                        # The span names a different document than its Record.
+                        # Preserve the conflict visibly; never copy the parent
+                        # identity over it (R21, C28).
+                        if span_document not in conflicting_documents:
+                            conflicting_documents.append(span_document)
+                        continue
+                    # A span without its own document inherits the Record's
+                    # document unambiguously; a span with a matching document
+                    # keeps it. The locator contract keeps the coordinate
+                    # system intact (R08).
+                    source_spans.append(EvidenceSpan(
+                        source_document_id=span_document or (record_document or ""),
+                        source_unit_ids=list(
+                            dict.fromkeys(
+                                str(value)
+                                for value in unit_ids
+                                if str(value).strip()
+                            )
+                        ),
+                        **locator_fields(span),
+                    ))
+                if conflicting_documents:
+                    disposition(
+                        evidence_id,
+                        status="conflict",
+                        reason="cross_document_span",
+                        record_id=resolution["record_id"],
+                        record_revision=pinned_revision,
+                        source_document_id=record_document,
+                        conflicting_source_document_ids=conflicting_documents,
+                    )
+                    continue
+                bindings.append(SupportBinding(
                     claim_id=claim.claim_id,
                     owner=owner,
-                    record_id=str(record["record_id"]),
-                    record_revision=int(record.get("record_revision") or 1),
-                    source_document_id=source_document_id or None,
+                    record_id=str(resolution["record_id"]),
+                    record_revision=pinned_revision,
+                    source_document_id=record_document,
                     source_spans=source_spans,
+                    # The intended relation of a plain citation marker under
+                    # the declared grammar. This records the generator's
+                    # intent, not validation: the claim's validation status
+                    # stays unvalidated until a human decides, and reuse
+                    # eligibility requires re-resolution (R22).
                     relation="supports",
+                    relation_basis=f"marker-grammar:{MARKER_GRAMMAR_VERSION}",
                     citation={
                         "inline": item.get("inline_citation"),
                         "full": item.get("full_citation"),
                         "evidence_marker": evidence_id,
                     },
                 ))
-                bindings.append(binding.model_dump(mode="json"))
-        return {"claims": claims, "support_bindings": bindings}
+                if record_document is None:
+                    reason = "missing_source_document"
+                elif pinned_revision is None:
+                    reason = "absent_record_revision"
+                else:
+                    reason = None
+                disposition(
+                    evidence_id,
+                    status="bound",
+                    record_id=resolution["record_id"],
+                    record_revision=pinned_revision,
+                    source_document_id=record_document,
+                    advisory=record_document is None or pinned_revision is None,
+                    reason=reason,
+                )
+
+        for occurrence in unresolved_markers:
+            for evidence_id in occurrence.ids:
+                if evidence_id in dispositions:
+                    continue
+                item = evidence_by_id.get(evidence_id)
+                record = item.get("record") if isinstance(item, dict) else {}
+                resolution = resolve_evidence_source(record) if isinstance(item, dict) else None
+                disposition(
+                    evidence_id,
+                    status="unresolved",
+                    reason="no_claim_attachment",
+                    record_id=resolution["record_id"] if resolution else None,
+                    record_revision=resolution["record_revision"] if resolution else None,
+                    source_document_id=resolution["source_document_id"] if resolution else None,
+                )
+
+        # Claims and their bindings are one scholarly fact: they persist
+        # together, so a failed transaction leaves no claim row without its
+        # bindings and no orphan binding behind (R23).
+        persist_claim_provenance_group(claims, bindings)
+        return {
+            "claims": [claim.model_dump(mode="json") for claim in claims],
+            "support_bindings": [binding.model_dump(mode="json") for binding in bindings],
+            "pin_dispositions": list(dispositions.values()),
+        }
 
     def _acquire_ollama_slot(self, job_id: str) -> CapacityPermit | None:
         with self._lock:
+            # The administrator ceiling governs admission for every Ollama job.
+            # The job's own request can only reduce work within it (R34/D25):
+            # it caps this job's ceiling and is recorded on the job for audit.
             limit = self._ollama_max_concurrent
+            job = self._jobs.get(job_id)
+            requested = ((job or {}).get("scheduling") or {}).get("ollama_request_limit")
+            if isinstance(requested, int) and not isinstance(requested, bool):
+                limit = min(limit, max(1, requested))
 
         def cancelled() -> bool:
             with self._lock:
@@ -662,24 +845,31 @@ class RAGJobManager(PersistentJobStateMixin):
                             f"Saved {cache_info['record_id']} to _response_cache",
                         )
                     except Exception as exc:
-                        cache_error = str(exc)
-                        result.setdefault("warnings", []).append(
-                            f"Response cache write failed: {cache_error}"
+                        # Bounded coded diagnostic (R34): the cache write payload
+                        # carries the prompt, answer, and evidence, so an
+                        # exception excerpt could quote them into the job record.
+                        cache_error = _failure_code_detail(
+                            "response_cache_write_failed", exc
                         )
-                        progress(
-                            "response_cache",
-                            1,
-                            1,
-                            f"Response cache write failed: {cache_error}",
+                        detail = (
+                            f"Response cache write failed [{cache_error}]. The "
+                            "completed answer was not saved to the response cache."
                         )
+                        result.setdefault("warnings", []).append(detail)
+                        progress("response_cache", 1, 1, detail)
 
                     # Durable Research memory is independent of the
-                    # rebuildable response-cache projection.
+                    # rebuildable response-cache projection. The row carries
+                    # both representations of one answer: the response's
+                    # stable record identity and the run that produced it, so
+                    # advisory consumers can deduplicate the same answer no
+                    # matter which representation a channel holds (R29).
                     response_id = str((cache_info or {}).get("record_id") or job_id)
                     try:
                         from ..system_store import system_store
                         system_store.put_response_memory({
                             "response_id": response_id,
+                            "run_id": job_id,
                             "owner": str(self._jobs[job_id].get("owner") or "") or None,
                             "question": str(result.get("prompt") or body.prompt),
                             "answer": str(result.get("answer") or ""),
@@ -694,8 +884,13 @@ class RAGJobManager(PersistentJobStateMixin):
                             reason="completed_research_response",
                         )
                     except Exception as memory_error:
+                        # The memory row carries the question, answer, and
+                        # evidence; the diagnostic stays coded (R34).
                         result.setdefault("warnings", []).append(
-                            f"Response memory persistence failed: {memory_error}"
+                            "Response memory persistence failed "
+                            f"[{_failure_code_detail('response_memory_write_failed', memory_error)}]. "
+                            "The answer is complete, but durable Research memory "
+                            "did not record it."
                         )
                     try:
                         provenance = self._persist_response_provenance(
@@ -706,8 +901,11 @@ class RAGJobManager(PersistentJobStateMixin):
                         )
                         result["claim_provenance"] = provenance
                     except Exception as provenance_error:
+                        # Claims quote the answer text; the diagnostic stays coded (R34).
                         result.setdefault("warnings", []).append(
-                            f"Claim provenance persistence failed: {provenance_error}"
+                            "Claim provenance persistence failed "
+                            f"[{_failure_code_detail('claim_provenance_write_failed', provenance_error)}]. "
+                            "The answer's claims and support bindings were not recorded."
                         )
 
                 auto_grade_result = None
@@ -758,7 +956,11 @@ class RAGJobManager(PersistentJobStateMixin):
                                 raise
                             except Exception as grade_exc:
                                 failure = error_details(grade_exc)
-                                message_lc = str(failure.get("message") or "").casefold()
+                                # Retry classification reads the raw provider
+                                # text in-process only; the coded failure shape
+                                # never carries it, and it never rides the job
+                                # record (R34).
+                                message_lc = raw_error_text(grade_exc).casefold()
                                 transient = (
                                     failure.get("http_status") in {408, 425, 429, 500, 502, 503, 504}
                                     or "provider_error" in message_lc
@@ -794,10 +996,15 @@ class RAGJobManager(PersistentJobStateMixin):
                         result["auto_grade_model"] = grade_model
                         result["auto_grade_response_cache"] = grade_payload.get("response_cache")
                         if grade_payload.get("response_cache_error"):
-                            result["auto_grade_response_cache_error"] = grade_payload["response_cache_error"]
+                            # The grading payload quotes the question and answer,
+                            # and the grading tool reports its cache failure as a
+                            # raw excerpt; that text never rides this surface
+                            # (R34). The bounded code stays on the result.
+                            result["auto_grade_response_cache_error"] = "auto_grade_cache_write_failed"
                             result.setdefault("warnings", []).append(
-                                "Auto-grade completed, but saving the grade to the response cache failed: "
-                                + str(grade_payload["response_cache_error"])
+                                "Auto-grade completed, but saving the grade to the response cache failed "
+                                "[auto_grade_cache_write_failed]. The grade is complete; the cached "
+                                "copy was not saved."
                             )
                         result.setdefault("stages", []).append({
                             "name": "auto_grade",
@@ -832,7 +1039,14 @@ class RAGJobManager(PersistentJobStateMixin):
                             "The Research answer is complete; retry grading from the Response Library."
                         )
                         result["auto_grade_error"] = auto_grade_error
-                        result["auto_gradeerror_details"] = failure
+                        # A provider error can quote request content, so the
+                        # stored diagnostic is bounded and coded (R34): the raw
+                        # message and response excerpt stay out of the result.
+                        result["auto_gradeerror_details"] = {
+                            "code": "auto_grade_provider_failed",
+                            "exception_type": type(exc).__name__,
+                            "http_status": failure.get("http_status"),
+                        }
                         result.setdefault("stages", []).append({
                             "name": "auto_grade",
                             "seconds": time.perf_counter() - auto_grade_started,
@@ -870,8 +1084,12 @@ class RAGJobManager(PersistentJobStateMixin):
                     # Telemetry is important but must never destroy a completed
                     # scholarly answer. Surface the failure on the run so an
                     # administrator can repair observability independently.
+                    # The diagnostic stays coded (R34): the trace payload can
+                    # quote run content, never the exception's own text.
                     result.setdefault("warnings", []).append(
-                        f"Pipeline trace persistence failed: {trace_error}"
+                        "Pipeline trace persistence failed "
+                        f"[{_failure_code_detail('pipeline_trace_write_failed', trace_error)}]. "
+                        "The run's operational trace was not recorded."
                     )
 
                 with self._lock:
@@ -940,8 +1158,15 @@ class RAGJobManager(PersistentJobStateMixin):
                 provider_permit.release()
             with self._lock:
                 self._threads.pop(job_id, None)
-                finished = self._copy(self._jobs[job_id], include_result=False)
-            research_threads.sync_turn_from_job(finished)
+                record = self._jobs[job_id]
+                finished = self._copy(record, include_result=False)
+                # The bounded delivery copy excludes the result, but the turn
+                # mirror still needs the run's standalone retrieval query.
+                # Carry it explicitly rather than widening the delivery.
+                contextualized_query = (
+                    (record.get("result") or {}).get("query_metadata") or {}
+                ).get("prompt_query")
+            research_threads.sync_turn_from_job(finished, contextualized_query=contextualized_query)
             self._persist_job(job_id)
 
     def list(self) -> JobPayloadList:

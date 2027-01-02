@@ -38,6 +38,63 @@ system_data = SystemDataService(
     }
 )
 
+# Top-level fields each keyed mutation accepts. Unknown fields are rejected
+# instead of ignored so a typo cannot silently narrow what the caller thinks
+# it is changing.
+_UPDATE_FIELDS = frozenset({"key", "values"})
+_DELETE_FIELDS = frozenset({"key"})
+
+
+def _reject_unknown_fields(body: dict[str, Any], allowed: frozenset[str], *, operation: str) -> None:
+    unknown = sorted(str(field) for field in body if field not in allowed)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"System Data {operation} accepts only "
+                f"{', '.join(sorted(allowed))}; unknown field(s): {', '.join(unknown)}."
+            ),
+        )
+
+
+def _supplied_object_field(
+    body: dict[str, Any],
+    name: str,
+    *,
+    operation: str,
+) -> dict[str, Any]:
+    """Return a present, non-null, non-empty object field from a mutation body.
+
+    Supplied-field semantics: a missing field, an explicit null, and a value
+    of the wrong shape are three different failures and each gets its own
+    diagnostic. Null is never treated as omission.
+    """
+    if name not in body:
+        raise HTTPException(
+            status_code=422,
+            detail=f"System Data {operation} requires a '{name}' object.",
+        )
+    value = body[name]
+    if value is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"System Data {operation} cannot set '{name}' to null; "
+                f"send the '{name}' object instead."
+            ),
+        )
+    if not isinstance(value, dict):
+        raise HTTPException(
+            status_code=422,
+            detail=f"System Data {operation} requires '{name}' to be an object.",
+        )
+    if not value:
+        raise HTTPException(
+            status_code=422,
+            detail=f"System Data {operation} requires '{name}' to contain at least one entry.",
+        )
+    return value
+
 
 @router.delete("/api/system/data/response-cache-records")
 def clear_system_response_cache(request: Request) -> dict[str, Any]:
@@ -139,14 +196,17 @@ def update_system_data_row(
     body: dict[str, Any],
     request: Request,
 ) -> dict[str, Any]:
+    """Sparse row update: 'key' selects the row and 'values' the new column values.
+
+    Supplied-field semantics: both fields are required objects; only those two
+    top-level fields are accepted; an explicit null is rejected rather than
+    read as an omission. Whether the table may change at all is decided
+    separately by the System Data mutation policy.
+    """
     require_admin(request)
-    key = body.get("key")
-    values = body.get("values")
-    if not isinstance(key, dict) or not isinstance(values, dict):
-        raise HTTPException(
-            status_code=422,
-            detail="System Data updates require key and values objects.",
-        )
+    _reject_unknown_fields(body, _UPDATE_FIELDS, operation="update")
+    key = _supplied_object_field(body, "key", operation="update")
+    values = _supplied_object_field(body, "values", operation="update")
     try:
         return system_data.update(database, table, key, values)
     except PermissionError as exc:
@@ -162,13 +222,14 @@ def delete_system_data_row(
     body: dict[str, Any],
     request: Request,
 ) -> dict[str, Any]:
+    """Delete rows by primary key; 'key' is the only accepted top-level field.
+
+    Supplied-field semantics: the key object is required, must not be null,
+    and unknown top-level fields are rejected.
+    """
     require_admin(request)
-    key = body.get("key")
-    if not isinstance(key, dict):
-        raise HTTPException(
-            status_code=422,
-            detail="System Data deletes require a key object.",
-        )
+    _reject_unknown_fields(body, _DELETE_FIELDS, operation="delete")
+    key = _supplied_object_field(body, "key", operation="delete")
     try:
         return system_data.delete(database, table, key)
     except PermissionError as exc:

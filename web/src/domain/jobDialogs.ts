@@ -235,6 +235,17 @@ export function createJobDialogs(deps: Deps) {
     }
 
     const active = ["queued", "running", "cancelling"].includes(job.status);
+    // A failed job carries the bounded coded contract. Render its parts as
+    // facts so the operator sees the code, exception type, and HTTP status
+    // without any raw payload content (the raw text stays server-side).
+    const errorFacts: Any[] =
+      job.error_code || job.fatal_error
+        ? [
+            [tr("operations.fact.error_code"), job.error_code || job.fatal_error],
+            [tr("operations.fact.exception_type"), job.error_exception_type],
+            [tr("operations.fact.http_status"), job.http_status],
+          ]
+        : [];
     const reviewable =
       job.type === "llm" && (job.pending_result_count ?? (job.results || []).length) > 0;
     const openable =
@@ -263,6 +274,7 @@ export function createJobDialogs(deps: Deps) {
           [tr("operations.fact.model"), job.model],
           [tr("operations.fact.progress"), `${job.completed}/${job.total}`],
           [tr("operations.fact.failed"), job.failed || 0],
+          ...errorFacts,
           [tr("operations.fact.started"), when(job.started_at)],
           [tr("operations.fact.finished"), when(job.finished_at)],
           [tr("operations.fact.cancel_requested"), when(job.cancel_requested_at)],

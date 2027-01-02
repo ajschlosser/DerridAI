@@ -17,11 +17,7 @@
 """The displayed app version can include the git commit that built this process."""
 from __future__ import annotations
 
-import sys
 from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 
 from app.config import app_version_label, resolve_git_commit
 

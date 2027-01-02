@@ -77,6 +77,41 @@ function statusBadge(item: RecordResearchClaim) {
     return { label: i18n.t("pdf_corpus.research_claim_stale"), tone: "warning" as const };
   return { label: i18n.t("pdf_corpus.research_claim_unresolved"), tone: "neutral" as const };
 }
+
+// The quotation check is a separate question from locator resolution (cELF
+// remediation R25): whether the quoted words match the bound source. A known
+// failure is always stated; a match is the only eligible check shown as
+// verified; an unchecked quotation stays silent rather than implying a match.
+function quotationBadge(item: RecordResearchClaim) {
+  if (item.quotation_status === "matched")
+    return { label: i18n.t("pdf_corpus.research_claim_quote_matched"), tone: "success" as const };
+  if (item.quotation_status === "failed")
+    return { label: i18n.t("pdf_corpus.research_claim_quote_failed"), tone: "warning" as const };
+  if (item.quotation_status === "indeterminate")
+    return {
+      label: i18n.t("pdf_corpus.research_claim_quote_indeterminate"),
+      tone: "neutral" as const,
+    };
+  return null;
+}
+
+// A revision contradiction renders in the UI's locale from the structured
+// facts (W8b deferral): the backend's English prose stays in the payload for
+// API consumers, but a fr-CA reviewer must never be shown English. An
+// unrecognised kind with a warning present still renders the generic
+// statement rather than dropping it.
+function revisionWarningText(item: RecordResearchClaim) {
+  if (item.revision_warning_kind === "moved")
+    return i18n.tf("pdf_corpus.research_claim_revision_moved", {
+      pinned: item.record_revision ?? "—",
+      current: item.current_record_revision ?? "—",
+    });
+  if (item.revision_warning_kind === "undeclared")
+    return i18n.tf("pdf_corpus.research_claim_revision_undeclared", {
+      pinned: item.record_revision ?? "—",
+    });
+  return i18n.t("pdf_corpus.research_claim_revision_unconfirmed");
+}
 </script>
 
 <template>
@@ -103,11 +138,19 @@ function statusBadge(item: RecordResearchClaim) {
         <li v-for="item in items" :key="`${item.claim_id}:${item.record_revision}`">
           <div class="record-research-claims-head">
             <UiStatusBadge :label="statusBadge(item).label" :tone="statusBadge(item).tone" />
+            <UiStatusBadge
+              v-if="quotationBadge(item)"
+              :label="quotationBadge(item)!.label"
+              :tone="quotationBadge(item)!.tone"
+            />
             <span v-if="item.relation" class="record-research-claims-meta">{{
               item.relation
             }}</span>
           </div>
           <p class="record-research-claims-text">{{ item.claim_text }}</p>
+          <p v-if="item.revision_warning" class="record-research-claims-warning">
+            {{ revisionWarningText(item) }}
+          </p>
           <p class="record-research-claims-meta">
             <span v-if="item.citation.inline">{{ item.citation.inline }} · </span>
             {{
@@ -166,6 +209,16 @@ function statusBadge(item: RecordResearchClaim) {
 .record-research-claims-text {
   margin: 0;
   font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+.record-research-claims-warning {
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--tone-warn-border);
+  border-radius: var(--radius-card);
+  background: var(--tone-warn-bg);
+  color: var(--tone-warn-fg);
+  font-size: 0.75rem;
   overflow-wrap: anywhere;
 }
 </style>

@@ -223,6 +223,14 @@ function gradeOverall(entry: Record<string, unknown>) {
   if (raw && typeof raw === "object") return (raw as Record<string, unknown>).score ?? "—";
   return raw ?? "—";
 }
+// The retained grading packet is machine data: the view shows that it exists
+// and cites its contract version, never reconstructing or re-rendering it.
+function gradePacketContract(entry: Record<string, unknown>): string {
+  const packet = entry.packet;
+  if (!packet || typeof packet !== "object") return "";
+  const contract = (packet as Record<string, unknown>).contract;
+  return typeof contract === "string" ? contract : "";
+}
 function formatMetaValue(value: unknown) {
   if (Array.isArray(value)) return value.map((item) => String(item)).join(", ");
   if (typeof value === "boolean") return value ? i18n.t("research.on") : i18n.t("research.off");
@@ -627,6 +635,14 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer));
                     ></small
                   ></span
                 ><strong>{{ gradeOverall(entry) }}<small>/10</small></strong>
+                <p v-if="entry.identity_relation === 'same'" class="response-faq-grade-selfgrade">
+                  <b>{{ i18n.t("jobs.tool.same_model_title") }}</b>
+                  {{ i18n.t("jobs.tool.same_model_help") }}
+                </p>
+                <p v-if="gradePacketContract(entry)" class="response-faq-grade-packet">
+                  {{ i18n.t("faq.grade_packet_retained") }}
+                  <code>{{ gradePacketContract(entry) }}</code>
+                </p>
                 <details class="response-faq-grade-output">
                   <summary>{{ i18n.t("faq.full_grade_output") }}</summary>
                   <EvaluationReport :report="entry.result || entry" />
@@ -931,6 +947,23 @@ onBeforeUnmount(() => window.clearTimeout(searchTimer));
 .response-faq-grades article > strong small {
   font-size: 0.8125rem;
   color: var(--muted);
+}
+.response-faq-grade-selfgrade {
+  grid-column: 1/-1;
+  margin: 0;
+  color: var(--warning);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.response-faq-grade-packet {
+  grid-column: 1/-1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.response-faq-grade-packet code {
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
 }
 .response-faq-grade-output {
   grid-column: 1/-1;

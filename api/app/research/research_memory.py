@@ -335,6 +335,11 @@ def select_prior_responses(
     items = [
         {
             "response_id": str(row.get("response_id") or ""),
+            # The producing run's identity travels with the saved response so
+            # advisory consumers can recognise one answer under either of its
+            # two representations (R29). Older rows predate the field and
+            # honestly carry none.
+            "run_id": str(row.get("run_id") or "") or None,
             "question": str(row.get("question") or ""),
             "answer": str(row.get("answer") or ""),
             "similarity": similarity,
@@ -355,28 +360,77 @@ def select_prior_responses(
         "observations": observations,
     }
 
-def _evidence_records(evidence: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
-    out: dict[str, dict[str, Any]] = {}
+def _evidence_records(evidence: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Index evidence by ``(source document, Record ID)``.
+
+    A bare Record ID is not a logical identity across documents: legacy or
+    foreign data can reuse one key under two sources. Keeping the document
+    scope beside the key lets support resolution match each citation to its
+    own document's evidence instead of the first row that happens to share
+    the identifier.
+    """
+    out: dict[tuple[str, str], dict[str, Any]] = {}
     for item in evidence or []:
         record = item.get("record") if isinstance(item.get("record"), dict) else {}
         record_id = str(record.get("record_id") or "")
-        if record_id and record_id not in out:
-            out[record_id] = {"evidence_id": item.get("evidence_id"), "record_revision": record.get("record_revision")}
+        scope = str(record.get("source_document_id") or "")
+        if record_id and (scope, record_id) not in out:
+            out[(scope, record_id)] = {"evidence_id": item.get("evidence_id"), "record_revision": record.get("record_revision")}
     return out
 
 
-def _support_status(support: dict[str, Any], in_evidence: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _support_status(support: dict[str, Any], in_evidence: dict[tuple[str, str], dict[str, Any]]) -> dict[str, Any]:
     """Where a validated claim's cited Record stands relative to this run's evidence."""
-    current = in_evidence.get(str(support.get("record_id") or ""))
+    record_id = str(support.get("record_id") or "")
+    scope = str(support.get("source_document_id") or "")
+    if scope:
+        current = in_evidence.get((scope, record_id))
+    else:
+        # Without a declared document scope the bare key is ambiguous as soon
+        # as more than one source document claims it. Never silently borrow
+        # one document's evidence; report the support as absent instead.
+        matching = [
+            value for (key_scope, key_id), value in in_evidence.items()
+            if key_id == record_id
+        ]
+        distinct_scopes = {
+            key_scope for (key_scope, key_id) in in_evidence if key_id == record_id
+        }
+        current = matching[0] if len(distinct_scopes) == 1 else None
     if current is None:
-        return {**support, "evidence_id": None, "status": "not_in_current_evidence"}
+        return {**support, "evidence_id": None, "status": "not_in_current_evidence",
+                "reuse": _reuse_guidance(support)}
     bound, now = support.get("record_revision"), current.get("record_revision")
     revised = bound is not None and now is not None and int(bound) != int(now)
     return {
         **support,
         "evidence_id": current.get("evidence_id"),
         "status": "revised_since_validation" if revised else "in_current_evidence",
+        "reuse": _reuse_guidance(support),
     }
+
+
+def _reuse_guidance(support: dict[str, Any]) -> str:
+    """Whether this support may steer a new answer as current precedent.
+
+    The four questions stay distinct (cELF remediation R22/R25): whether the
+    locator re-resolves against current state (``currency``), whether the
+    quoted words match the bound source (``quotation_status``), what the
+    reviewer decided (the claim row's own judgment), and eligibility — derived
+    here, never inherited from a citation tag or a stored decision alone. A
+    failed quotation check or contradicted currency blocks silent reuse;
+    support that cannot be checked against any authoritative state is reported
+    as not confirmed current rather than silently treated as current.
+    """
+    quotation = str(support.get("quotation_status") or "")
+    currency = str(support.get("currency") or "")
+    if quotation == "failed":
+        return "do_not_reuse"
+    if currency in ("stale", "rejected"):
+        return "do_not_reuse"
+    if currency in ("unresolved", "unverified"):
+        return "not_confirmed_current"
+    return "eligible"
 
 
 def select_prior_claims(
@@ -542,6 +596,15 @@ _SUPPORT_NOTES = {
     "not_in_current_evidence": "cited Record is not in current EVIDENCE; this support cannot be cited in this answer",
 }
 
+# Quotation outcomes worth stating in the steering note (cELF remediation R25):
+# a known failure blocks silent reuse, and an indeterminate check must never be
+# presented as verified. A matched quotation needs no note — silence is not a
+# verification claim either way.
+_QUOTATION_NOTES = {
+    "failed": "the quoted words did not match the bound source text; do not reuse this quotation as support",
+    "indeterminate": "the quotation could not be checked against the bound source text; do not present it as verified",
+}
+
 
 def render_responses(items: list[dict[str, Any]]) -> str:
     return "\n".join(
@@ -559,6 +622,9 @@ def render_claims(items: list[dict[str, Any]]) -> str:
         for support in item.get("support") or []:
             citation = (support.get("citation") or {}).get("inline") or support.get("record_id")
             note = _SUPPORT_NOTES[support["status"]].format(evidence_id=support.get("evidence_id"))
+            quotation_note = _QUOTATION_NOTES.get(str(support.get("quotation_status") or ""))
+            if quotation_note:
+                note = f"{note}; {quotation_note}"
             lines.append(f"  - {support.get('relation') or 'supports'}: {citation} - {note}")
         blocks.append("\n".join(lines))
     return "\n".join(blocks)
@@ -679,10 +745,32 @@ def memory_guidance(
         claims = off
 
     excluded = set(excluded_response_ids)
-    responses["items"] = [item for item in responses["items"] if item["response_id"] not in excluded]
+    # One answer is one advisory item. The same response can reach the prompt
+    # through two channels — the thread history (whose items carry the
+    # producing RUN's id) and response memory (whose rows carry the saved
+    # RESPONSE's record id) — and through more than one retrieval route in a
+    # single selection. Deduplicate by either representation of the answer's
+    # stable identity, independently of the evidence packet: two genuinely
+    # distinct answers keep both items even when their text is equal.
+    eligible_items: list[dict[str, Any]] = []
+    seen_identities: set[str] = set()
+    skipped_duplicates = 0
+    for item in responses["items"]:
+        identities = {
+            value
+            for value in (str(item.get("response_id") or ""), str(item.get("run_id") or ""))
+            if value
+        }
+        if identities & excluded or identities & seen_identities:
+            skipped_duplicates += 1
+            continue
+        seen_identities |= identities
+        eligible_items.append(item)
+    responses["items"] = eligible_items
     detail = {
         "owner_scope": owner,
         "thread_response_ids_excluded": list(excluded_response_ids),
+        "duplicate_advisory_items_skipped": skipped_duplicates,
         # Response eligibility remains an application quality rule, not a tunable
         # retrieval-pipeline parameter.
         "min_grade": settings.research_memory_min_grade,

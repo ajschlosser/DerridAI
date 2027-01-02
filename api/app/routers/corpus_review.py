@@ -47,6 +47,7 @@ from ..models import (
     PdfCorpusTextTouchupProposalStatus,
     PdfCorpusTextTouchupRequest,
 )
+from ..record_revision import declared_record_revision
 from ..semantic_identity_store import AliasConflict
 from ..system_store import system_store
 from .corpus_common import _resolve_pdf_corpus_provider
@@ -240,7 +241,7 @@ def get_pdf_corpus_record_review_status(build_id: str, record_id: str) -> dict[s
     )
     return {
         "record_id": str(record.get("record_id") or record_id),
-        "record_revision": int(record.get("record_revision") or 1),
+        "record_revision": declared_record_revision(record, operation="the review projection"),
         "review_disposition": disposition,
         "accepted": disposition == "accepted",
         "rejected": disposition == "rejected",

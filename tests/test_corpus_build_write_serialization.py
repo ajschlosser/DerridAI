@@ -36,16 +36,9 @@ writer into each site's read-write window and require both writers' effects to s
 from __future__ import annotations
 
 import json
-import sys
 import threading
-import types
-from pathlib import Path
 
 import pytest
-
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app.corpus import corpus_build_manager as cbm  # noqa: E402
 from app.corpus import corpus_builder as cb  # noqa: E402
 from app.corpus.corpus_pipeline import BuildScope  # noqa: E402

@@ -140,6 +140,14 @@ def test_hit_skips_the_model_call_but_post_processing_still_runs(monkeypatch, ma
     # The embedded author outranks the model even on a cache hit (§4.6 human authority).
     assert second_manifest["document_author"] == "Embedded author"
     assert second_manifest["document_author_source"] == "pdf_metadata"
+    # Owner ruling D27: the standalone confidence scalar was removed — nothing
+    # consumed it, and a bare 1.0 beside the assertion invites reading it as a
+    # calibration the system never performs. The structured assertion remains
+    # the authoritative record of the deterministic read.
+    assert "document_author_confidence" not in second_manifest
+    assertion = second_manifest["document_author_assertion"]
+    assert assertion["status"] == "deterministic"
+    assert assertion["confidence"] == 1.0
 
 
 def test_filename_is_a_key_input(monkeypatch, manager, traces):

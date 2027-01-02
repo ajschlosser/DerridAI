@@ -14,10 +14,24 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""Sanitization and stage construction shared by pipeline trace adapters."""
+"""Sanitization and stage construction shared by pipeline trace adapters.
+
+Two rules keep a trace free of material that does not belong in operational
+telemetry (cELF remediation R34):
+
+* A value whose KEY looks secret is redacted wholesale.
+* A secret can also travel inside an ordinary string — an error excerpt quoting
+  a request header, a config dump, a diagnostic line. Every string value is
+  therefore scrubbed of secret-style ``name = value`` assignments before it is
+  stored, and generic telemetry values are length-bounded.
+
+Diagnostics that describe a failure are coded at their source (a stable code
+plus the exception's class); raw exception text never enters a trace.
+"""
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -34,6 +48,30 @@ SECRET_TRACE_KEYS = {
     "refresh_token",
 }
 MAX_TRACE_STRING = 500
+
+# The same vocabulary as SECRET_TRACE_KEYS, with the spacing variants a value
+# actually carries ("api-key=...", "AccessToken: ..."). Only an assignment
+# shape is redacted, so prose mentioning a secret never matches.
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b("
+    r"api[_ -]?key|apikey|authorization|password|secret|access[_ -]?token"
+    r"|refresh[_ -]?token|token"
+    r")\b(\s*[:=]\s*)\S+"
+)
+
+
+def _scrub_secret_assignments(text: str) -> str:
+    """Replace the value of every secret-style assignment inside ``text``."""
+
+    return _SECRET_ASSIGNMENT.sub(
+        lambda match: f"{match.group(1)}{match.group(2)}[redacted]", text
+    )
+
+
+def sanitize_trace_text(text: str) -> str:
+    """Scrub secret-style assignments, then bound the length of one string."""
+
+    return _scrub_secret_assignments(text)[:MAX_TRACE_STRING]
 
 
 def parse_trace_datetime(value: Any) -> datetime:
@@ -58,7 +96,7 @@ def sanitize_trace_value(value: Any, *, key: str = "") -> Any:
     if value is None or isinstance(value, (bool, int, float)):
         return value
     if isinstance(value, str):
-        return value[:MAX_TRACE_STRING]
+        return sanitize_trace_text(value)
     if isinstance(value, (list, tuple)):
         return [sanitize_trace_value(item) for item in list(value)[:100]]
     if isinstance(value, dict):
@@ -66,7 +104,7 @@ def sanitize_trace_value(value: Any, *, key: str = "") -> Any:
             str(item_key)[:120]: sanitize_trace_value(item_value, key=str(item_key))
             for item_key, item_value in list(value.items())[:100]
         }
-    return str(value)[:MAX_TRACE_STRING]
+    return sanitize_trace_text(str(value))
 
 
 def trace_stage(
@@ -102,7 +140,9 @@ def trace_stage(
         "provider": provider,
         "model": model,
         "collection": collection,
-        "fallback_reason": fallback_reason,
-        "warnings": [str(item)[:MAX_TRACE_STRING] for item in (warnings or [])],
+        "fallback_reason": (
+            sanitize_trace_text(fallback_reason) if fallback_reason is not None else None
+        ),
+        "warnings": [sanitize_trace_text(str(item)) for item in (warnings or [])],
         "score_summary": sanitize_trace_value(score_summary or {}),
     })

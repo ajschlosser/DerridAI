@@ -94,7 +94,7 @@ FastAPI and the CLI are transport adapters. Neither owns the corpus algorithm.
 
 The binary must not evolve a second configuration language that shadows Pipeline
 Studio. The synchronization and compatibility rules are defined in
-[PIPELINE_CONFIGURATION_CONTRACT.md](PIPELINE_CONFIGURATION_CONTRACT.md).
+[PIPELINE_CONFIGURATION_CONTRACT.md](../PIPELINE_CONFIGURATION_CONTRACT.md).
 
 The existing backend pipeline system is the authority:
 
@@ -106,11 +106,14 @@ The existing backend pipeline system is the authority:
 - `PipelineConfigOverrideSet` owns bounded per-definition configuration
   overrides.
 
-The current `CorpusProcessingConfig` remains a transitional run envelope for
+The current run envelope (`CorpusRunConfigV2` in `corpus_run_config.py`) covers
 source ingestion, metadata/schema selection, provider credentials, review policy,
-and publication settings. Execution-affecting settings that correspond to pipeline
-stages must progressively move into canonical pipeline definitions/overrides rather
-than being duplicated in CLI-only Pydantic fields.
+and publication settings. The former v1 `CorpusProcessingConfig` transitional
+bridge was removed by owner ruling D22: the v2 envelope is the only accepted
+contract, and unsupported documents are rejected clearly with their files
+preserved. Execution-affecting settings that correspond to pipeline stages must
+progressively move into canonical pipeline definitions/overrides rather than
+being duplicated in CLI-only Pydantic fields.
 
 Native releases are frozen capability catalogs. A binary must validate an imported
 pipeline definition against the strategy IDs/versions compiled into that binary

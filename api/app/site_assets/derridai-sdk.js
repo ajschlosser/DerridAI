@@ -85,30 +85,80 @@ var DerridAI = (function(exports) {
       return imported;
     }
   }
-  function firstPrintedPage(record) {
-    const direct = record.printed_page ?? record.page_start ?? record.page;
-    if (direct != null) return direct;
-    for (const span of record.source_spans ?? []) {
-      if (span.printed_page != null) return span.printed_page;
+  function recorded(value) {
+    return value != null && value !== "";
+  }
+  function firstRecorded(values) {
+    for (const value of values) {
+      if (recorded(value)) return value;
     }
     return void 0;
+  }
+  function spanValue(span, key) {
+    return span[key];
+  }
+  function firstSpanValue(spans, key) {
+    for (const span of spans ?? []) {
+      const value = spanValue(span, key);
+      if (recorded(value)) return value;
+    }
+    return void 0;
+  }
+  function locatorAxes(record) {
+    const spans = record.source_spans;
+    const printedStart = firstRecorded([
+      record.printed_page,
+      firstSpanValue(spans, "printed_page"),
+      firstSpanValue(spans, "printed_page_start"),
+      firstSpanValue(spans, "printed_page_label")
+    ]);
+    const printedEnd = firstRecorded([
+      firstSpanValue(spans, "printed_page_end"),
+      firstSpanValue(spans, "printed_page_label")
+    ]);
+    const physicalStart = firstRecorded([
+      record.page_start,
+      record.page,
+      firstSpanValue(spans, "physical_page"),
+      firstSpanValue(spans, "physical_page_start")
+    ]);
+    const physicalEnd = firstRecorded([record.page_end, firstSpanValue(spans, "physical_page_end")]);
+    let timeStart;
+    let timeEnd;
+    for (const span of spans ?? []) {
+      const start = spanValue(span, "time_start");
+      const end = spanValue(span, "time_end");
+      if (typeof start === "number" && Number.isFinite(start)) {
+        timeStart = start;
+        timeEnd = typeof end === "number" && Number.isFinite(end) ? end : void 0;
+        break;
+      }
+    }
+    return { printedStart, printedEnd, physicalStart, physicalEnd, timeStart, timeEnd };
   }
   function formatCitation(record) {
     const base = String(
       record.full_citation || record.citation || record.work || record.record_id || ""
     ).trim();
-    const start = firstPrintedPage(record);
-    const end = record.page_end;
+    const axes = locatorAxes(record);
+    const start = axes.printedStart ?? axes.physicalStart;
+    const end = axes.printedStart != null ? axes.printedEnd : axes.physicalEnd;
     let plain = base;
     if (start != null && !/\bp{1,2}\.\s*\d/i.test(base)) {
       plain = end != null && String(end) !== String(start) ? `${base}, pp. ${start}–${end}` : `${base}, p. ${start}`;
     }
+    const kind = axes.printedStart != null ? "printed" : axes.physicalStart != null ? "physical" : axes.timeStart != null ? "time" : void 0;
     return {
       plain,
       locator: {
         recordId: String(record.record_id),
-        printedPageStart: start,
-        printedPageEnd: end
+        ...kind ? { kind } : {},
+        ...axes.printedStart != null ? { printedPageStart: axes.printedStart } : {},
+        ...axes.printedEnd != null ? { printedPageEnd: axes.printedEnd } : {},
+        ...axes.physicalStart != null ? { physicalPageStart: axes.physicalStart } : {},
+        ...axes.physicalEnd != null ? { physicalPageEnd: axes.physicalEnd } : {},
+        ...axes.timeStart != null ? { timeStart: axes.timeStart } : {},
+        ...axes.timeEnd != null ? { timeEnd: axes.timeEnd } : {}
       }
     };
   }

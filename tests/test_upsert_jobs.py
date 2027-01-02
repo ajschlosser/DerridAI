@@ -39,8 +39,6 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 from app.jobs import job_state
 from app.jobs.job_upsert import UpsertJobManager
 from app.models import UpsertJobCreate

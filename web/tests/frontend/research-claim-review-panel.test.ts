@@ -156,4 +156,38 @@ describe("ResearchClaimReviewPanel", () => {
     expect(wrapper.text()).toContain("Validated");
     expect(wrapper.text()).toContain("reviewer");
   });
+
+  it("surfaces a refused validation and keeps the prior status (R22)", async () => {
+    // The server re-resolves the bindings before recording a decision: a claim
+    // whose support is contradicted by the current source state is refused.
+    // The refusal is stated, and the claim keeps its previous status — the
+    // resolver never silently rewrites the reviewer's judgment either way.
+    claimsApi.setValidation.mockRejectedValue(
+      new Error(
+        "A claim cannot be validated while every support binding is contradicted " +
+          "by the current source state or its quotation check failed.",
+      ),
+    );
+
+    const wrapper = mount(ResearchClaimReviewPanel, {
+      props: {
+        provenance: supportedProvenance(),
+        evidence: [{ evidence_id: "E1", record: { record_id: "r1", record_revision: 2 } }],
+      },
+    });
+    await flushPromises();
+
+    const validate = wrapper
+      .findAll("button")
+      .find((button) => button.text().includes("Validate claim"));
+    expect(validate).toBeTruthy();
+    await validate!.trigger("click");
+    await flushPromises();
+
+    expect(claimsApi.setValidation).toHaveBeenCalled();
+    const alert = wrapper.get("[role=alert]");
+    expect(alert.text()).toContain("contradicted");
+    // The claim card still shows the unvalidated decision: nothing was rewritten.
+    expect(wrapper.text()).toContain("Not yet audited");
+  });
 });

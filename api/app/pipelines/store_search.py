@@ -30,6 +30,12 @@ an edge routes to it:
 
 Permission checks, researcher text limits, and collection visibility stay in
 the route. Pipelines tune retrieval; they never decide who may see what.
+
+Failure diagnostics are bounded and coded (cELF remediation R34): a failed or
+unavailable stage is recorded in the trace with its failure class and the
+exception's type, never the exception's own text, because a store error can
+quote the query, stored documents, or carried credentials. The original error
+still drives graph routing and the no-edge re-raise.
 """
 
 from __future__ import annotations
@@ -118,10 +124,16 @@ class StoreSearchExecution:
 
 
 class _StageFailure(Exception):
-    def __init__(self, status: str, error: Exception) -> None:
+    def __init__(self, status: str, error: Exception, *, reason_code: str | None = None) -> None:
         super().__init__(str(error))
         self.status = status
         self.error = error
+        # Bounded coded diagnostic for the trace (cELF remediation R34): a store
+        # exception's own text can quote the query, stored documents, or carried
+        # credentials, so the trace records the failure class and the exception
+        # type — never the message. The original error still travels on the
+        # attribute for the no-edge re-raise path.
+        self.reason_code = reason_code or f"stage_{status}:{type(error).__name__}"
 
 
 def compile_store_search_pipeline(pipeline: PipelineDefinition) -> StoreSearchPlan:
@@ -277,7 +289,11 @@ class _Runner:
             if strategy == _LEXICAL:
                 depth = _candidate_depth(stage, self.plan, self.request)
                 if not self.request.query.strip() or not self.store._lexical_tokens(self.request.query):
-                    raise _StageFailure("unavailable", ValueError("The query has no lexical terms."))
+                    raise _StageFailure(
+                        "unavailable",
+                        ValueError("The query has no lexical terms."),
+                        reason_code="empty_lexical_query",
+                    )
                 rows = self.store.lexical_search(self.request.store, self.request.query, depth, self.request.where)
                 return rows, {"parameters": {"fetch_k": depth}}
             if strategy == _KEYWORD:
@@ -427,7 +443,9 @@ def execute_store_search(
         status, fallback_reason = "completed", None
         begun, ended, output, observation, failed = attempts.get(stage_id) or _attempt(stage, received)
         if failed is not None:
-            status, output, fallback_reason = failed.status, None, str(failed.error)[:300]
+            # The trace carries the bounded coded diagnostic, never the store
+            # exception's text (R34); the original error still routes the graph.
+            status, output, fallback_reason = failed.status, None, failed.reason_code
             edge = getattr(stage, _FALLBACK_EDGE[status])
             if edge is None:
                 raise failed.error from None

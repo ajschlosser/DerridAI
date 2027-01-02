@@ -36,6 +36,8 @@ SPEC = ROOT / "SPECIFICATION.md"
 REQ_DIR = ROOT / "docs" / "requirements"
 INDEX = REQ_DIR / "README.md"
 MATRIX = REQ_DIR / "TRACEABILITY_MATRIX.md"
+README = ROOT / "README.md"
+CONFORMANCE_REPORTING_DOC = ROOT / "docs" / "CONFORMANCE_REPORTING.md"
 
 REQUIREMENT_ROW = re.compile(r"^\|\s+\*\*(PRD-[A-Z0-9]+-\d+)\*\*\s+\|")
 GLOBAL_ID = re.compile(r"PRD-G-\d+")
@@ -178,4 +180,23 @@ def test_celf_requirement_key_links_resolve() -> None:
 
     assert unknown == [], f"Unknown cELF requirement key(s): {unknown}"
     assert unlinked == [], f"Unlinked exact cELF requirement key(s): {unlinked}"
+
+
+def test_conformance_reporting_doc_is_reachable_and_cites_the_specification() -> None:
+    """The conformance reporting surface must be linked from the README and resolve.
+
+    Conformance labels are claims readers and release reviewers rely on; the
+    document that explains how they stay within their evidence must be
+    discoverable from the README, and it must point at the normative
+    specification rather than restating it.
+    """
+    readme = README.read_text(encoding="utf-8")
+    assert "](docs/CONFORMANCE_REPORTING.md)" in readme, (
+        "README.md must link the conformance reporting document"
+    )
+    assert CONFORMANCE_REPORTING_DOC.is_file(), "docs/CONFORMANCE_REPORTING.md is missing"
+    doc = CONFORMANCE_REPORTING_DOC.read_text(encoding="utf-8")
+    assert "../SPECIFICATION.md" in doc, (
+        "The conformance reporting document must cite the normative specification"
+    )
 

@@ -1,23 +1,46 @@
-DerridAI WCAG 2.2 AA deferred TODOs
-October 2026 engineering sweep
+<!--
+This file is part of DerridAI, a cELF-compliant research workspace
+Copyright © 2026  Aaron John Schlosser, PhD
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+-->
+
+# WCAG 2.2 AA deferred TODOs
+
+Status: active tracker (October 2026 engineering sweep; converted from the
+original plain-text list, wording unchanged).
 
 This list intentionally contains the larger/manual work deferred from the
 low-impact WCAG sweep. Do not claim complete WCAG 2.2 AA conformance until
 these items are closed or an applicable WCAG exception is documented.
 
-P1 — 2.5.7 Dragging Movements
+## P1 — 2.5.7 Dragging Movements
+
 - Add a non-drag way to create document layout regions in
   DocumentStructureConfigurator.vue and DocumentLayoutRegionLayer.vue.
 - Existing regions already support keyboard move/resize; creation still
   depends on drag-to-draw.
 
-P1 — 2.4.11 Focus Not Obscured (Minimum)
+## P1 — 2.4.11 Focus Not Obscured (Minimum)
+
 - Run route-complete keyboard traversal with the operation dock, sticky bars,
   drawers, Focus Review, and dialogs open.
 - Verify focused controls are never fully hidden by overlays or viewport edges.
 - Add browser regression tests for failures found.
 
-P1 — 1.4.10 Reflow / 1.4.12 Text Spacing
+## P1 — 1.4.10 Reflow / 1.4.12 Text Spacing
+
 - Test every substantive route at 320 CSS px equivalent width.
 - Apply WCAG text-spacing overrides:
   line height 1.5;
@@ -26,36 +49,43 @@ P1 — 1.4.10 Reflow / 1.4.12 Text Spacing
   word spacing 0.16em.
 - Fix clipping and overlap found.
 
-P1 — 2.5.8 Target Size (Minimum)
+## P1 — 2.5.8 Target Size (Minimum)
+
 - Add rendered-hitbox coverage for relation maps, semantic maps, custom SVG
   targets, and bespoke compact controls.
 - Provide a 24x24 CSS-pixel target, satisfy the spacing exception, or document
   the applicable exception.
 
-P2 — 1.4.11 Non-text Contrast
+## P2 — 1.4.11 Non-text Contrast
+
 - Complete a forced-colors/high-contrast pass on custom graph boundaries,
   selection states, status marks, and focus indicators.
 
-P2 — 3.3.7 Redundant Entry
+## P2 — 3.3.7 Redundant Entry
+
 - Review multi-step Corpus Builder, capture/import, and administrative
   workflows for repeated data entry.
 - Reuse previously supplied values unless re-entry is essential,
   security-sensitive, or used to confirm data.
 
-P2 — 3.3.8 Accessible Authentication (Minimum)
+## P2 — 3.3.8 Accessible Authentication (Minimum)
+
 - Verify password-manager fill, paste, and browser autofill in AuthScreen.vue.
 - Verify any deployment-specific MFA or identity-provider flow.
 
-P2 — 3.2.6 Consistent Help
+## P2 — 3.2.6 Consistent Help
+
 - Verify Help access remains in a consistent relative location across routes,
   modal workspaces, and narrow-screen shell states.
 
-P2 — screen-reader behavior
+## P2 — screen-reader behavior
+
 - Complete NVDA plus Firefox/Chrome and VoiceOver plus Safari passes.
 - Verify accessible names, state changes, live-region verbosity, modal
   boundaries, graph navigation, and focus return.
 
-Exit evidence for a 100% claim
+## Exit evidence for a 100% claim
+
 - All configured axe/WCAG 2.2 AA suites pass in light and dark themes.
 - Route-complete keyboard-only traversal passes without traps, unreachable
   actions, or obscured focus.

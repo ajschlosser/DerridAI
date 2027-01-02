@@ -18,14 +18,10 @@
 from __future__ import annotations
 
 import re
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app import operation_events  # noqa: E402
 from app.auth import AuthStore  # noqa: E402
 from app.realtime.broker import EventBroker  # noqa: E402

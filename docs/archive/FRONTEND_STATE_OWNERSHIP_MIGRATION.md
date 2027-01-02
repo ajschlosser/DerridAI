@@ -26,7 +26,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 > notes, and "Two-agent division" section are the historical record of how the delivery happened.
 
 This is the working contract for removing application-wide work from local UI interactions. It complements
-[ARCHITECTURE.md](ARCHITECTURE.md) and the legacy-runtime retirement work rather than replacing either document.
+[ARCHITECTURE.md](../ARCHITECTURE.md) and the legacy-runtime retirement work rather than replacing either document.
 
 The immediate defect is interaction latency: typing, navigation, and other local UI operations can synchronously trigger
 workspace-wide persistence, shell recomputation, corpus scans, URL serialization, or imperative DOM work. The architectural

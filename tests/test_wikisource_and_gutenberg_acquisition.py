@@ -25,15 +25,9 @@ How: stubs the MediaWiki parse call and the Gutenberg HTTP calls; checks the ext
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
 from urllib.parse import urlparse
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.source import source_gutenberg as sg  # noqa: E402
 from app.source import source_wikisource as ws  # noqa: E402
 from app.source.source_text import html_to_text  # noqa: E402

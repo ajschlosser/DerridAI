@@ -26,6 +26,12 @@ from pydantic import BaseModel, Field
 from ..celf_queries import vector_records as vector_queries
 from ..celf_queries.access import AccessContext, AccessDenied, InvalidQuery, NotFound
 from ..chroma_store import StoreAlreadyExistsError
+from ..chroma_writes import (
+    StaleRecordRevisionError,
+    StoreRecordWriteError,
+    store_managed_key_errors,
+    store_record_write_errors,
+)
 from ..config import settings
 from ..content_filter import enforce_researcher_text
 from ..http_auth import request_user, require_admin
@@ -33,6 +39,7 @@ from ..models import (
     BulkUpsert,
     DeriveLanguageStoresRequest,
     EmbeddingPreflightRequest,
+    RecordAuditEntry,
     RecordStatusRequest,
     RecordUpsert,
     SearchRequest,
@@ -58,31 +65,44 @@ router = APIRouter(tags=["stores"])
 
 logger = logging.getLogger(__name__)
 
+# Bounds for the error-response contract. A ValueError escaping a deeper
+# layer can quote stored content, so the client-facing detail is bounded and
+# the raw exception is logged server-side only (the shared job-failure
+# contract's raw-text destination).
+_CLIENT_DETAIL_LIMIT = 400
+_RAW_LOG_DETAIL_LIMIT = 2000
+
 
 class SyncSuppressionRequest(BaseModel):
     record_id: str = Field(min_length=1, max_length=500)
     fingerprint: str = Field(min_length=1, max_length=500)
 
 
-def _stamp_record_activity(record: dict[str, Any], username: str) -> dict[str, Any]:
-    """Attach the initiating user to audit entries that arrived without one.
+def _stamped_audit_entries(
+    entries: list[RecordAuditEntry],
+    username: str,
+    *,
+    label: str,
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Convert typed audit entries, enforcing actor integrity.
 
-    The browser already stamps normal edits. This server-side pass keeps audit
-    provenance intact for direct API clients and older frontends as well.
+    Why: the server owns who performed an edit. A client-supplied
+    ``initiated_by`` that disagrees with the authenticated administrator is a
+    refusal, not a silent rewrite — the entry is dropped, the caller gets a
+    precise error, and nothing is written. An entry without an actor is
+    stamped with the administrator the server authenticated.
     """
-    copy_record = dict(record)
-    updates = copy_record.get("updates")
-    if isinstance(updates, list):
-        stamped = []
-        for update in updates:
-            if isinstance(update, dict):
-                item = dict(update)
-                item.setdefault("initiated_by", username)
-                stamped.append(item)
-            else:
-                stamped.append(update)
-        copy_record["updates"] = stamped
-    return copy_record
+    stamped: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for position, entry in enumerate(entries):
+        if entry.initiated_by is not None and entry.initiated_by != username:
+            errors.append(
+                f"{label}[{position}]: initiated_by cannot attribute an edit to "
+                "another user; omit it so the server stamps the authenticated administrator."
+            )
+            continue
+        stamped.append({**entry.model_dump(), "initiated_by": username})
+    return stamped, errors
 
 
 def _store_error_response(
@@ -111,8 +131,19 @@ def _store_error_response(
         return HTTPException(status_code=404, detail=not_found_detail)
     if store._is_missing_collection_error(exc):
         return HTTPException(status_code=404, detail=not_found_detail)
-    if isinstance(exc, ValueError):
+    if isinstance(exc, StaleRecordRevisionError):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, StoreRecordWriteError):
         return HTTPException(status_code=400, detail=str(exc))
+    if isinstance(exc, ValueError):
+        # The store boundary's validation errors are client-safe by design,
+        # but a ValueError escaping a deeper layer can quote stored content.
+        # Bound what the client sees; the full exception stays in the server
+        # log (the shared job-failure contract's raw-text destination).
+        logger.warning(
+            "Store request validation failed: %s", str(exc)[:_RAW_LOG_DETAIL_LIMIT]
+        )
+        return HTTPException(status_code=400, detail=str(exc)[:_CLIENT_DETAIL_LIMIT])
     logger.exception("Store request failed", exc_info=exc)
     return HTTPException(status_code=500, detail="Internal server error.")
 
@@ -262,15 +293,23 @@ def delete_store_work(store_name: str, work: str) -> dict[str, Any]:
 
 @router.get("/api/response-cache/records")
 def get_response_cache_records(
+    request: Request,
     limit: int = Query(default=50, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
     query: str | None = Query(default=None),
 ) -> dict[str, Any]:
+    # Response Library access (owner ruling D25): administrators browse the
+    # whole library; every other authenticated user sees only the responses
+    # they saved. Records without a recorded owner stay admin-visible —
+    # ownership is never guessed.
+    user = request_user(request)
+    owner = None if user.role == "admin" else user.username
     try:
         return store.get_response_cache_records(
             limit=limit,
             offset=offset,
             query=query,
+            owner=owner,
         )
     except Exception as exc:
         raise _store_error_response(exc) from exc
@@ -378,11 +417,13 @@ def get_record(
 @router.post("/api/stores/{store_name}/records")
 def create_record(store_name: str, body: RecordUpsert, request: Request) -> dict[str, Any]:
     try:
-        user = require_admin(request)
+        require_admin(request)
         record = dict(body.record)
-        if not body.include_updates:
-            record.pop("updates", None)
-        record = _stamp_record_activity(record, user.username)
+        # Audit history is server-managed: a full-record payload never carries it.
+        record.pop("updates", None)
+        errors = store_managed_key_errors(record.keys()) + store_record_write_errors(record)
+        if errors:
+            raise StoreRecordWriteError(errors)
         return store.upsert_with_language_sync(
             store_name,
             [record],
@@ -404,13 +445,11 @@ def patch_record(
 ) -> dict[str, Any]:
     try:
         user = require_admin(request)
-        entries: list[dict[str, Any]] = []
-        for update in body.audit_entries:
-            if not isinstance(update, dict):
-                continue
-            item = dict(update)
-            item.setdefault("initiated_by", user.username)
-            entries.append(item)
+        entries, entry_errors = _stamped_audit_entries(
+            body.audit_entries, user.username, label="audit_entries"
+        )
+        if entry_errors:
+            raise StoreRecordWriteError(entry_errors)
         result = store.patch_existing(
             store_name,
             chroma_id,
@@ -418,6 +457,10 @@ def patch_record(
             audit_entries=entries,
             document_field=body.document_field,
             embedding_field=body.embedding_field,
+            expected_record_revision=body.expected_record_revision,
+            # The edit identity belongs in the audit trail (internal store);
+            # chroma_writes keeps the assertion actor type-only (D08).
+            actor=user.username,
         )
         mirror = store.get_record(store_name, chroma_id, include_updates=False) or {}
         mirror["_chroma_id"] = chroma_id
@@ -448,28 +491,46 @@ def bulk_upsert(store_name: str, body: BulkUpsert, request: Request) -> dict[str
         records: list[dict[str, Any]] = []
         audit_entries_by_id: dict[str, list[dict[str, Any]]] = {}
         replace_updates_by_id: dict[str, list[dict[str, Any]]] = {}
+        errors: list[str] = []
 
-        for item in body.items:
+        for position, item in enumerate(body.items):
+            label = f"items[{position}]"
             record = dict(item.record)
+            # Audit history is server-managed: a full-record payload never carries it.
             record.pop("updates", None)
             if item.chroma_id:
                 record[body.id_field] = item.chroma_id
             raw_id = record.get(body.id_field)
             if raw_id is None or str(raw_id).strip() == "":
-                raise ValueError(f"Bulk upsert item is missing '{body.id_field}'.")
-            storage_id = str(raw_id)
-            chroma_id = f"{body.id_prefix}::{storage_id}" if body.id_prefix else storage_id
-            if item.audit_entries:
-                audit_entries_by_id[chroma_id] = [
-                    {**dict(entry), "initiated_by": entry.get("initiated_by") or user.username}
-                    for entry in item.audit_entries
-                ]
+                errors.append(f"{label}: missing '{body.id_field}'.")
+            errors.extend(
+                f"{label}: {message}"
+                for message in store_managed_key_errors(record.keys())
+                + store_record_write_errors(record)
+            )
+            stamped, entry_errors = _stamped_audit_entries(
+                item.audit_entries, user.username, label=f"{label}.audit_entries"
+            )
+            errors.extend(entry_errors)
+            replacement_errors: list[str] = []
+            stamped_replacement: list[dict[str, Any]] = []
             if item.replace_updates is not None:
-                replace_updates_by_id[chroma_id] = [
-                    {**dict(entry), "initiated_by": entry.get("initiated_by") or user.username}
-                    for entry in item.replace_updates
-                ]
-            records.append(_stamp_record_activity(record, user.username))
+                stamped_replacement, replacement_errors = _stamped_audit_entries(
+                    item.replace_updates, user.username, label=f"{label}.replace_updates"
+                )
+                errors.extend(replacement_errors)
+            records.append(record)
+            if raw_id is not None and str(raw_id).strip():
+                storage_id = str(raw_id)
+                chroma_id = f"{body.id_prefix}::{storage_id}" if body.id_prefix else storage_id
+                if item.audit_entries:
+                    audit_entries_by_id[chroma_id] = stamped
+                if item.replace_updates is not None:
+                    replace_updates_by_id[chroma_id] = stamped_replacement
+        if errors:
+            # One invalid item refuses the whole batch: nothing is written,
+            # mirrored, or indexed when any part of the batch fails validation.
+            raise StoreRecordWriteError(errors)
         return store.upsert_with_language_sync(
             store_name,
             records,

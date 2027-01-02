@@ -25,15 +25,12 @@ How: pure helpers and PdfCorpusBuildManager methods called with small dicts.
 
 import sys
 import types
-from pathlib import Path
 
 try:
     import chromadb  # type: ignore  # noqa: F401
 except ModuleNotFoundError:
     sys.modules['chromadb'] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'api'))
 from app.corpus import corpus_builder as cb
 from app.models import PdfCorpusBuildCreate
 
@@ -54,11 +51,13 @@ def test_pre_enrichment_cleanup_can_be_enabled_and_preserves_source_truth():
     records = [
         {
             'record_id': 'r1',
+            'record_revision': 1,
             'text': 'ON COSMOPOLITANISM\n12\nThis sentence was broken in the middle of\na clause by PDF layout.\nDownloaded from JSTOR.org\nON COSMOPOLITANISM',
             'text_length': 142,
         },
         {
             'record_id': 'r2',
+            'record_revision': 1,
             'text': 'ON COSMOPOLITANISM\n13\nAnother sentence continues over\na layout line without punctuation.\nON COSMOPOLITANISM',
             'text_length': 120,
         },

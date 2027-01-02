@@ -20,7 +20,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 This document is an implementation plan for converting DerridAI Research from a one-question/one-answer workflow into a threaded scholarly research workspace with follow-up questions. It is intended to be executable by an AI coding agent from beginning to end.
 
-It is a focused current-state planning document, not a release note. Verify every file path, API shape, model, and invariant against the current branch before editing. Preserve unrelated work and follow [AGENTS.md](../AGENTS.md), [ARCHITECTURE.md](ARCHITECTURE.md), [USER_GUIDE.md](USER_GUIDE.md), [SPECIFICATION.md](../SPECIFICATION.md), the requirements under [docs/requirements](requirements/), and the current Pipeline Studio contracts.
+It is a focused current-state planning document, not a release note. Verify every file path, API shape, model, and invariant against the current branch before editing. Preserve unrelated work and follow [AGENTS.md](../../AGENTS.md), [ARCHITECTURE.md](../ARCHITECTURE.md), [USER_GUIDE.md](../USER_GUIDE.md), [SPECIFICATION.md](../../SPECIFICATION.md), the requirements under [docs/requirements](../requirements), and the current Pipeline Studio contracts.
 
 ## 1. Product decision
 

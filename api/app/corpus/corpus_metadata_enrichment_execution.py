@@ -32,7 +32,7 @@ import uuid
 from collections.abc import Callable
 from concurrent.futures import Executor, ThreadPoolExecutor
 from copy import deepcopy
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast, get_args
 
 from pydantic import BaseModel, ValidationError
 
@@ -57,12 +57,18 @@ from ..evidence_suggestions import (
     evidence_mode,
 )
 from ..field_assertions import (
+    conclusion_from_status,
     current_assertion_by_name,
     current_assertions,
+    is_reserved_field_name,
     migrate_record_assertions,
+    record_evaluation_failure,
     reopen_assertion,
+    store_assertion,
 )
-from ..llm_failures import failure_disposition
+from ..llm_failures import FailureClass, FailureDisposition, failure_disposition
+from ..memory_prefill import MIN_AGREE as MEMORY_MIN_AGREE
+from ..memory_prefill import OBVIOUS_SIMILARITY as MEMORY_OBVIOUS_SIMILARITY
 from ..metadata.metadata_adjudication_cache import (
     suggestions as adjudication_suggestions,
 )
@@ -328,16 +334,37 @@ def _materialized_family_fingerprint(record: dict[str, Any], fields: list[str]) 
 
 
 def _field_has_strong_memory_prefill(record: dict[str, Any], field_name: str) -> bool:
-    """Whether one field already has a strong reviewed-memory proposal."""
+    """Whether one field already has a strong reviewed-memory proposal.
+
+    Strength is the prefill pipeline's own exemplar-similarity diagnostic: the
+    mean similarity must reach the obvious-similarity bar with the multi-record
+    support the prefill decision requires. Similarity is a retrieval diagnostic,
+    never a confidence score — the indexing shortcut must not read (or write)
+    calibrated certainty that no method supplies (cELF remediation R30, ruling
+    A5). Assertions without the diagnostic — older records, hand-made fixtures —
+    do not qualify.
+    """
     assertion = current_assertion_by_name(record, field_name)
-    return bool(
+    if not (
         assertion is not None
         and assertion.derivation_method == "derridai:memory"
         and assertion.evaluation_status == "value_supported"
         and assertion.value_status == "present"
         and assertion.value not in (None, "", [])
-        and isinstance(assertion.confidence, (int, float))
-        and float(assertion.confidence) >= 0.88
+    ):
+        return False
+    diagnostics = (assertion.legacy_metadata or {}).get("memory_prefill")
+    if not isinstance(diagnostics, dict):
+        return False
+    similarity = diagnostics.get("similarity")
+    support = diagnostics.get("support")
+    return bool(
+        isinstance(similarity, (int, float))
+        and not isinstance(similarity, bool)
+        and float(similarity) >= MEMORY_OBVIOUS_SIMILARITY
+        and isinstance(support, int)
+        and not isinstance(support, bool)
+        and support >= MEMORY_MIN_AGREE
     )
 
 
@@ -418,6 +445,112 @@ def _recovery_token_budget(max_tokens: int) -> int:
     4096-token floor.
     """
     return min(8192, max(4096, max_tokens + 2048, int(max_tokens * 2)))
+
+
+class _SettledFamilyFailure(RuntimeError):
+    """A family failure an earlier run persisted, re-raised when the record reruns.
+
+    The original machine-readable facts travel with the exception so any
+    downstream classifier sees the same signals a live failure exposes,
+    without re-parsing rendered messages (cELF remediation R09).
+    """
+
+    failure_disposition: FailureDisposition | None = None
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+
+
+# The failure classes the classifier itself produces; a persisted ledger
+# entry can only carry one of these.
+_SETTLED_FAILURE_CLASSES = frozenset(get_args(FailureClass))
+
+
+def _prior_settlement_error(task_name: str, prior_state: str, prior_ledger: Any) -> RuntimeError:
+    """The failure a previously settled family actually recorded, not a generic summary.
+
+    A rerun of a record whose family settled earlier must carry the cause a
+    reviewer or operator saw when the family first settled — its persisted
+    error text and machine-readable failure facts — so reconciliation, the
+    ledger and the UI never flatten it into "previously settled" (cELF
+    remediation R09: propagate the original failure).
+    """
+    entry = prior_ledger if isinstance(prior_ledger, dict) else {}
+    original = str(entry.get("error") or "").strip()
+    code = str(entry.get("failure_code") or "").strip()
+    failure_class = str(entry.get("failure_class") or "").strip()
+    detail = f": {original[:300]}" if original else ""
+    if code:
+        detail += f" ({code})"
+    error = _SettledFamilyFailure(f"{task_name} metadata previously settled as {prior_state}{detail}.")
+    if code and failure_class in _SETTLED_FAILURE_CLASSES:
+        # The persisted machine-readable facts stay queryable by the same
+        # classifier the live failures use, without re-parsing the message.
+        # The membership check above validated the class at runtime; the
+        # cast only tells the type checker what that check established.
+        error.failure_disposition = FailureDisposition(
+            code, cast(FailureClass, failure_class), bool(entry.get("retryable")),
+        )
+    return error
+
+
+def _family_failure_fields(
+    schema: MetadataSchema | None, task_name: str, ledger_entry: Any,
+) -> list[str]:
+    """The fields a failed family owed an evaluation.
+
+    The ledger's persisted ``requested_fields`` is authoritative when the
+    family recorded them — a scoped rerun requests fewer fields than the whole
+    family — otherwise every field the schema assigns to the family is the
+    fallback. A family that never recorded its contract cannot silently claim
+    fewer owed fields than it was scheduled for.
+    """
+    requested = ledger_entry.get("requested_fields") if isinstance(ledger_entry, dict) else None
+    if isinstance(requested, list) and requested:
+        return [str(item) for item in requested if str(item)]
+    if schema is not None:
+        try:
+            return sorted(str(item) for item in schema.family_fields().get(task_name, set()))
+        except Exception:  # noqa: BLE001 - a broken schema lookup must not mask the failure
+            return []
+    return []
+
+
+def _mark_family_evaluation_failure(
+    record: dict[str, Any],
+    schema: MetadataSchema | None,
+    task_name: str,
+    stage_ledger: dict[str, Any],
+    failure: BaseException | None,
+) -> None:
+    """Record an attempted operational failure on every field the family owed.
+
+    The original failure — its message and machine-readable facts — travels
+    with the marker, so no downstream consumer can mistake one of these fields
+    for a completed evaluation, positive or negative (cELF remediation R09).
+    Reviewer-owned and deterministically established values are never marked.
+    """
+    entry = stage_ledger.get(task_name) if isinstance(stage_ledger, dict) else None
+    entry = entry if isinstance(entry, dict) else {}
+    code = str(entry.get("failure_code") or entry.get("reason_code") or "").strip()
+    failure_class = str(entry.get("failure_class") or "").strip()
+    original = str(entry.get("error") or (str(failure) if failure is not None else "")).strip()
+    cause = code or "unknown failure"
+    reason = (
+        f"{task_name} metadata evaluation failed ({cause}): {original[:300]}"
+        if original
+        else f"{task_name} metadata evaluation failed ({cause})."
+    )
+    for field in _family_failure_fields(schema, task_name, entry):
+        if is_reserved_field_name(field):
+            # R06: a family's requested-field list can name aggregate Record
+            # keys (confidence aggregates and similar machinery). Those are not
+            # scholarly fields and never carry an evaluation-failure assertion.
+            continue
+        record_evaluation_failure(
+            record, field, family=task_name, reason=reason,
+            failure_code=code, failure_class=failure_class, schema=schema,
+        )
 
 
 class MetadataEnrichmentExecutionMixin:
@@ -1380,7 +1513,7 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                 stage_results.append((task_name, {"metadata": {}, "field_evidence": {}, "review_reason": ""}, None))
                 continue
             if prior_state in {"failed", "needs_review", "skipped"}:
-                prior_error = RuntimeError(f"{task_name} metadata previously settled as {prior_state}.")
+                prior_error = _prior_settlement_error(task_name, prior_state, prior_ledger)
                 stage_results.append((task_name, None, prior_error))
                 continue
             if prior_state == "retry_pending":
@@ -2209,17 +2342,42 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
         llm_value_returned_fields: set[str] = set()
         llm_checked_fields: set[str] = set()  # compatibility alias: actually assessed
         successful_tasks = 0
+        # Families whose evaluation completed in THIS run, and the fields each
+        # of them actually concluded on. A failed family's fields keep an
+        # operational-failure marker until a completed family replaces it with
+        # the conclusion it really reached — silence is never a negative
+        # result (cELF remediation R09).
+        completed_families: set[str] = set()
+        concluded_fields: dict[str, set[str]] = {}
+        failure_review_reasons: list[str] = []
 
         for task_name, result, failure in stage_results:
             if failure is not None or not isinstance(result, dict):
-                # A transient provider failure that is already scheduled for
-                # automatic recovery is operationally unresolved, not yet a
-                # scholarly review conclusion.
-                if str(stage_status.get(task_name) or "") != "retry_pending":
-                    review_reasons.append(
-                        f"{task_name} metadata extraction could not be validated: {failure}"
-                    )
+                family_state = str(stage_status.get(task_name) or "")
+                if family_state in {"failed", "needs_review", "retry_pending"}:
+                    # An attempted evaluation produced no result. Mark every
+                    # field the family owed so no consumer can read the gap as
+                    # a completed negative; the original failure travels with
+                    # the marker (cELF remediation R09). A family settled as
+                    # skipped is a recorded decision, not an evaluation
+                    # failure, and keeps its own vocabulary.
+                    _mark_family_evaluation_failure(record, schema, task_name, stage_ledger, failure)
+                if family_state != "retry_pending":
+                    # A transient provider failure that is already scheduled for
+                    # automatic recovery is operationally unresolved, not yet a
+                    # scholarly review conclusion.
+                    reason = f"{task_name} metadata extraction could not be validated: {failure}"
+                    review_reasons.append(reason)
+                    failure_review_reasons.append(reason)
                 continue
+            if str(stage_status.get(task_name) or "") == "complete":
+                completed_families.add(task_name)
+                concluded: set[str] = set()
+                family_metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
+                family_assessments = result.get("field_assessments") if isinstance(result.get("field_assessments"), dict) else {}
+                concluded.update(key for key in family_metadata if key in allowed_fields)
+                concluded.update(key for key in family_assessments if key in allowed_fields)
+                concluded_fields[task_name] = concluded
             successful_tasks += 1
             metadata = result.get("metadata") if isinstance(result.get("metadata"), dict) else {}
             if isinstance(result.get("field_assessments"), dict):
@@ -2303,7 +2461,20 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                         existing_status["llm_corroborates"] = corroborates
                         existing_status["corroboration_method"] = "llm"
                         if not corroborates:
-                            deterministic_strength = float(existing_status.get("confidence") or 0.0)
+                            # An unscored deterministic candidate carries no
+                            # comparison strength at all: reading the missing
+                            # score as a weak 0.0 would silently let the model
+                            # proposal outrank it (cELF remediation R10,
+                            # rulings D06/D07). Unavailable strength neither
+                            # disqualifies the candidate nor qualifies the
+                            # model value for automatic preference.
+                            deterministic_reported = existing_status.get("confidence")
+                            deterministic_strength = (
+                                float(deterministic_reported)
+                                if isinstance(deterministic_reported, (int, float))
+                                and not isinstance(deterministic_reported, bool)
+                                else None
+                            )
                             existing_status["status"] = "unresolved"
                             existing_status["method"] = "deterministic+llm"
                             existing_status["reason_code"] = "deterministic_llm_disagreement"
@@ -2325,7 +2496,7 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                                     + ". Review both candidates."
                                 )
                                 weak_manifest_range = deterministic_method == "manifest_page_range"
-                                if key != "primary_text" and confidence is not None and float(confidence) > minimum and (weak_manifest_range or deterministic_strength < 0.9):
+                                if key != "primary_text" and confidence is not None and float(confidence) > minimum and (weak_manifest_range or (deterministic_strength is not None and deterministic_strength < 0.9)):
                                     record[key] = value
                                     existing_status["prefilled_candidate"] = "llm"
                                     existing_status["auto_populated"] = True
@@ -2573,6 +2744,16 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
             value = record.get(field)
             current = field_status.get(field) if isinstance(field_status.get(field), dict) else {}
             current_assertion = current_assertion_by_name(record, field)
+            marker_stands = (
+                current_assertion is not None
+                and current_assertion.evaluation_status == "evaluation_failed"
+                and str((current_assertion.legacy_metadata or {}).get("failure_family") or "")
+                not in {
+                    family
+                    for family in completed_families
+                    if field in concluded_fields.get(family, set())
+                }
+            )
             if (
                 (
                     current_assertion is not None
@@ -2582,6 +2763,7 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                         or current_assertion.value_status == "invalid"
                     )
                 )
+                or marker_stands
                 or current.get("reason_code") in {
                     "deterministic_llm_disagreement",
                     "human_llm_disagreement",
@@ -2710,6 +2892,33 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                     "reason": reason or "Model value was populated, but calibrated autofill did not approve automatic verification.",
                 }
 
+        # A family that completed evaluation in this run replaces an earlier
+        # operational-failure marker on the fields it actually concluded with
+        # the conclusion it reached (cELF remediation R09). The completed
+        # evaluation — its value, assessment outcome and evidence — enters the
+        # assertion history linked to the marker it supersedes, so a retry's
+        # real result replaces the failure instead of sitting behind it.
+        for family in sorted(completed_families):
+            for field in sorted(concluded_fields.get(family, set())):
+                marker = current_assertion_by_name(record, field)
+                if (
+                    marker is None
+                    or marker.evaluation_status != "evaluation_failed"
+                    or str((marker.legacy_metadata or {}).get("failure_family") or "") != family
+                ):
+                    continue
+                concluded_status = field_status.get(field) if isinstance(field_status.get(field), dict) else {}
+                conclusion = conclusion_from_status(
+                    record, field, concluded_status,
+                    schema=schema, evidence=clean_evidence.get(field),
+                )
+                if conclusion is None:
+                    continue
+                store_assertion(
+                    record,
+                    conclusion.model_copy(update={"supersedes_assertion_id": marker.assertion_id}),
+                )
+
         apply_metadata_constraints(record, schema)
         for requested_field in llm_requested_fields:
             requested_status = field_status.get(requested_field)
@@ -2747,7 +2956,10 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
                 supported=experiment.supported_in_text(shown.get(field), str(record.get("text") or "")) if field in experiment.FREE_TEXT_FIELDS else None, **conditions,
             )
         record["semantic_classification_confidence"] = round(sum(evidence_confidences) / len(evidence_confidences), 4) if evidence_confidences else None
-        record["attribution_confidence"] = round(min(attribution_confidences), 4) if attribution_confidences else 1.0
+        # An empty score set means nothing was scored: it must never project as
+        # maximum confidence (cELF remediation R10, ruling D06). Genuine 0 and
+        # 1 endpoints survive because they arrive as scores, not as emptiness.
+        record["attribution_confidence"] = round(min(attribution_confidences), 4) if attribution_confidences else None
         blind_review_active = any(
             isinstance(info, dict) and info.get("blind")
             for info in field_status.values()
@@ -2775,6 +2987,15 @@ Neighbor context (context only; never cite it as evidence): {json.dumps(neighbor
             "review_metadata_fields": review_metadata_fields,
         }
         _sync_record_metadata_state(record, state_profile, schema)
+        # The state sync recomputes attention reasons from the review queue and
+        # would otherwise drop the specific reasons above. A failed family's
+        # original failure must stay visible to the reviewer, so the operational
+        # failure reasons are merged back in front of the queue-level message
+        # (cELF remediation R09).
+        if record.get("metadata_needs_attention") and failure_review_reasons:
+            record["metadata_attention_reasons"] = list(
+                dict.fromkeys([*failure_review_reasons, *(record.get("metadata_attention_reasons") or [])])
+            )[:50]
         incomplete_fields = list(record.get("metadata_incomplete_fields") or [])
         review_fields = list(record.get("metadata_review_fields") or [])
         # Optional indexing/quotation failures remain visible but do not make a structurally

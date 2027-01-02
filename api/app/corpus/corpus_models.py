@@ -26,10 +26,12 @@ deferred by the circular import (extracted during the 0.70 decomposition).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from ..field_assertions import current_assertions
 from .corpus_metadata import (
     DISCOURSE_ROLES,
     HYBRID_REQUIRED_FIELDS,
@@ -49,11 +51,43 @@ METADATA_PROMPT_VERSION = "derridai-record-metadata-v16"
 
 
 
-DOCUMENT_PROMPT_VERSION = "derridai-document-manifest-v4"
+DOCUMENT_PROMPT_VERSION = "derridai-document-manifest-v5"
 
 
 
 PROFILE_VERSION = "derrida-scholarly-v12"
+
+
+
+# --- Documentary translation disclosure (finding Q27, owner ruling D20) -------
+#
+# Whether documentary text was translated — and by what method — is provenance,
+# not configuration. A translation flag alone cannot identify the method, so
+# the disclosure distinguishes four states: original, human translation, known
+# machine translation, and unknown (a translation declared with no declared
+# method). Settings choose the retrieval locale and the pipeline configuration;
+# the disclosure records what happened to the text, never what was configured.
+# Derived query translation (Research-time) and UI localization are separate
+# subsystems and never feed this record-level contract.
+
+TRANSLATION_METHOD_FIELD = "translation_method"
+TRANSLATION_FLAG_FIELD = "document_is_translation"
+
+TRANSLATION_METHOD_ORIGINAL = "original"
+TRANSLATION_METHOD_HUMAN = "human_translation"
+TRANSLATION_METHOD_MACHINE = "machine_translation"
+
+TRANSLATION_METHODS: tuple[str, ...] = (
+    TRANSLATION_METHOD_ORIGINAL,
+    TRANSLATION_METHOD_HUMAN,
+    TRANSLATION_METHOD_MACHINE,
+)
+
+# The resolved disclosure state when a translation is declared but its method
+# is not. "unknown" is the honest label for a missing method; it is never
+# replaced by an invented one (CORE-ID-017 family: omitted != unavailable != a
+# value, and a missing method stays unknown).
+TRANSLATION_STATUS_UNKNOWN = "unknown"
 
 
 
@@ -72,6 +106,12 @@ class DocumentManifestModel(BaseModel):
     language: str | None = None
     original_language: str | None = None
     document_is_translation: bool | None = None
+    # How the text came to be in its current language. Optional and closed:
+    # an out-of-vocabulary value is a validation failure at this boundary, and
+    # a missing value stays unknown rather than acquiring an invented method.
+    # The literals mirror TRANSLATION_METHODS; the suite pins the two together
+    # by accepting every vocabulary member and refusing everything else.
+    translation_method: Literal["original", "human_translation", "machine_translation"] | None = None
     document_type: str | None = None
     main_text_start_page: int | None = None
     main_text_end_page: int | None = None
@@ -83,6 +123,168 @@ class DocumentManifestModel(BaseModel):
         # Optional LLM manifest notes may be JSON null. Normalize that at
         # the schema boundary so an internal validation detail never reaches UI.
         return "" if value is None else str(value)
+
+
+def normalize_translation_method(value: Any) -> str | None:
+    """Map one declared translation method onto the closed vocabulary.
+
+    Nothing declared (``None`` or blank) stays ``None`` — unknown, never
+    invented. A value outside the vocabulary is refused clearly instead of
+    being silently dropped or guessed: the method is a contract fact about the
+    text's provenance, and a discarded or fabricated one would misrepresent
+    what a reader is looking at.
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        candidate = value.strip()
+        if not candidate:
+            return None
+        if candidate in TRANSLATION_METHODS:
+            return candidate
+    raise ValueError(
+        f"{TRANSLATION_METHOD_FIELD} must be one of {', '.join(TRANSLATION_METHODS)}; "
+        "an unknown method is represented by leaving the field undeclared."
+    )
+
+
+def _declared_record_value(record: Mapping[str, Any], field_name: str) -> tuple[Any, bool]:
+    """Resolve one declared documentary field on a Record.
+
+    The selected FieldAssertion is authoritative and a top-level projection is
+    the compatibility fallback — the same order ``research_semantics`` uses.
+    Returns ``(value, declared)``: ``declared`` is False when the Record says
+    nothing about the field, which is not the same thing as a declared value.
+    """
+    if isinstance(record.get("field_assertions"), dict):
+        mutable = dict(record)
+        for assertion in current_assertions(mutable):
+            if assertion.field_name != field_name:
+                continue
+            if assertion.value_status == "confirmed_absent":
+                return None, True
+            if assertion.value_status == "present":
+                return assertion.value, True
+            return None, True
+    if field_name in record:
+        return record.get(field_name), True
+    return None, False
+
+
+def _disclosure_text(value: Any) -> str:
+    """Render one declared reference value; segmentation may inherit a list."""
+    if isinstance(value, (list, tuple, set)):
+        return ", ".join(str(item).strip() for item in value if str(item or "").strip())
+    return str(value or "").strip()
+
+
+def translation_disclosure(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Resolve the documentary translation disclosure for one Record.
+
+    The disclosure carries what the Record declares about how its text came to
+    be in its current language — original, human translation, known machine
+    translation, or unknown — plus the original reference when the Record names
+    one. Nothing is invented: a missing method stays unknown, an undeclared
+    translation status stays undeclared (``status`` None — omitted, not a
+    state), and a contradiction between declarations is surfaced as a visible
+    issue instead of being silently resolved.
+    """
+    issues: list[str] = []
+    method_raw, method_declared = _declared_record_value(record, TRANSLATION_METHOD_FIELD)
+    flag_raw, flag_declared = _declared_record_value(record, TRANSLATION_FLAG_FIELD)
+
+    method: str | None = None
+    if method_declared and method_raw is not None:
+        if isinstance(method_raw, str) and method_raw.strip() in TRANSLATION_METHODS:
+            method = method_raw.strip()
+        else:
+            issues.append(
+                f"{TRANSLATION_METHOD_FIELD} value {method_raw!r} is outside the disclosure "
+                f"vocabulary ({', '.join(TRANSLATION_METHODS)}); treated as unknown."
+            )
+
+    flag: bool | None = None
+    if flag_declared and flag_raw is not None:
+        if isinstance(flag_raw, bool):
+            flag = flag_raw
+        else:
+            issues.append(
+                f"{TRANSLATION_FLAG_FIELD} value {flag_raw!r} is not a boolean; "
+                "treated as undeclared."
+            )
+
+    if method is not None:
+        status: str | None = method
+    elif flag is False:
+        # "Not a translation" is a declaration of originality, not a guess.
+        status = TRANSLATION_METHOD_ORIGINAL
+    elif flag is True:
+        status = TRANSLATION_STATUS_UNKNOWN
+    else:
+        status = None
+
+    if method == TRANSLATION_METHOD_ORIGINAL and flag is True:
+        issues.append(
+            f"declares {TRANSLATION_METHOD_FIELD}='original' while also declaring "
+            f"{TRANSLATION_FLAG_FIELD}=true"
+        )
+    if method in (TRANSLATION_METHOD_HUMAN, TRANSLATION_METHOD_MACHINE) and flag is False:
+        issues.append(
+            f"declares {TRANSLATION_METHOD_FIELD}='{method}' while also declaring "
+            f"{TRANSLATION_FLAG_FIELD}=false"
+        )
+
+    original_title, _ = _declared_record_value(record, "original_title")
+    original_language, _ = _declared_record_value(record, "original_language")
+    translator, _ = _declared_record_value(record, "translator")
+    return {
+        "declared": method_declared or flag_declared,
+        "method": method,
+        "status": status,
+        "translation_flag": flag,
+        "original_title": _disclosure_text(original_title),
+        "original_language": _disclosure_text(original_language),
+        "translator": _disclosure_text(translator),
+        "issues": issues,
+    }
+
+
+def translation_disclosure_text(disclosure: Mapping[str, Any]) -> str:
+    """Render one resolved disclosure as a deterministic sentence.
+
+    This is a data contract for consumers — evidence envelopes, audit views,
+    citations — not a UI string. User-facing localization stays with the locale
+    dictionaries; D20 keeps the choice of interface language separate from
+    what happened to the documentary text. An undeclared disclosure renders
+    empty so a Record that asserts nothing about translation adds no noise.
+    """
+    issues = [str(issue).strip() for issue in disclosure.get("issues") or [] if str(issue).strip()]
+    status = str(disclosure.get("status") or "")
+    if not status:
+        # Nothing resolvable was declared. A bare undeclared Record renders
+        # empty (no noise); a declaration the contract cannot use still has to
+        # be visible — an issue is never silently dropped.
+        return ("Disclosure review needed: " + "; ".join(issues)) if issues else ""
+    if status == TRANSLATION_METHOD_MACHINE:
+        parts = ["Machine-translated text; not the author's original wording."]
+    elif status == TRANSLATION_METHOD_HUMAN:
+        parts = ["Human translation."]
+    elif status == TRANSLATION_METHOD_ORIGINAL:
+        parts = ["Text in its original language; not a translation."]
+    else:
+        parts = ["Translation declared; method unknown."]
+    translator = str(disclosure.get("translator") or "").strip()
+    if translator and status != TRANSLATION_METHOD_ORIGINAL:
+        parts.append(f"Translated by {translator}.")
+    original_title = str(disclosure.get("original_title") or "").strip()
+    if original_title:
+        parts.append(f"Original: {original_title}.")
+    original_language = str(disclosure.get("original_language") or "").strip()
+    if original_language:
+        parts.append(f"Original language: {original_language}.")
+    if issues:
+        parts.append("Disclosure review needed: " + "; ".join(issues))
+    return " ".join(parts)
 
 
 

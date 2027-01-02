@@ -147,11 +147,14 @@ def test_record_decision_preserves_evidence_span_provenance(tmp_path: Path, monk
     assert store.list_semantic_memory_dirty("metadata_exemplars", scope_id="build-1")
 
 
-def test_record_decision_zero_character_offsets_survive_legacy_bridging(tmp_path: Path, monkeypatch):
+def test_record_decision_zero_character_offsets_survive_and_ambiguous_pairs_surface(tmp_path: Path, monkeypatch):
     # Zero is a legitimate character offset (the first block of a source
-    # document), so the legacy-field fallback must test for absence rather
-    # than falsiness; the current field also wins over a conflicting legacy
-    # value when both are present.
+    # document), so the offset handling must test for absence rather than
+    # falsiness; the current field also wins over a conflicting legacy value
+    # when both are present. A generic start/end pair WITHOUT a kind marker is
+    # ambiguous — it has carried both seconds and character offsets — and
+    # surfaces for review instead of being consumed as a character position
+    # (R08 retired the legacy bridge).
     import app.provenance_memory as memory_module
     import app.system_store as store_module
 
@@ -205,10 +208,13 @@ def test_record_decision_zero_character_offsets_survive_legacy_bridging(tmp_path
     first = spans[("b0",)]
     assert first.character_start == 0
     assert first.character_end == 30
-    # A span without the current fields still bridges from the legacy shape.
+    # A generic start/end pair without a kind marker is ambiguous: it has
+    # carried both seconds and character offsets. It surfaces for review
+    # instead of being consumed as a character position (R08).
     second = spans[("b1",)]
-    assert second.character_start == 12
-    assert second.character_end == 40
+    assert second.character_start is None
+    assert second.character_end is None
+    assert second.locator_review == "ambiguous_offsets"
     # The authoritative zero wins over the conflicting legacy value.
     third = spans[("b2",)]
     assert third.character_start == 0

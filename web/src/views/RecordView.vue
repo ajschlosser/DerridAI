@@ -41,6 +41,10 @@ import type { DerridaiNormativeModel, ResearchObjectGraph } from "../types/resea
 import { useSemanticMapStore } from "../stores/semanticMap";
 import { annotationsService } from "../services/annotations";
 import { currentFieldAssertions } from "../domain/fieldAssertions";
+import {
+  TRANSLATION_STATUS_BADGE_KEYS,
+  translationDisclosure,
+} from "../domain/translationDisclosure";
 import { metadataSchemasApi, type MetadataSchema } from "../api/metadataSchemas";
 
 const i18n = useI18nStore();
@@ -152,12 +156,23 @@ const positionLabel = computed(() =>
       })
     : "",
 );
+const disclosure = computed(() => translationDisclosure(record.value));
 const badges = computed(() => {
   const out: Array<{ text: string; tone?: string }> = [];
   if (record.value.region_type) out.push({ text: String(record.value.region_type) });
   if (record.value.primary_text === false) out.push({ text: i18n.t("record.secondary_text") });
   else if (record.value.primary_text === true) out.push({ text: i18n.t("record.primary_text") });
-  if (record.value.document_is_translation) out.push({ text: i18n.t("record.translation") });
+  // The translation badge states the disclosure contract's resolved state —
+  // original, human translation, known machine translation, or unknown — and
+  // never a flat "Translation". A Record that declares nothing about
+  // translation renders no badge (omitted is not a state). Contradictions
+  // stay visible as a warning instead of being silently resolved. A known
+  // machine translation is provenance, not a defect, so it wears the neutral
+  // tone like the other declared states.
+  if (disclosure.value.status)
+    out.push({ text: i18n.t(TRANSLATION_STATUS_BADGE_KEYS[disclosure.value.status]) });
+  if (disclosure.value.issues.length)
+    out.push({ text: i18n.t("record.translation_badge_review"), tone: "warn" });
   if (record.value.needs_review) out.push({ text: i18n.t("record.needs_review"), tone: "warn" });
   if (snapshot.value.mode === "database") out.push({ text: i18n.t("record.database_record") });
   else if (snapshot.value.file_name) out.push({ text: String(snapshot.value.file_name) });

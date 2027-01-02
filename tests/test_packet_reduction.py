@@ -19,24 +19,18 @@
 Why: sending each record's full audit history on every update made requests huge. The client now
 omits history and the server keeps, appends to, or replaces it. Compaction must not touch
 unrelated "updates" keys elsewhere in a payload.
-How: a fake in-memory collection and embeddings stand in for ChromaDB (a stub `chromadb` module is
-installed if the package is absent), and the real ChromaStore.upsert_many logic runs on top.
+How: a fake in-memory collection and embeddings stand in for ChromaDB; the
+real ChromaStore upsert_many logic runs on top of them.
 """
 
 from __future__ import annotations
 
 import importlib
 import json
-import sys
-import types
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 # chromadb is a runtime container dependency and is not installed in the
 # lightweight source-validation environment used by this repository test.
 # The packet helpers/upsert logic under test do not need a real client.
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 
 store_module = importlib.import_module("app.chroma_store")
 ChromaStore = store_module.ChromaStore
@@ -89,6 +83,14 @@ class FakeStore(ChromaStore):
         return self.collection
 
     def _embedding_spec(self, collection):
+        return "precomputed", "test"
+
+    # The write path (chroma_writes.upsert_many) resolves the embedding
+    # contract through semantic_embedding_spec, whose D10 quarantine rejects
+    # a collection with no declared contract. Override that hook so the fake
+    # keeps its fixed spec; the old _embedding_spec-only override predated
+    # this path and let the quarantine fire on the fake.
+    def semantic_embedding_spec(self, collection):
         return "precomputed", "test"
 
 

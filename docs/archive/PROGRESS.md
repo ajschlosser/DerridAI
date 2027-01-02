@@ -9,8 +9,11 @@ License, or (at your option) any later version.
 
 This program is distributed in the hope that it will be useful,
 but WITHOUT ANY WARRANTY; without even the implied warranty of
-MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
 GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
 -->
 
 # Progressive loading UX progress
@@ -19,7 +22,7 @@ Checkpoint: 2026-10-06.
 
 ## Current state
 
-The workspace-by-workspace progressive-loading audit is complete. The authoritative detailed record is [PROGRESSIVE_LOADING_UX_PLAN.md](PROGRESSIVE_LOADING_UX_PLAN.md); the corresponding navigation work is tracked in [CORPUS_BUILDER_NAVIGATION_PLAN.md](CORPUS_BUILDER_NAVIGATION_PLAN.md).
+The workspace-by-workspace progressive-loading audit is complete. The authoritative detailed record is [PROGRESSIVE_LOADING_UX_PLAN.md](PROGRESSIVE_LOADING_UX_PLAN.md); the corresponding navigation work is tracked in [CORPUS_BUILDER_NAVIGATION_PLAN.md](../plans/CORPUS_BUILDER_NAVIGATION_PLAN.md).
 
 Every route surface is now classified. Independently useful server-data regions own their first-read, retained-refresh, changed-identity, and failure states. Changed resource identities do not silently inherit old rows, record text, evidence, schema drafts, source facts, or PDF page labels. Long-running mutations and jobs remain separate from read hydration.
 

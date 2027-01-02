@@ -51,6 +51,12 @@ def _matches(meta, where):
 class FakeCollection:
     def __init__(self, metric="cosine"):
         self.metadata = {cs.ChromaStore._DISTANCE_KEY: metric} if metric else {}
+        # D10/R32: a semantic-path fixture models a collection that DECLARES
+        # its embedding contract (the values fake_store used to inject via its
+        # _embedding_spec patch). An undeclared collection is quarantined from
+        # semantic use instead of silently adopting the server default.
+        self.metadata[cs.ChromaStore._PROVIDER_KEY] = "local"
+        self.metadata[cs.ChromaStore._MODEL_KEY] = "fake-embedder"
 
     def _rows(self, where=None):
         return [

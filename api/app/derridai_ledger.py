@@ -278,6 +278,15 @@ def rehydrate_evidence_pointers(record: Mapping[str, Any]) -> dict[str, Any]:
 
 def _validate_assertions(record: Mapping[str, Any], *, compact: bool) -> list[str]:
     errors: list[str] = []
+    discarded = record.get("field_assertion_errors")
+    if isinstance(discarded, list) and discarded:
+        # Normalization dropped malformed assertion input (possibly a
+        # selected assertion). The writer refuses a clean verdict over it
+        # instead of publishing the lossy result (cELF remediation R13).
+        errors.append(
+            f"field assertion normalization discarded {len(discarded)} malformed input(s); "
+            "this Record cannot receive a clean verdict"
+        )
     buckets = _assertion_buckets(record)
     all_assertion_ids: dict[str, str] = {}
 
@@ -554,42 +563,59 @@ def iter_jsonl_zst(
 ) -> Iterator[dict[str, Any]]:
     """Stream-decompress a ``.jsonl.zst`` ledger one Record at a time."""
 
-    zstd = _import_zstandard()
     source = Path(path)
+    # Owner ruling D19 / finding R18: the compressed ``.jsonl.zst`` archive is
+    # the only readable ledger format. Reject an unknown or legacy extension
+    # clearly here rather than letting zstd fail with an opaque decompression
+    # error, and never treat unconverted bytes as a converted ledger.
+    if not source.name.endswith(".jsonl.zst"):
+        raise ValueError(
+            f"Ledger {source.name!r} is not a .jsonl.zst archive; DerridAI "
+            "reads only the current compressed publication format."
+        )
+    zstd = _import_zstandard()
     with source.open("rb") as raw:
         decompressor = zstd.ZstdDecompressor()
-        with decompressor.stream_reader(raw, closefd=False) as reader:
-            text = io.TextIOWrapper(reader, encoding="utf-8", newline="")
-            try:
-                for line_number, line in enumerate(text, start=1):
-                    if not line.strip():
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except json.JSONDecodeError as exc:
-                        raise LedgerValidationError(
-                            f"Invalid JSON on decompressed JSONL line {line_number}: {exc}"
-                        ) from exc
-                    if not isinstance(record, dict):
-                        raise LedgerValidationError(
-                            f"JSONL line {line_number} is not a Record object."
-                        )
-                    errors = validate_compact_record(record)
-                    if errors:
-                        raise LedgerValidationError(
-                            f"Invalid compact Record on line {line_number}: "
-                            + "; ".join(errors[:12])
-                        )
-                    if rehydrate_evidence:
-                        record = rehydrate_evidence_pointers(record)
-                    yield record
-            finally:
-                # Detach so TextIOWrapper does not attempt a second close of the
-                # context-managed Zstandard stream reader.
+        try:
+            with decompressor.stream_reader(raw, closefd=False) as reader:
+                text = io.TextIOWrapper(reader, encoding="utf-8", newline="")
                 try:
-                    text.detach()
-                except (ValueError, OSError):
-                    pass
+                    for line_number, line in enumerate(text, start=1):
+                        if not line.strip():
+                            continue
+                        try:
+                            record = json.loads(line)
+                        except json.JSONDecodeError as exc:
+                            raise LedgerValidationError(
+                                f"Invalid JSON on decompressed JSONL line {line_number}: {exc}"
+                            ) from exc
+                        if not isinstance(record, dict):
+                            raise LedgerValidationError(
+                                f"JSONL line {line_number} is not a Record object."
+                            )
+                        errors = validate_compact_record(record)
+                        if errors:
+                            raise LedgerValidationError(
+                                f"Invalid compact Record on line {line_number}: "
+                                + "; ".join(errors[:12])
+                            )
+                        if rehydrate_evidence:
+                            record = rehydrate_evidence_pointers(record)
+                        yield record
+                finally:
+                    # Detach so TextIOWrapper does not attempt a second close of the
+                    # context-managed Zstandard stream reader.
+                    try:
+                        text.detach()
+                    except (ValueError, OSError):
+                        pass
+        except zstd.ZstdError as exc:
+            # Finding R18: a file carrying the current extension but not a
+            # valid Zstandard stream is refused clearly instead of surfacing
+            # the underlying library error. The original bytes stay untouched.
+            raise LedgerValidationError(
+                f"Ledger {source.name!r} is not a valid Zstandard archive: {exc}"
+            ) from exc
 
 
 def read_jsonl_zst(
@@ -600,39 +626,3 @@ def read_jsonl_zst(
     """Convenience wrapper for callers that explicitly want all Records in RAM."""
 
     return list(iter_jsonl_zst(path, rehydrate_evidence=rehydrate_evidence))
-
-
-def iter_ledger_records(
-    path: str | Path,
-    *,
-    rehydrate_evidence: bool = True,
-) -> Iterator[dict[str, Any]]:
-    """Read either the new Zstd ledger or a legacy plaintext JSONL publication.
-
-    This compatibility reader allows existing immutable ``.jsonl`` publications
-    to remain readable while all newly written publications use ``.jsonl.zst``.
-    """
-
-    source = Path(path)
-    if source.name.endswith(".jsonl.zst"):
-        yield from iter_jsonl_zst(source, rehydrate_evidence=rehydrate_evidence)
-        return
-
-    if not source.name.endswith(".jsonl"):
-        raise ValueError("Ledger path must end in .jsonl.zst or legacy .jsonl")
-
-    with source.open("r", encoding="utf-8") as handle:
-        for line_number, line in enumerate(handle, start=1):
-            if not line.strip():
-                continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError as exc:
-                raise LedgerValidationError(
-                    f"Invalid JSON on legacy JSONL line {line_number}: {exc}"
-                ) from exc
-            if not isinstance(record, dict):
-                raise LedgerValidationError(
-                    f"Legacy JSONL line {line_number} is not a Record object."
-                )
-            yield record

@@ -25,12 +25,10 @@ How: exercises PdfCorpusRepository / PdfCorpusBuildManager on a temporary direct
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
-ROOT=Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(ROOT/'api'))
 from app.corpus import corpus_builder as cb
+from app.field_assertions import current_assertion_by_name
 from app.models import PdfCorpusBuildCreate
 
 
@@ -43,7 +41,7 @@ def test_profile_and_prompt_ids_are_pinned():
     until the change is made on purpose (update the strings when you bump them).
     """
     assert cb.PROFILE_VERSION=='derrida-scholarly-v12'
-    assert cb.DOCUMENT_PROMPT_VERSION=='derridai-document-manifest-v4'
+    assert cb.DOCUMENT_PROMPT_VERSION=='derridai-document-manifest-v5'
     assert cb.SEGMENTATION_PROMPT_VERSION=='derridai-local-boundaries-v9'
     assert cb.METADATA_PROMPT_VERSION=='derridai-record-metadata-v16'
     assert cb.PUBLICATION_SCHEMA_VERSION=='derridai-corpus-jsonl-v1'
@@ -60,14 +58,15 @@ def test_manifest_nullable_notes_are_normalized_not_rejected():
     manifest=cb.DocumentManifestModel.model_validate({'title':'Book','notes':None})
     assert manifest.notes==''
 
-def test_accept_requires_uncertain_metadata_resolution_and_confirms_llm_fields(tmp_path:Path):
-    """Accepting a record needs its unresolved metadata decided, then confirms LLM fields.
+def test_accept_requires_uncertain_metadata_resolution_and_leaves_llm_fields_unconfirmed(tmp_path:Path):
+    """Accepting a record needs its unresolved metadata decided; LLM fields stay unreviewed.
 
     What: r1 has an unresolved position_holder (52% confidence). Accepting must raise
     ValueError mentioning metadata. After a human patches position_holder, the review
     list is empty and acceptance succeeds.
-    Also checks: the confident LLM-inferred discourse_role becomes "human_confirmed"
-    on acceptance, so an accepted record has reviewer-owned provenance.
+    Also checks (R12 / owner ruling A3): the model-inferred discourse_role is NOT
+    confirmed by the acceptance. Acceptance decides the Record, not its fields;
+    confirming the LLM value is a separate explicit human act.
     """
     repo=cb.PdfCorpusRepository(tmp_path/'repo')
     cb._json_write(repo.asset_meta_path('a'), {'asset_id':'a','sha256':'x','filename':'x.pdf','page_count':1,'block_count':1,'ocr_pages':0,'warnings':[],'metadata':{},'pages':[]})
@@ -85,7 +84,11 @@ def test_accept_requires_uncertain_metadata_resolution_and_confirms_llm_fields(t
     assert updated['metadata_review_fields']==[]
     accepted=manager.set_disposition(build['build_id'],'r1','accepted',expected_revision=2)
     assert accepted['accepted'] is True
-    assert accepted['metadata_field_status']['discourse_role']['status']=='human_confirmed'
+    # The acceptance decided the Record; the model-proposed field keeps its
+    # unreviewed authority until a reviewer confirms it explicitly.
+    assert accepted['metadata_field_status']['discourse_role']['status']=='model_inferred'
+    assertion=current_assertion_by_name(accepted,'discourse_role')
+    assert assertion is not None and assertion.authority_status=='unreviewed'
 
 
 

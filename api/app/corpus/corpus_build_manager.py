@@ -50,7 +50,11 @@ from typing import Any
 from pydantic import BaseModel
 
 from ..autonomous import Policy as AutonomousPolicy
-from ..celf_conformance import evaluate_celf_conformance
+from ..celf_conformance import (
+    PUBLICATION_SCHEMA_VERSION,
+    build_conformance_claim_package,
+    evaluate_celf_conformance,
+)
 from ..concurrency import (
     PROVIDER_CONCURRENCY_CEILING,
     bounded_as_completed,
@@ -286,7 +290,10 @@ from .stage_cache import (
     tag_model_identity,
 )
 
-PUBLICATION_SCHEMA_VERSION = "derridai-corpus-jsonl-v1"
+# PUBLICATION_SCHEMA_VERSION is defined in ..celf_conformance — the single source
+# of truth for the publication-format contract version, quoted by every
+# conformance report and publication manifest — and is re-exported here so the
+# corpus_builder facade keeps it importable (cELF remediation R15).
 logger = logging.getLogger(__name__)
 
 # Telemetry coalescing (plan §7 W1, increment I3 stage 2). build.json is rewritten
@@ -473,7 +480,13 @@ def annotate_boundary_suspects(
 # The document-manifest stage's response-contract identity (plan §4.3): the schema
 # name the provider call declares and the response model that validates it. Both are
 # key inputs — a contract change is a miss, never a reinterpretation.
-_DOCUMENT_MANIFEST_SCHEMA = "derridai_document_manifest"
+# v2 (Q27/D20): the response contract gained `translation_method`. The version bump
+# is the cache-invalidation device: a proposal computed before the method question
+# existed must miss rather than be reused as if it had asked about it. Old payloads
+# still validate against the current model (the field is additive; a missing value
+# stays None), but reusing them would silently stop asking the method question for
+# every already-cached document.
+_DOCUMENT_MANIFEST_SCHEMA = "derridai-document-manifest-v2"
 
 
 def _manifest_layer_identity(request: dict[str, Any]) -> ModelIdentity:
@@ -991,6 +1004,89 @@ def _di_layer_model_identity(language: str) -> ModelIdentity:
     """
     code = language_code(language) or ""
     return tag_model_identity("document-intelligence", None, _model_name(code) or "unconfigured")
+
+
+def _archive_publication(build: dict[str, Any]) -> None:
+    """Move the build's current publication into its bounded history.
+
+    Called whenever a new publication supersedes the current one — a fresh
+    publish, or a post-publication edit. The history list is a bounded
+    convenience (the most recent 20); every publication also keeps a durable
+    manifest beside its artifact (written at publish time, R15), so history
+    truncation never makes an older snapshot unresolvable.
+    """
+    publication = build.get("publication")
+    if not publication:
+        return
+    history = list(build.get("publication_history") or [])
+    history.append(publication)
+    build["publication_history"] = history[-20:]
+
+
+def _most_recent_publication(build: dict[str, Any]) -> dict[str, Any] | None:
+    """The corpus's latest publication: the live pointer, else the newest superseded one.
+
+    Used to record a new publication's predecessor. After an edit demotes the
+    live pointer, the newest history entry is the most recent release.
+    """
+    current = build.get("publication")
+    if isinstance(current, dict) and current:
+        return current
+    history = build.get("publication_history")
+    if isinstance(history, list):
+        for item in reversed(history):
+            if isinstance(item, dict) and item:
+                return item
+    return None
+
+
+def _write_json_sidecar(path: Path, payload: dict[str, Any]) -> None:
+    """Atomically write one JSON sidecar (a publication manifest) beside its artifact."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        temporary.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        _atomic_replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _file_digests(path: Path) -> tuple[str, str]:
+    """The SHA-256 and SHA-512 hex digests of one file's exact bytes."""
+    sha256 = hashlib.sha256()
+    sha512 = hashlib.sha512()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(1024 * 1024)
+            if not chunk:
+                break
+            sha256.update(chunk)
+            sha512.update(chunk)
+    return sha256.hexdigest(), sha512.hexdigest()
+
+
+def _decompressed_digests(path: Path) -> tuple[str, str]:
+    """The SHA-256 and SHA-512 hex digests of a publication's decompressed JSONL bytes."""
+    try:
+        import zstandard as zstd
+    except ImportError as exc:  # pragma: no cover - runtime dependency contract
+        raise RuntimeError(
+            "Verifying publication content digests requires the zstandard package."
+        ) from exc
+    sha256 = hashlib.sha256()
+    sha512 = hashlib.sha512()
+    with path.open("rb") as raw:
+        with zstd.ZstdDecompressor().stream_reader(raw, closefd=False) as reader:
+            while True:
+                chunk = reader.read(1024 * 1024)
+                if not chunk:
+                    break
+                sha256.update(chunk)
+                sha512.update(chunk)
+    return sha256.hexdigest(), sha512.hexdigest()
 
 
 class PdfCorpusBuildManager(BuildLifecycleMixin, EditorialMemoryMixin, ManifestWorkflowMixin, OperationsMixin, ReviewActionsMixin, EnrichmentRerunsMixin, SchemaProfileMixin, BuildSegmentationExecutionMixin, MetadataEnrichmentExecutionMixin):
@@ -3159,7 +3255,7 @@ Reviewer-confirmed document structure (authoritative where present): {json.dumps
 Strategic whole-document sample:
 {sample_text}
 
-Return one JSON object matching the schema. `main_text_start_page` and `main_text_end_page` are physical pages only for PDF/image sources when supported; use null for audio and other media. `document_is_translation` should be null unless the source itself supports that conclusion.
+Return one JSON object matching the schema. `main_text_start_page` and `main_text_end_page` are physical pages only for PDF/image sources when supported; use null for audio and other media. `document_is_translation` should be null unless the source itself supports that conclusion. `translation_method` must be null or one of "original", "human_translation", "machine_translation"; keep it null unless the source itself supports that conclusion — a translation flag alone never identifies the method, so never default to "original" and never invent a method.
 """
         # Cross-build layer consult (I6): a repeated build of the same document reuses
         # the machine manifest proposal instead of re-asking the model. An explicit
@@ -3244,7 +3340,6 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         if metadata.get("author"):
             result["document_author"] = str(metadata["author"]).strip()
             result["document_author_source"] = metadata_method
-            result["document_author_confidence"] = 1.0
             result["document_author_assertion"] = {
                 "field": "document_author",
                 "value": result["document_author"],
@@ -4971,9 +5066,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
         # revision. Keep the old publication in history rather than presenting
         # a stale JSONL as if it represented the edited records.
         if build.get("publication"):
-            history = list(build.get("publication_history") or [])
-            history.append(build["publication"])
-            build["publication_history"] = history[-20:]
+            _archive_publication(build)
             build["publication"] = None
             build["publication_status"] = "unpublished"
         self._apply_review_workflow(
@@ -5098,9 +5191,7 @@ Return one JSON object matching the schema. `main_text_start_page` and `main_tex
             )
             build["validation"] = existing
         if build.get("publication"):
-            history = list(build.get("publication_history") or [])
-            history.append(build["publication"])
-            build["publication_history"] = history[-20:]
+            _archive_publication(build)
             build["publication"] = None
             build["publication_status"] = "unpublished"
         for field in ("needs_review_count", "accepted_count", "rejected_count", "source_problem_count", "metadata_completed"):
@@ -5329,7 +5420,9 @@ is not permitted to see are filtered exactly as they are in the interactive revi
         public = serialize_public_record(record)
         if blinded:
             _scrub_canonical_transport(public)
-        errors = validate_publication_record(public)
+        build = self.repo.get_build(build_id)
+        pinned_schema = build.get("schema") if isinstance(build.get("schema"), dict) else None
+        errors = validate_publication_record(public, schema=pinned_schema)
         unresolved = list(dict.fromkeys([str(v) for v in (record.get("metadata_incomplete_fields") or []) + (record.get("metadata_review_fields") or [])]))
         return {
             "record": public,
@@ -5589,37 +5682,149 @@ is not permitted to see are filtered exactly as they are in the interactive revi
             review_mode = "autonomous"
         else:
             review_mode = "reviewed"
+        # Durable corpus identity (cELF remediation R15; owner ruling D16;
+        # SPECIFICATION.md CorpusPublication). A publication is issued under a
+        # stable corpus identifier with an immutable publication identifier and
+        # a monotonic publication version. The version counter is reserved
+        # durably BEFORE any artifact is written: a failed or interrupted
+        # attempt consumes its version (versions are never reused) and leaves
+        # the last valid release untouched, because the build pointer moves
+        # only after every artifact and the manifest are committed.
+        corpus_id = str(build.get("corpus_id") or f"corpus-{build_id.removeprefix('build-')}")
+        publication_version = int(build.get("publication_version_count") or 0) + 1
+        predecessor = _most_recent_publication(build)
+        build["corpus_id"] = corpus_id
+        build["publication_version_count"] = publication_version
+        # This build copy predates the dirty-projection refresh at the top of
+        # publish(), which wrote records_projection state to disk after it was
+        # captured. Carry the on-disk state into the reservation save so the
+        # refresh's cleared flag is not clobbered back to stale — the same
+        # guard the final commit below uses.
+        build["records_projection"] = self.repo.get_build(build_id).get("records_projection")
+        self.repo.save_build(build)
+
         path = self.repo.publication_path(publication_id)
-        result = write_jsonl_zst(
-            path,
-            publishable,
-            serialize_record=serialize_public_record,
-            validate_record=validate_publication_record,
-            compression_level=10,
-        )
         integrity_path = self.repo.publication_integrity_path(publication_id)
-        integrity_path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_integrity = integrity_path.with_name(f".{integrity_path.name}.{uuid.uuid4().hex}.tmp")
+        manifest_path = self.publication_manifest_path(publication_id)
+        pre_existing = {
+            candidate for candidate in (path, integrity_path, manifest_path)
+            if candidate.exists()
+        }
+        # The publication gate applies the build's pinned schema: a strict
+        # choice vocabulary declared by the schema is enforced here, not just
+        # at review-edit time (cELF remediation R13, P32).
+        pinned_schema = build.get("schema") if isinstance(build.get("schema"), dict) else None
         try:
-            temporary_integrity.write_text(
-                f"{result.archive_sha512}  {path.name}\n",
-                encoding="ascii",
+            result = write_jsonl_zst(
+                path,
+                publishable,
+                serialize_record=serialize_public_record,
+                validate_record=lambda row: validate_publication_record(row, schema=pinned_schema),
+                compression_level=10,
             )
-            _atomic_replace(temporary_integrity, integrity_path)
-        finally:
-            temporary_integrity.unlink(missing_ok=True)
+            integrity_path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_integrity = integrity_path.with_name(f".{integrity_path.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                temporary_integrity.write_text(
+                    f"{result.archive_sha512}  {path.name}\n",
+                    encoding="ascii",
+                )
+                _atomic_replace(temporary_integrity, integrity_path)
+            finally:
+                temporary_integrity.unlink(missing_ok=True)
+            schema_identity = None
+            if isinstance(pinned_schema, dict):
+                declared = {
+                    key: str(pinned_schema[key])
+                    for key in ("id", "schema_version")
+                    if pinned_schema.get(key) not in (None, "")
+                }
+                schema_identity = declared or None
+            manifest = {
+                "manifest_schema": "derridai-publication-manifest-v1",
+                "corpus_id": corpus_id,
+                "build_id": build_id,
+                "asset_id": build.get("asset_id"),
+                "publication_id": publication_id,
+                "publication_version": publication_version,
+                "predecessor": (
+                    {
+                        "publication_id": str(predecessor.get("publication_id") or ""),
+                        "publication_version": predecessor.get("publication_version"),
+                    }
+                    if predecessor
+                    else None
+                ),
+                "created_at": created_at,
+                "specification_version": conformance.get("spec_version"),
+                "publication_format": PUBLICATION_SCHEMA_VERSION,
+                "metadata_schema": schema_identity,
+                "record_count": result.record_count,
+                "content_references": {
+                    "archive_filename": path.name,
+                    "integrity_filename": integrity_path.name,
+                    "manifest_filename": manifest_path.name,
+                    "compression": "zstd",
+                    "media_type": "application/zstd",
+                    "uncompressed_bytes": result.uncompressed_bytes,
+                    "compressed_bytes": result.compressed_bytes,
+                },
+                # Every digest is labelled by algorithm, scope (content vs.
+                # compressed archive) and representation, so a consumer can
+                # verify exactly the bytes it holds (R15).
+                "digests": [
+                    {"algorithm": "sha256", "scope": "content", "representation": "jsonl", "hex": result.content_sha256},
+                    {"algorithm": "sha512", "scope": "content", "representation": "jsonl", "hex": result.content_sha512},
+                    {"algorithm": "sha256", "scope": "archive", "representation": "jsonl.zst", "hex": result.archive_sha256},
+                    {"algorithm": "sha512", "scope": "archive", "representation": "jsonl.zst", "hex": result.archive_sha512},
+                ],
+                "review_mode": review_mode,
+                "celf_conformance": conformance,
+                # The claim package travels with the artifact: a reviewer
+                # holding only this sidecar can verify which claims the
+                # publisher was permitted to make, and against which report
+                # digest, without recomputing anything (R16 remainder).
+                "celf_claim_package": build_conformance_claim_package(conformance),
+            }
+            _write_json_sidecar(manifest_path, manifest)
+        except BaseException:
+            # An interrupted publication must leave nothing resolvable and
+            # supersede nothing: remove the artifacts this attempt created
+            # (never ones that predate it) and re-raise. The previous release's
+            # pointer, bytes and manifest are untouched by this attempt.
+            for candidate in (path, integrity_path, manifest_path):
+                if candidate in pre_existing:
+                    continue
+                try:
+                    candidate.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise
         publication = {
             "publication_id": publication_id,
+            "corpus_id": corpus_id,
+            "publication_version": publication_version,
+            "predecessor": (
+                {
+                    "publication_id": str(predecessor.get("publication_id") or ""),
+                    "publication_version": predecessor.get("publication_version"),
+                }
+                if predecessor
+                else None
+            ),
             "filename": f"{Path(build.get('source_filename') or 'corpus').stem}.jsonl.zst",
             # Preserve the historical meaning of sha256 as the hash of the
             # canonical decompressed JSONL content; archive_sha256 identifies
-            # the exact compressed artifact.
+            # the exact compressed artifact. The labelled `digests` array is
+            # the authoritative form; the flat keys are its projections.
             "sha256": result.content_sha256,
             "archive_sha256": result.archive_sha256,
             "sha512": result.archive_sha512,
             "content_sha512": result.content_sha512,
             "archive_sha512": result.archive_sha512,
             "integrity_filename": integrity_path.name,
+            "manifest_filename": manifest_path.name,
+            "digests": manifest["digests"],
             "compression": "zstd",
             "media_type": "application/zstd",
             "record_count": result.record_count,
@@ -5647,6 +5852,9 @@ is not permitted to see are filtered exactly as they are in the interactive revi
                 system_store.set_record_build_provenance(
                     record_id, build_id, work=record.get("work")
                 )
+        # The superseded publication moves to history rather than vanishing;
+        # its durable manifest keeps it resolvable beyond the bounded history.
+        _archive_publication(build)
         build["publication"] = publication
         # Build lifecycle and publication lifecycle are separate. A publication is
         # an immutable snapshot of a ready build, not a new build-processing state.
@@ -5664,3 +5872,132 @@ is not permitted to see are filtered exactly as they are in the interactive revi
         self.repo.save_build(build)
         note_resource_changed("corpus_records")
         return publication
+
+    def publication_manifest_path(self, publication_id: str) -> Path:
+        """The durable manifest path for one publication, beside its artifact.
+
+        Every publication keeps its own manifest (cELF remediation R15):
+        corpus, build and publication identities, the publication version,
+        specification and schema versions, creation time, predecessor, content
+        references and labelled digests. The manifest outlives the build's
+        bounded publication history, so an older snapshot stays resolvable
+        from its own record.
+        """
+        return self.repo.publication_path(publication_id).with_name(
+            f"{publication_id}.manifest.json"
+        )
+
+    def load_publication_manifest(self, publication_id: str) -> dict[str, Any]:
+        """Resolve one publication's retained manifest.
+
+        Raises ``ValueError`` clearly when no manifest was retained or it cannot
+        be read. This never substitutes a newer publication's record: an
+        unresolvable publication stays visibly unresolvable.
+        """
+        path = self.publication_manifest_path(publication_id)
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError as exc:
+            raise ValueError(
+                f"No retained publication manifest for {publication_id}."
+            ) from exc
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(
+                f"The publication manifest for {publication_id} is unreadable: {exc}"
+            ) from exc
+        if not isinstance(payload, dict):
+            raise ValueError(
+                f"The publication manifest for {publication_id} is not an object."
+            )
+        return payload
+
+    def verify_publication(self, publication_id: str) -> dict[str, Any]:
+        """Verify a publication's exact bytes against its detached digests.
+
+        Checks the compressed archive against the SHA-256/SHA-512 values in its
+        retained manifest (archive scope) and against the detached integrity
+        sidecar, and the decompressed JSONL bytes against the manifest's
+        content-scope digests. Every digest outcome is reported with its
+        algorithm, scope and representation; altered bytes fail the matching
+        outcomes and the overall ``verified`` flag. Raises ``ValueError`` when
+        the manifest or the archive cannot be resolved.
+        """
+        manifest = self.load_publication_manifest(publication_id)
+        archive_path = self.repo.publication_path(publication_id)
+        if not archive_path.is_file():
+            raise ValueError(
+                f"Publication {publication_id} has a manifest but no archive artifact."
+            )
+        archive_sha256, archive_sha512 = _file_digests(archive_path)
+        content_sha256, content_sha512 = _decompressed_digests(archive_path)
+        computed = {
+            ("sha256", "archive"): archive_sha256,
+            ("sha512", "archive"): archive_sha512,
+            ("sha256", "content"): content_sha256,
+            ("sha512", "content"): content_sha512,
+        }
+        errors: list[str] = []
+        digest_outcomes: list[dict[str, Any]] = []
+        declared = manifest.get("digests")
+        if not isinstance(declared, list) or not declared:
+            errors.append("The manifest declares no digests.")
+            declared = []
+        for entry in declared:
+            if not isinstance(entry, dict):
+                errors.append(f"Manifest digest entry is not an object: {entry!r}")
+                continue
+            algorithm = str(entry.get("algorithm") or "")
+            scope = str(entry.get("scope") or "")
+            expected = str(entry.get("hex") or "")
+            actual = computed.get((algorithm, scope))
+            matches = actual is not None and actual == expected
+            digest_outcomes.append({
+                "algorithm": algorithm,
+                "scope": scope,
+                "representation": str(entry.get("representation") or ""),
+                "matches": matches,
+            })
+            if actual is None:
+                errors.append(
+                    f"Unsupported digest label {algorithm}/{scope}; it cannot be verified."
+                )
+            elif not matches:
+                errors.append(
+                    f"Digest mismatch for {algorithm} over the {scope}: "
+                    f"expected {expected}, computed {actual}."
+                )
+        sidecar_path = self.repo.publication_integrity_path(publication_id)
+        sidecar_present = sidecar_path.is_file()
+        sidecar_matches: bool | None = None
+        if sidecar_present:
+            try:
+                sidecar_text = sidecar_path.read_text(encoding="ascii").strip()
+            except (OSError, UnicodeDecodeError) as exc:
+                errors.append(f"The integrity sidecar is unreadable: {exc}")
+                sidecar_text = ""
+            detached = sidecar_text.split()[0] if sidecar_text.split() else ""
+            sidecar_matches = bool(detached) and detached == archive_sha512
+            if not sidecar_matches:
+                errors.append(
+                    "The detached integrity sidecar does not match the archive bytes."
+                )
+        else:
+            errors.append("No detached integrity sidecar exists for this publication.")
+        return {
+            "publication_id": publication_id,
+            "corpus_id": manifest.get("corpus_id"),
+            "publication_version": manifest.get("publication_version"),
+            "archive": {
+                "filename": archive_path.name,
+                "present": True,
+                "bytes": archive_path.stat().st_size,
+            },
+            "integrity_sidecar": {
+                "filename": sidecar_path.name,
+                "present": sidecar_present,
+                "matches": sidecar_matches,
+            },
+            "digests": digest_outcomes,
+            "verified": not errors,
+            "errors": errors,
+        }

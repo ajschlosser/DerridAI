@@ -22,6 +22,7 @@ import json
 from typing import Any
 
 from ..derridai_model import relationship_for
+from ..locator_contract import AMBIGUOUS_OFFSETS, TIME, classify_span, locator_fields
 
 
 def _stable_digest(value: Any) -> str:
@@ -125,48 +126,33 @@ class ObjectGraphBuilder:
         }
 
 
-def _first_present(*values: Any) -> Any:
-    for value in values:
-        if value is not None and value != "":
-            return value
-    return None
-
-
-def _is_time_span(span: dict[str, Any]) -> bool:
-    return str(span.get("locator_kind") or "") == "time" or span.get("time_start") is not None
-
-
 def _span_locator(span: dict[str, Any], source_document_id: str) -> dict[str, Any]:
+    """Project one source span onto the shared locator contract.
+
+    The coordinate system is decided by the contract, not by which keys
+    happen to be present: a time-marked span is located by seconds and
+    speaker — its legacy navigation page index and generic ``start``/``end``
+    values are never presented as PDF pages or character offsets. Explicit
+    character keys stay character offsets, physical pages and printed
+    labels stay separate axes, and a historical generic pair no marker
+    resolves carries a review marker instead of being consumed as either
+    axis (R08).
+    """
     unit_ids = list(span.get("source_unit_ids") or [])
     for key in ("source_unit_id", "block_id"):
         value = str(span.get(key) or "").strip()
         if value:
             unit_ids.append(value)
     normalized_unit_ids = sorted(dict.fromkeys(str(value).strip() for value in unit_ids if str(value).strip()))
-    if _is_time_span(span):
-        # Audio evidence is located by time range and speaker. Its legacy
-        # navigation ``page`` index and ``start``/``end`` seconds must not be
-        # presented as PDF pages or character offsets.
-        return {
-            "source_document_id": str(span.get("source_document_id") or source_document_id),
-            "source_span_id": span.get("source_span_id"),
-            "source_unit_ids": normalized_unit_ids,
-            "locator_kind": "time",
-            "time_start": _first_present(span.get("time_start"), span.get("start")),
-            "time_end": _first_present(span.get("time_end"), span.get("end")),
-            "speaker": span.get("speaker"),
-        }
-    return {
+    locator = {
         "source_document_id": str(span.get("source_document_id") or source_document_id),
         "source_span_id": span.get("source_span_id"),
         "source_unit_ids": normalized_unit_ids,
-        "physical_page_start": _first_present(span.get("physical_page_start"), span.get("pdf_page"), span.get("page")),
-        "physical_page_end": _first_present(span.get("physical_page_end"), span.get("pdf_page"), span.get("page")),
-        "printed_page_start": _first_present(span.get("printed_page_start"), span.get("printed_page_label")),
-        "printed_page_end": _first_present(span.get("printed_page_end"), span.get("printed_page_label")),
-        "character_start": _first_present(span.get("character_start"), span.get("char_start"), span.get("start")),
-        "character_end": _first_present(span.get("character_end"), span.get("char_end"), span.get("end")),
+        **locator_fields(span),
     }
+    if classify_span(span) == TIME:
+        locator["speaker"] = span.get("speaker")
+    return locator
 
 
 def _span_identity(locator: dict[str, Any]) -> str:
@@ -191,13 +177,15 @@ def _add_span(
 ) -> str:
     locator = _span_locator(span, source_document_id)
     span_id = _span_identity(locator)
-    pages = locator.get("printed_page_start") or locator.get("physical_page_start")
-    if locator.get("locator_kind") == "time" and locator.get("time_start") not in (None, ""):
+    if locator.get("locator_review") == AMBIGUOUS_OFFSETS:
+        # The span carries historical offsets no marker resolves. Surface the
+        # review need instead of presenting a guessed coordinate system.
+        summary = "Source offsets need review"
+    elif locator.get("locator_kind") == TIME and locator.get("time_start") not in (None, ""):
         summary = f"Time {locator.get('time_start')}–{locator.get('time_end')} s"
-    elif pages not in (None, ""):
-        summary = f"Page {pages}"
     else:
-        summary = "Documentary source region"
+        pages = locator.get("printed_page_start") or locator.get("physical_page_start")
+        summary = f"Page {pages}" if pages not in (None, "") else "Documentary source region"
     return graph.add_node(
         "SourceSpan",
         span_id,
@@ -221,7 +209,14 @@ def build_record_graph(
         raise ValueError("A traceability graph requires record_id.")
 
     graph = ObjectGraphBuilder()
-    revision = int(record.get("record_revision") or 1)
+    # The Record's revision is carried exactly as recorded: an absent revision
+    # stays absent and is never presented as revision 1 (cELF remediation R02:
+    # an absent pin is distinct from an explicit first revision).
+    raw_revision = record.get("record_revision")
+    try:
+        revision = int(raw_revision) if raw_revision is not None else None
+    except (TypeError, ValueError):
+        revision = None
     work = str(record.get("work") or record.get("document_title") or "").strip()
     page_start = record.get("page_start")
     page_end = record.get("page_end")
@@ -255,14 +250,16 @@ def build_record_graph(
         )
         graph.add_edge(source_document_node, root)
 
-    revision_node = graph.add_node(
-        "RecordRevision",
-        f"{record_id}@{revision}",
-        label=f"Revision {revision}",
-        summary=f"State of {record_id}",
-        details={"record_id": record_id, "record_revision": revision},
-    )
-    graph.add_edge(root, revision_node)
+    revision_node: str | None = None
+    if revision is not None:
+        revision_node = graph.add_node(
+            "RecordRevision",
+            f"{record_id}@{revision}",
+            label=f"Revision {revision}",
+            summary=f"State of {record_id}",
+            details={"record_id": record_id, "record_revision": revision},
+        )
+        graph.add_edge(root, revision_node)
 
     for span in record.get("source_spans") or []:
         if not isinstance(span, dict):
@@ -349,7 +346,21 @@ def build_record_graph(
                 )
                 assertion_by_id[assertion_id] = node
                 graph.add_edge(root, node)
-                if int(assertion.get("record_revision") or revision) == revision:
+                # An assertion locates the current revision only when it
+                # records that revision; an unversioned Record has no revision
+                # node to locate (R02: never substitute).
+                assertion_revision = assertion.get("record_revision")
+                try:
+                    assertion_revision_value = (
+                        int(assertion_revision) if assertion_revision is not None else None
+                    )
+                except (TypeError, ValueError):
+                    assertion_revision_value = None
+                if (
+                    revision_node is not None
+                    and assertion_revision_value is not None
+                    and assertion_revision_value == revision
+                ):
                     graph.add_edge(revision_node, node)
 
         for values in buckets.values():
@@ -452,14 +463,32 @@ def build_record_graph(
             details={
                 "locator_kind": "record",
                 "record_id": binding.get("record_id") or record_id,
-                "record_revision": binding.get("record_revision") or revision,
-                "source_document_id": binding.get("source_document_id") or source_document_id,
+                # The binding's own pin and source, exactly as bound: an
+                # absent pin is never presented as the Record's revision and
+                # an absent source pin is never copied from the parent
+                # (cELF remediation R02/R21). An immutable publication-row
+                # reference, when the evidence carries one, travels along.
+                "record_revision": binding.get("record_revision"),
+                "source_document_id": binding.get("source_document_id"),
+                "publication_reference": (
+                    binding.get("publication_reference")
+                    if isinstance(binding.get("publication_reference"), dict)
+                    else None
+                ),
             },
         )
         graph.add_edge(binding_node, evidence_node)
 
-        binding_revision = int(binding.get("record_revision") or revision)
-        if binding_revision == revision:
+        raw_binding_revision = binding.get("record_revision")
+        try:
+            binding_revision = int(raw_binding_revision) if raw_binding_revision is not None else None
+        except (TypeError, ValueError):
+            binding_revision = None
+        if binding_revision is None:
+            # The binding names no revision, so it locates none. A missing pin
+            # is not the Record's current revision (R02: never substitute).
+            pass
+        elif revision_node is not None and binding_revision == revision:
             graph.add_edge(
                 evidence_node,
                 revision_node,

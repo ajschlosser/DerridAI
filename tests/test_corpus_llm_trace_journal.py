@@ -23,55 +23,16 @@ reason. The journal appends one line per event and joins start+completion at rea
 
 How: drives the manager's trace methods directly on a temp repository and inspects the
 journal file; unit-tests the compaction selector for cap/watermark/epoch behavior.
-Note: installs the same `app.rag` stub as test_corpus_build_resilience.py so these tests
-need no vector-store dependencies.
+Note: these tests run against the real import chain — the corpus package does not import
+app.rag, so nothing here needs to be stubbed.
 """
 
 from __future__ import annotations
 
 import json
-import sys
-import types
 from pathlib import Path
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
-# Isolate Corpus Builder tests from optional vector-store dependencies, mirroring
-# test_corpus_build_resilience.py: attributes the stub omits fall through to the real
-# app.rag so other imports in the same worker keep working.
-rag_stub = types.ModuleType("app.rag")
-rag_stub._extract_json = lambda value: json.loads(value)
-rag_stub._citation_strings = lambda record: (
-    f"({record.get('document_author') or 'Unknown'}, {record.get('year') or 'n.d.'}: {record.get('page_start') or '?'})",
-    f"{record.get('document_author') or 'Unknown'}. {record.get('work') or 'Untitled'}."
-)
-rag_stub.chat_complete = lambda **kwargs: "{}"
-rag_stub.run_rag_pipeline = lambda *args, **kwargs: {}
-
-_real_rag = None
-
-
-def _rag_stub_getattr(name):
-    global _real_rag
-    if _real_rag is None:
-        import importlib.util
-
-        spec = importlib.util.spec_from_file_location(
-            "app._rag_real", str(ROOT / "api" / "app" / "rag.py")
-        )
-        module = importlib.util.module_from_spec(spec)
-        sys.modules.setdefault("app._rag_real", module)
-        spec.loader.exec_module(module)
-        _real_rag = module
-    return getattr(_real_rag, name)
-
-
-rag_stub.__getattr__ = _rag_stub_getattr
-sys.modules.setdefault("app.rag", rag_stub)
-
 from app.corpus import corpus_build_lifecycle as cbl
 from app.corpus import corpus_builder as cb
 from app.structured_completion import complete_structured_json

@@ -132,6 +132,15 @@ def start_research_run(
             enforce_researcher_text({"prompt": body.prompt, "instructions": body.instructions})
         for selection in body.selected_evidence:
             if isinstance(selection.record, dict):
+                # A record-direct selection carries client-controlled "evidence",
+                # so it is the administrator local-workspace path only. Everyone
+                # else selects stored evidence by collection + id and the server
+                # rehydrates the authoritative record (see RAGEvidenceSelection).
+                if user.role != "admin":
+                    raise ValueError(
+                        "Record-direct evidence selection is administrator-only; "
+                        "select stored evidence by collection and id."
+                    )
                 selection.record.pop("updates", None)
 
         if body.filter_plan is not None:

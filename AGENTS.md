@@ -49,14 +49,23 @@ Verify implemented behavior against code and tests. If implementation and requir
 
 ### Development-stage compatibility policy
 
-DerridAI is under active development and has not reached a stable
-public release. Only the latest application version and current
-canonical data contracts are supported.
+DerridAI is under active development, has not reached a stable
+public release, and has no active users. Only the latest application
+version and current canonical data contracts are supported. There is
+no need to remain compatible with a prior release or even with the
+commit immediately before HEAD: the owner typically tests from a clean
+state, so no migration path for older artifacts is required.
 
 - Do not introduce backward-compatibility layers, legacy readers,
   migration bridges, deprecated aliases, transitional schemas,
   dual-read/dual-write mechanisms, or compatibility shims unless
   explicitly requested by the repository owner.
+- Owner ruling (D19/D22, 2027-01-02): remove the v1
+  `CorpusProcessingConfig` run-config adapter and the legacy plaintext
+  `.jsonl` publication reader. Accept only the current compressed
+  `.jsonl.zst` ledger format and the current v2 run envelope, and
+  reject anything else clearly. Do not keep these as compatibility
+  shims.
 - When changing a contract, update its producers, consumers,
   documentation, fixtures, and tests together.
 - Remove superseded implementations when replacing them.
@@ -129,6 +138,8 @@ Use the [invariants and profile matrix](SPECIFICATION.md#required-invariants-and
 Install hooks once per clone with `sh scripts/install-git-hooks.sh`. Use the project virtual environment. Run focused checks while editing and add regression coverage for changed behavior. Test outcomes and contracts. Avoid assertions that merely search documentation or source text.
 
 Before opening or updating a PR, integrate current `origin/master` and run `scripts/preflight.sh` from the repository root. The pre-push hook runs the same script on every push; treat a green local gate as the minimum bar for pushing, and never bypass the hooks without an explicit owner decision. Set `PYTHON` to the project interpreter if needed. Use `python scripts/preflight_plan.py --format json <paths...>` to inspect check selection.
+
+The gate is slow when a change touches the frontend — the browser suites alone can run for several minutes — so let it finish and keep its full output. Launch it in the background with all output redirected to a log file instead of watching a truncated stream, and do not put a hard timeout on it: a timeout that fires mid-run kills the gate and destroys the work in flight. When it fails, the cause is usually below the last passing step, so read the end of the log file to diagnose rather than re-running the whole gate to find out why. Never pipe a long gate through `tail` or `head` to watch it; a cut-off view of a failure hides the reason.
 
 - Follow CONTRIBUTING for the broad pytest run. Run the focused REST and GraphQL contract suites separately for transport changes.
 - From `web/`, select the relevant type checks, Vitest tests, builds, and Storybook checks. The full build includes SDK, site, packaging, and application work. Playwright, legacy characterization, and accessibility suites have separate commands. Local preflight runs the browser suites when the diff flags them; publication Docker acceptance stays in CI.

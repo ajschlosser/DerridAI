@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import os
 import shutil
 import threading
@@ -32,7 +33,15 @@ from ..chroma_store import ChromaStore
 from ..config import settings
 from ..models import UpsertJobCreate
 from ..persistence import job_repository
-from .job_state import JobPayloadList, PersistentJobStateMixin, iso_now, store_job_error
+from .job_state import (
+    RAW_ERROR_LOG_LIMIT,
+    JobPayloadList,
+    PersistentJobStateMixin,
+    iso_now,
+    store_job_error,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class UpsertJobManager(PersistentJobStateMixin):
@@ -89,7 +98,11 @@ class UpsertJobManager(PersistentJobStateMixin):
                 if job is not None:
                     job["status"] = "failed"
                     job["finished_at"] = iso_now()
-                    store_job_error(job, RuntimeError(f"Could not restore vector-build payload: {exc}"))
+                    # The spool carries the full request body, so a parse or
+                    # validation failure can quote it; the job record keeps
+                    # the bounded coded contract and the raw exception is
+                    # logged server-side only.
+                    store_job_error(job, exc)
                     job.setdefault("events", []).append({
                         "timestamp": job["finished_at"],
                         "stage": "failed",
@@ -412,21 +425,33 @@ class UpsertJobManager(PersistentJobStateMixin):
                 job = self._jobs[job_id]
                 job["status"] = "failed"
                 job["failed"] += 1
-                _ = store_job_error(job, exc)
+                details = store_job_error(job, exc)
                 stage = str(job.get("events", [{}])[-1].get("stage") or "unknown")
+                # Stage detail is a persisted, event-carrying surface: it keeps
+                # the coded contract plus stage context, never raw exception
+                # text (a build failure can quote record content).
                 job["stage_detail"] = (
-                    f"{str(exc)} (failed during {stage}; "
+                    f"{details['message']} (failed during {stage}; "
                     f"last update {job.get('current_record_id') or 'none'})"
                 )
                 job["finished_at"] = iso_now()
             try:
-                self._store.fail_sync(body.store_name, str(exc))
+                # The store's build-error metadata is a persisted, UI-visible
+                # surface too; it carries the coded contract, not the raw text.
+                self._store.fail_sync(body.store_name, details["message"])
             except Exception as sync_exc:
+                sync_code = f"collection_status_sync_failed ({type(sync_exc).__name__})"
+                logger.warning(
+                    "Collection failure status could not be persisted [%s]: %s",
+                    sync_code,
+                    str(sync_exc)[:RAW_ERROR_LOG_LIMIT],
+                )
                 with self._lock:
                     job = self._jobs[job_id]
-                    job["collection_status_sync_error"] = str(sync_exc)
+                    job["collection_status_sync_error"] = sync_code
                     job.setdefault("warnings", []).append(
-                        f"Vector build failed, and the collection failure status could not be persisted: {sync_exc}"
+                        "Vector build failed, and the collection failure status "
+                        f"could not be persisted [{sync_code}]."
                     )
             with self._lock:
                 job = self._jobs[job_id]

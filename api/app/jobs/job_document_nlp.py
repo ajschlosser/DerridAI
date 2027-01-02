@@ -28,7 +28,7 @@ import uuid
 from typing import Any
 
 from .. import document_nlp_packs as packs
-from .job_state import JobPayloadList, PersistentJobStateMixin, iso_now
+from .job_state import JobPayloadList, PersistentJobStateMixin, error_details, iso_now
 
 ACTIVE = {"queued", "running", "cancelling"}
 
@@ -99,6 +99,7 @@ class DocumentNlpPackJobManager(PersistentJobStateMixin):
                 current["completed"], current["total"], current["stage_detail"] = done, total, detail
 
         status, error = "completed", None
+        failure: dict[str, Any] | None = None
         try:
             manifest = packs.install_pack(pack_id, cancelled=cancelled, progress=progress)
             with self._lock:
@@ -106,13 +107,22 @@ class DocumentNlpPackJobManager(PersistentJobStateMixin):
         except packs.InstallCancelled:
             status = "cancelled"
         except Exception as exc:  # noqa: BLE001 - the durable record must say why the install stopped
-            status, error = "failed", str(exc) or exc.__class__.__name__
+            # An install failure can quote download or unpacking content; the
+            # job record carries the bounded coded contract, and the raw text
+            # is logged server-side only by error_details.
+            status = "failed"
+            failure = error_details(exc)
+            error = failure["message"]
         with self._lock:
             job = self._jobs[job_id]
             job["status"] = status
             job["finished_at"] = iso_now()
             if error:
                 job["fatal_error"] = job["error_message"] = error
+            if failure:
+                job["error_code"] = failure["code"]
+                job["error_exception_type"] = failure["exception_type"]
+                job["http_status"] = failure["http_status"]
         self._persist_job(job_id)
         with self._lock:
             self._threads.pop(job_id, None)

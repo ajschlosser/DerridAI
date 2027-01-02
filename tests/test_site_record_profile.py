@@ -49,7 +49,7 @@ def _record(record_id: str = "r1") -> dict[str, Any]:
         "quoted_speaker": "Hegel",
         "position_holder": "Hegel",
         "topics": ["sublation", "family"],
-        "semantic_function": "objection",
+        "semantic_function": ["objection"],
         "is_direct_quote": True,
         "quotation_chain": ["Derrida", "Hegel"],
         "extraction_quality": 0.91,

@@ -25,17 +25,10 @@ results with the REST endpoints that share the same service code.
 from __future__ import annotations
 
 import asyncio
-import sys
-import types
-from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
-
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 import httpx  # noqa: E402
+import pytest
 from app import main  # noqa: E402
 from app.auth import auth_store  # noqa: E402
 from app.celf_queries import claims as claim_queries  # noqa: E402

@@ -29,12 +29,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal
 
-from .config import APP_VERSION
-from .corpus.corpus_run_config import (
-    CorpusRunConfig,
-    CorpusRunConfigV2,
-    migrate_v1_config,
+from .celf_conformance import (
+    build_conformance_claim_package,
+    conformance_failure_summary,
 )
+from .config import APP_VERSION
+from .corpus.corpus_run_config import CorpusRunConfigV2
 from .corpus_output_profiles import (
     atomic_copy,
     write_research_jsonl_zst,
@@ -172,7 +172,7 @@ class HeadlessCorpusRunner:
 
     @staticmethod
     def _validated_request(
-        config: CorpusRunConfig,
+        config: CorpusRunConfigV2,
         asset_id: str,
     ) -> tuple[dict[str, Any], dict[str, Any]]:
         from .models import PdfCorpusBuildCreate
@@ -190,12 +190,11 @@ class HeadlessCorpusRunner:
             mode="json",
             exclude_none=True,
         )
-        if isinstance(config, CorpusRunConfigV2):
-            # This server-owned key is added only after the public request model
-            # has validated the ordinary Corpus Builder fields. The build worker
-            # persists it for resume/reproducibility and pipeline adapters prefer
-            # these immutable bindings over mutable system assignments.
-            validated["_pipeline_bindings"] = config.execution_pipeline_bindings()
+        # This server-owned key is added only after the public request model
+        # has validated the ordinary Corpus Builder fields. The build worker
+        # persists it for resume/reproducibility and pipeline adapters prefer
+        # these immutable bindings over mutable system assignments.
+        validated["_pipeline_bindings"] = config.execution_pipeline_bindings()
         return validated, desired_autonomous
 
     def _wait_for_build(
@@ -252,14 +251,12 @@ class HeadlessCorpusRunner:
     def run(
         self,
         source: str | Path,
-        config: CorpusRunConfig,
+        config: CorpusRunConfigV2,
         *,
         output: str | Path | None = None,
         force_profile: RunProfile | None = None,
         progress: ProgressCallback | None = None,
     ) -> HeadlessRunResult:
-        if not isinstance(config, CorpusRunConfigV2):
-            config = migrate_v1_config(config)
         config.assert_runtime_pipeline_capabilities()
 
         source_path = Path(source).expanduser().resolve()
@@ -326,10 +323,12 @@ class HeadlessCorpusRunner:
             raise OutputWriteError("Corpus output must end in .jsonl.zst")
         if profile == "celf" and publication.get("celf_conformant") is not True:
             conformance = publication.get("celf_conformance")
+            # R16: the refusal names what the tested scope actually found
+            # (failing rule codes plus the scope caveat) instead of dumping
+            # the report and implying more evidence than was checked.
             detail = (
-                str(conformance)
-                if conformance not in (None, {})
-                else "no conformance detail was recorded"
+                conformance_failure_summary(conformance)
+                or "no conformance detail was recorded"
             )
             raise PublicationExecutionError(
                 "cELF output was requested but the canonical publication did not "
@@ -348,6 +347,8 @@ class HeadlessCorpusRunner:
             ).encode("utf-8")
         ).hexdigest()
         try:
+            celf_conformance_report: dict[str, Any] | None = None
+            celf_claim_package: dict[str, Any] | None = None
             if profile == "celf":
                 published = repository.publication_path(publication_id)
                 atomic_copy(published, target)
@@ -360,6 +361,23 @@ class HeadlessCorpusRunner:
                 celf_conformant: bool | None = bool(
                     publication.get("celf_conformant")
                 )
+                # R16: the run manifest carries the publication's full scoped
+                # conformance report (the reference JSON), so the CLI surface
+                # states tested scope, contract versions and limitations
+                # instead of only a boolean. Additive nullable key under the
+                # existing manifest schema.
+                recorded = publication.get("celf_conformance")
+                celf_conformance_report = (
+                    recorded if isinstance(recorded, dict) else None
+                )
+                # R16 remainder: the CLI also emits the explicit reference JSON
+                # for every candidate conformance claim (the claim package),
+                # built from the same report. Another additive nullable key;
+                # when no report was recorded there is no package to build.
+                if celf_conformance_report is not None:
+                    celf_claim_package = build_conformance_claim_package(
+                        celf_conformance_report
+                    )
             else:
                 from .corpus.corpus_publication import publishable_records
 
@@ -397,6 +415,8 @@ class HeadlessCorpusRunner:
                         "archive_sha256": archive_sha256,
                         "content_sha256": content_sha256,
                         "celf_conformant": celf_conformant,
+                        "celf_conformance": celf_conformance_report,
+                        "celf_claim_package": celf_claim_package,
                     },
                 },
             )

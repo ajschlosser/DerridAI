@@ -25,9 +25,9 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from ..corpus.corpus_run_config import (
     HEADLESS_CORPUS_PIPELINE_FEATURES,
     CorpusPipelineBinding,
-    migrate_v1_config,
+    CorpusRunConfigV2,
+    default_run_envelope,
 )
-from ..corpus_cli_config import CorpusProcessingConfig
 from ..http_auth import request_user, require_admin
 from ..models import RAGRunRequest
 from ..pipelines.access import resolve_research_pipeline
@@ -159,9 +159,9 @@ def export_pipeline_run_envelope(
         )
 
     try:
-        envelope = migrate_v1_config(
-            CorpusProcessingConfig.model_validate({"version": 1})
-        )
+        # Owner ruling D22 removed the v1 migration bridge: build the current
+        # v2 run envelope directly, then bind this exact definition.
+        envelope = default_run_envelope()
         envelope.pipelines.assignments[pipeline.purpose] = CorpusPipelineBinding(
             definition=pipeline,
             pipeline_hash=pipeline_hash(pipeline),
@@ -170,7 +170,7 @@ def export_pipeline_run_envelope(
                 registry=pipeline_manager.service.registry,
             ),
         )
-        envelope = type(envelope).model_validate(
+        envelope = CorpusRunConfigV2.model_validate(
             envelope.model_dump(mode="json")
         )
     except ValueError as exc:
@@ -339,10 +339,48 @@ def new_pipeline_definition_draft(
     body: dict[str, Any],
     request: Request,
 ) -> dict[str, Any]:
-    """Prepare a blank, valid draft for a workflow without persisting it."""
+    """Prepare a blank, valid draft for a workflow without persisting it.
+
+    Supplied-field semantics: 'purpose' is the only accepted field and must be
+    a non-empty string naming a registered workflow. A missing purpose, an
+    explicit null, a non-string value, and an empty string are four distinct
+    rejections; the server never guesses a workflow from an absent field.
+    """
 
     require_admin(request)
-    purpose = str(body.get("purpose") or "")
+    unknown = sorted(str(field) for field in body if field != "purpose")
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Draft preparation accepts only 'purpose'; "
+                f"unknown field(s): {', '.join(unknown)}."
+            ),
+        )
+    if "purpose" not in body:
+        raise HTTPException(
+            status_code=422,
+            detail="Draft preparation requires a 'purpose' naming the workflow.",
+        )
+    purpose = body["purpose"]
+    if purpose is None:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Draft preparation cannot set 'purpose' to null; "
+                "send the workflow's purpose identifier."
+            ),
+        )
+    if not isinstance(purpose, str):
+        raise HTTPException(
+            status_code=422,
+            detail="Draft preparation requires 'purpose' to be a string.",
+        )
+    if not purpose.strip():
+        raise HTTPException(
+            status_code=422,
+            detail="Draft preparation requires 'purpose' to be a non-empty string.",
+        )
     try:
         draft = pipeline_manager.prepare_blank(purpose)
     except KeyError as exc:
@@ -378,12 +416,36 @@ def create_pipeline_definition(
 
 
 @router.put("/assignments/{feature}")
-def set_pipeline_assignment(
+async def set_pipeline_assignment(
     feature: str,
     body: PipelineAssignment,
     request: Request,
 ) -> dict[str, Any]:
+    """Replace the assignment of one feature with one immutable pipeline version.
+
+    Supplied-field semantics: this is a full replacement, so omitted optional
+    fields fall back to their declared defaults (scope "system", no scope
+    identifier, override not allowed) rather than keeping any previous value.
+    An explicit null is rejected for every field except "scope_id", whose null
+    meaning is defined here: system scope has no scope identifier. Unknown
+    fields are rejected instead of ignored so a typo cannot silently narrow
+    what the caller thinks it is changing.
+    """
     require_admin(request)
+    raw_body = await request.json()
+    unknown = sorted(
+        str(field)
+        for field in raw_body
+        if field not in PipelineAssignment.model_fields
+    )
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Assignment requests accept only the declared assignment fields; "
+                f"unknown field(s): {', '.join(unknown)}."
+            ),
+        )
     if body.feature != feature:
         raise HTTPException(
             status_code=422,

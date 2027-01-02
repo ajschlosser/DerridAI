@@ -18,6 +18,11 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 # FieldAssertion migration status
 
+Status: migration complete. This document stays at the top level because the
+requirements corpus cites its "Canonical boundary" section as evidence of the
+current assertion model; the boundary below is current contract, while the
+migration narrative around it is history.
+
 The canonical FieldAssertion migration is complete for ordinary schema-defined scholarly metadata.
 
 ## Canonical boundary

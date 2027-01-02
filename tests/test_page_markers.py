@@ -16,13 +16,8 @@
 
 """Deterministic page-number detection in plain-text sources."""
 
-import sys
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app import page_markers as pm  # noqa: E402
 from app.source import source_text as st  # noqa: E402
 

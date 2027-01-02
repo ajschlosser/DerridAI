@@ -16,14 +16,9 @@
 
 """Deterministic POS/NER candidates: exact spans, hints only, stale when the text changes."""
 
-import sys
-from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app import nlp_annotations as nlp  # noqa: E402
 from app.metadata_schema_profiles import nonfiction_schema  # noqa: E402
 

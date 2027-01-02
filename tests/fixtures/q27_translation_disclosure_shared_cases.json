@@ -1,0 +1,401 @@
+{
+  "comment": [
+    "Q27/D20 documentary translation disclosure: shared fixture cases.",
+    "Both sides of the contract pin consume these records: the backend test",
+    "tests/test_q27_disclosure_shared_cases.py validates them against the",
+    "authoritative translation_disclosure in api/app/corpus/corpus_models.py,",
+    "and the frontend mirror test pins web/src/domain/translationDisclosure.ts",
+    "against the same cases, so the two implementations cannot drift apart.",
+    "Expected values use the contract's snake_case keys. The assertion entries",
+    "are pydantic-valid FieldAssertion shapes (the backend drops malformed",
+    "entries); the frontend mirror accepts any object with a non-empty",
+    "field_name, which is the documented simplification for well-formed",
+    "records. Field identities follow field_identity(): legacy.<uuid5> for",
+    "schema-less fields."
+  ],
+  "cases": [
+    {
+      "name": "undeclared_record_is_silent",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"]
+      },
+      "expected": {
+        "declared": false,
+        "method": null,
+        "status": null,
+        "translation_flag": null,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": []
+      }
+    },
+    {
+      "name": "flag_true_without_method_is_unknown",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "document_is_translation": true
+      },
+      "expected": {
+        "declared": true,
+        "method": null,
+        "status": "unknown",
+        "translation_flag": true,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": []
+      }
+    },
+    {
+      "name": "flag_false_declares_originality",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "document_is_translation": false
+      },
+      "expected": {
+        "declared": true,
+        "method": null,
+        "status": "original",
+        "translation_flag": false,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": []
+      }
+    },
+    {
+      "name": "method_original_resolves",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "translation_method": "original"
+      },
+      "expected": {
+        "declared": true,
+        "method": "original",
+        "status": "original",
+        "translation_flag": null,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": []
+      }
+    },
+    {
+      "name": "human_translation_with_declared_references",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "translation_method": "human_translation",
+        "translator": "Marion Brault",
+        "original_title": "De la grammatologie",
+        "original_language": ["fr"]
+      },
+      "expected": {
+        "declared": true,
+        "method": "human_translation",
+        "status": "human_translation",
+        "translation_flag": null,
+        "original_title": "De la grammatologie",
+        "original_language": "fr",
+        "translator": "Marion Brault",
+        "issues": []
+      }
+    },
+    {
+      "name": "machine_translation_invents_no_attribution",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "translation_method": "machine_translation",
+        "original_language": "fr"
+      },
+      "expected": {
+        "declared": true,
+        "method": "machine_translation",
+        "status": "machine_translation",
+        "translation_flag": null,
+        "original_title": "",
+        "original_language": "fr",
+        "translator": "",
+        "issues": []
+      }
+    },
+    {
+      "name": "contradiction_original_with_flag_true",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "translation_method": "original",
+        "document_is_translation": true
+      },
+      "expected": {
+        "declared": true,
+        "method": "original",
+        "status": "original",
+        "translation_flag": true,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": [
+          "declares translation_method='original' while also declaring document_is_translation=true"
+        ]
+      }
+    },
+    {
+      "name": "contradiction_machine_with_flag_false",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "translation_method": "machine_translation",
+        "document_is_translation": false
+      },
+      "expected": {
+        "declared": true,
+        "method": "machine_translation",
+        "status": "machine_translation",
+        "translation_flag": false,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": [
+          "declares translation_method='machine_translation' while also declaring document_is_translation=false"
+        ]
+      }
+    },
+    {
+      "name": "out_of_vocabulary_method_is_visible",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "translation_method": "gpt-4o-mini"
+      },
+      "expected": {
+        "declared": true,
+        "method": null,
+        "status": null,
+        "translation_flag": null,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": [
+          "translation_method value 'gpt-4o-mini' is outside the disclosure vocabulary (original, human_translation, machine_translation); treated as unknown."
+        ]
+      }
+    },
+    {
+      "name": "non_boolean_flag_is_visible",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "document_is_translation": "yes"
+      },
+      "expected": {
+        "declared": true,
+        "method": null,
+        "status": null,
+        "translation_flag": null,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": ["document_is_translation value 'yes' is not a boolean; treated as undeclared."]
+      }
+    },
+    {
+      "name": "selected_assertion_wins_over_projection",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "translation_method": "machine_translation",
+        "field_assertions": {
+          "legacy.9fc1be47-491a-5e2a-867b-228cdaaeb0fd": [
+            {
+              "assertion_id": "q27-fixture-method-1",
+              "record_id": "book-00001",
+              "field_id": "legacy.9fc1be47-491a-5e2a-867b-228cdaaeb0fd",
+              "field_name": "translation_method",
+              "value": "human_translation",
+              "derivation_method": "inherited",
+              "evaluation_status": "not_evaluated",
+              "authority_status": "unreviewed",
+              "value_status": "present",
+              "method": "manifest_inheritance",
+              "reason": "Q27 shared fixture declaration."
+            }
+          ]
+        },
+        "current_field_assertions": {
+          "legacy.9fc1be47-491a-5e2a-867b-228cdaaeb0fd": "q27-fixture-method-1"
+        }
+      },
+      "expected": {
+        "declared": true,
+        "method": "human_translation",
+        "status": "human_translation",
+        "translation_flag": null,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": []
+      }
+    },
+    {
+      "name": "confirmed_absent_resolves_to_no_value",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "translation_method": "machine_translation",
+        "field_assertions": {
+          "legacy.9fc1be47-491a-5e2a-867b-228cdaaeb0fd": [
+            {
+              "assertion_id": "q27-fixture-method-2",
+              "record_id": "book-00001",
+              "field_id": "legacy.9fc1be47-491a-5e2a-867b-228cdaaeb0fd",
+              "field_name": "translation_method",
+              "value": null,
+              "derivation_method": "human",
+              "evaluation_status": "no_supported_value",
+              "authority_status": "human_confirmed",
+              "value_status": "confirmed_absent",
+              "reason": "Q27 shared fixture confirmed absence."
+            }
+          ]
+        },
+        "current_field_assertions": {
+          "legacy.9fc1be47-491a-5e2a-867b-228cdaaeb0fd": "q27-fixture-method-2"
+        }
+      },
+      "expected": {
+        "declared": true,
+        "method": null,
+        "status": null,
+        "translation_flag": null,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": []
+      }
+    },
+    {
+      "name": "unresolved_assertion_declares_without_value",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "translation_method": "machine_translation",
+        "field_assertions": {
+          "legacy.9fc1be47-491a-5e2a-867b-228cdaaeb0fd": [
+            {
+              "assertion_id": "q27-fixture-method-3",
+              "record_id": "book-00001",
+              "field_id": "legacy.9fc1be47-491a-5e2a-867b-228cdaaeb0fd",
+              "field_name": "translation_method",
+              "value": null,
+              "derivation_method": "model",
+              "evaluation_status": "no_supported_value",
+              "authority_status": "unreviewed",
+              "value_status": "unresolved",
+              "reason": "Q27 shared fixture unresolved assertion."
+            }
+          ]
+        },
+        "current_field_assertions": {
+          "legacy.9fc1be47-491a-5e2a-867b-228cdaaeb0fd": "q27-fixture-method-3"
+        }
+      },
+      "expected": {
+        "declared": true,
+        "method": null,
+        "status": null,
+        "translation_flag": null,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": []
+      }
+    },
+    {
+      "name": "assertion_flag_false_wins_over_projection",
+      "record": {
+        "record_id": "book-00001",
+        "work": "De la grammatologie",
+        "document_author": "Jacques Derrida",
+        "text": "Il n'y a pas de hors-texte.",
+        "document_language": ["fr"],
+        "document_is_translation": true,
+        "field_assertions": {
+          "legacy.95a8ea03-6702-5fb3-acaf-c7836e096787": [
+            {
+              "assertion_id": "q27-fixture-flag-1",
+              "record_id": "book-00001",
+              "field_id": "legacy.95a8ea03-6702-5fb3-acaf-c7836e096787",
+              "field_name": "document_is_translation",
+              "value": false,
+              "derivation_method": "inherited",
+              "evaluation_status": "not_evaluated",
+              "authority_status": "unreviewed",
+              "value_status": "present",
+              "method": "manifest_inheritance",
+              "reason": "Q27 shared fixture declaration."
+            }
+          ]
+        },
+        "current_field_assertions": {
+          "legacy.95a8ea03-6702-5fb3-acaf-c7836e096787": "q27-fixture-flag-1"
+        }
+      },
+      "expected": {
+        "declared": true,
+        "method": null,
+        "status": "original",
+        "translation_flag": false,
+        "original_title": "",
+        "original_language": "",
+        "translator": "",
+        "issues": []
+      }
+    }
+  ]
+}

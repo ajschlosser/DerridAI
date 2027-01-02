@@ -53,3 +53,90 @@ export default meta;
 type Story = StoryObj<typeof CorpusRecordResearchClaims>;
 export const Default: Story = {};
 export const None: Story = { args: { load: async () => ({ items: [] }) } };
+
+// The quotation check is a visible question beside locator resolution: a
+// known failure and an indeterminate check are always stated, a match is
+// shown as the only verified check, and an unchecked quotation stays silent.
+export const QuotationStatus: Story = {
+  args: {
+    load: async () => ({
+      items: [
+        {
+          claim_id: "c-1",
+          claim_text: "Unconditional hospitality exceeds every law of hospitality.",
+          relation: "supports",
+          record_revision: 4,
+          validated_by: "ann",
+          citation: { inline: "(Derrida, Of Hospitality, 25)" },
+          binding_status: "current",
+          quotation_status: "matched",
+        },
+        {
+          claim_id: "c-2",
+          claim_text: "The host becomes hostage.",
+          relation: "contextualizes",
+          record_revision: 2,
+          validated_by: "ann",
+          citation: {},
+          binding_status: "stale",
+          quotation_status: "failed",
+        },
+        {
+          claim_id: "c-3",
+          claim_text: "The gift is impossible.",
+          relation: "supports",
+          record_revision: 4,
+          validated_by: "ann",
+          citation: { inline: "(Derrida, The Gift, 8)" },
+          binding_status: "current",
+          quotation_status: "indeterminate",
+        },
+        {
+          claim_id: "c-4",
+          claim_text: "Différance is not a word.",
+          relation: "supports",
+          record_revision: 4,
+          validated_by: "ann",
+          citation: { inline: "(Derrida, Of Grammatology, 7)" },
+          binding_status: "current",
+        },
+      ],
+    }),
+  },
+};
+
+// A revision contradiction states itself beside the stale badge, in the UI's
+// locale: a moved Record names both revisions; a Record that declares no
+// current revision is a visible failure (D26), never a silent pass.
+export const RevisionWarning: Story = {
+  args: {
+    load: async () => ({
+      items: [
+        {
+          claim_id: "c-1",
+          claim_text: "Unconditional hospitality exceeds every law of hospitality.",
+          relation: "supports",
+          record_revision: 2,
+          validated_by: "ann",
+          citation: { inline: "(Derrida, Of Hospitality, 25)" },
+          binding_status: "stale",
+          revision_warning: "The cited Record was revised after this claim was validated.",
+          revision_warning_kind: "moved",
+          current_record_revision: 5,
+        },
+        {
+          claim_id: "c-2",
+          claim_text: "The host becomes hostage.",
+          relation: "contextualizes",
+          record_revision: 2,
+          validated_by: "ann",
+          citation: {},
+          binding_status: "stale",
+          revision_warning: "The cited Record declares no current revision.",
+          revision_warning_kind: "undeclared",
+          current_record_revision: null,
+        },
+      ],
+    }),
+  },
+};

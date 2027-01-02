@@ -131,6 +131,83 @@ describe("optional model suggestions", () => {
       .trigger("click");
     expect(wrapper.emitted("accepted")?.[0]).toEqual(["model_assisted"]);
   });
+  it("shows the coverage caveat and unresolved wording, and applies nothing before an explicit Add", async () => {
+    const resolveModel = vi.fn().mockResolvedValue({
+      source: "model_assisted",
+      model: "local",
+      expression: 'custom_role = "witness"',
+      unresolved: ["French wording was not recognized"],
+    });
+    const wrapper = mount(ResearchScopeSuggestions, {
+      props: {
+        instructions: "Only relevant witness passages in French",
+        filterExpression: "",
+        collection: "corpus",
+        fields: [],
+        inventoryData: {
+          works: [],
+          truncated: false,
+          fields: [{ key: "custom_role", type: "string", values: ["witness"] }],
+        },
+        resolveModel,
+        debounceMs: 1,
+      },
+    });
+    await settle();
+    await wrapper
+      .findAll("button")
+      .find((item) => item.text().includes("Suggest scope"))!
+      .trigger("click");
+    await settle();
+    // The proposed scope is shown — and never applied on its own.
+    expect(wrapper.text()).toContain('custom_role = "witness"');
+    expect(wrapper.emitted("update:filterExpression")).toBeUndefined();
+    // A valid proposal is never presented as verified coverage of the instruction.
+    expect(wrapper.text()).toContain("not verified coverage of every instruction");
+    // Unresolved wording stays visible next to the proposal.
+    expect(wrapper.text()).toContain("French wording was not recognized");
+    // The explicit Add step is the only path into the filter expression.
+    await wrapper
+      .findAll("button")
+      .find((item) => item.text() === "Add to filter")!
+      .trigger("click");
+    expect(wrapper.emitted("update:filterExpression")![0]).toEqual(['custom_role = "witness"']);
+    expect(wrapper.emitted("accepted")?.[0]).toEqual(["model_assisted"]);
+  });
+  it("reports an empty model proposal as unresolved wording instead of applying anything", async () => {
+    const resolveModel = vi.fn().mockResolvedValue({
+      source: "model_assisted",
+      model: "local",
+      expression: "",
+      unresolved: ["early versus late was not recognized"],
+    });
+    const wrapper = mount(ResearchScopeSuggestions, {
+      props: {
+        instructions: "Early witness passages only",
+        filterExpression: "",
+        collection: "corpus",
+        fields: [],
+        inventoryData: {
+          works: [],
+          truncated: false,
+          fields: [{ key: "custom_role", type: "string", values: ["witness"] }],
+        },
+        resolveModel,
+        debounceMs: 1,
+      },
+    });
+    await settle();
+    await wrapper
+      .findAll("button")
+      .find((item) => item.text().includes("Suggest scope"))!
+      .trigger("click");
+    await settle();
+    expect(wrapper.text()).toContain("could not safely resolve a hard constraint");
+    expect(wrapper.text()).toContain("early versus late was not recognized");
+    expect(wrapper.emitted("update:filterExpression")).toBeUndefined();
+    // With no expression there is nothing to add, and nothing was applied.
+    expect(wrapper.findAll("button").some((item) => item.text() === "Add to filter")).toBe(false);
+  });
   it("rejects a late model result after collection identity changes", async () => {
     let complete!: (value: {
       source: "model_assisted";

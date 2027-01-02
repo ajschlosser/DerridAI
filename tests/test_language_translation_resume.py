@@ -28,14 +28,9 @@ from __future__ import annotations
 import importlib
 import json
 import sys
-from pathlib import Path
 from types import ModuleType
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-
-
 
 
 def test_translation_tolerates_under_ten_percent_and_retains_partial_for_larger_failure(monkeypatch):
@@ -136,8 +131,6 @@ def test_rag_grades_preserve_full_structured_output():
     untouched raw_output. Why: graders explain themselves; discarding that loses the
     audit trail.
     """
-    if str(ROOT / "api") not in sys.path:
-        sys.path.insert(0, str(ROOT / "api"))
     module = importlib.import_module("app.llm_tools")
     raw = {
         "categories": {

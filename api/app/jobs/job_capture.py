@@ -29,7 +29,7 @@ from typing import Any
 
 from ..source.source_capture import CorpusCaptureService
 from ..source.source_identity import CaptureError
-from .job_state import JobPayloadList, PersistentJobStateMixin, iso_now
+from .job_state import JobPayloadList, PersistentJobStateMixin, error_details, iso_now
 
 ACTIVE = {"queued", "running", "cancelling"}
 KINDS = {"discover", "acquire", "retry", "refresh"}
@@ -111,6 +111,7 @@ class CaptureJobManager(PersistentJobStateMixin):
 
         status = "completed"
         error: str | None = None
+        failure: dict[str, Any] | None = None
         try:
             if kind in {"discover", "refresh"}:
                 result = self.service.discover(capture_id, cancelled=cancelled, progress=progress)
@@ -127,10 +128,17 @@ class CaptureJobManager(PersistentJobStateMixin):
                     "progress": copy.deepcopy(result.get("progress") or {}),
                 }
         except CaptureError as exc:
+            # A classified, user-presentable domain failure: its message and
+            # code are controlled copy, so they stay as is.
             status, error = "failed", exc.message
             self.service.store.update_capture(capture_id, status="failed", phase="failed", errors=[exc.to_dict()])
         except Exception as exc:  # noqa: BLE001 - the durable record must say why the job stopped
-            status, error = "failed", str(exc) or exc.__class__.__name__
+            # An unexpected failure can quote captured source material; the job
+            # record and the capture errors carry the bounded coded contract,
+            # and the raw text is logged server-side only by error_details.
+            status = "failed"
+            failure = error_details(exc)
+            error = failure["message"]
             self.service.store.update_capture(capture_id, status="failed", phase="failed", errors=[{"code": "acquisition_failed", "message": error}])
         with self._lock:
             job = self._jobs[job_id]
@@ -138,6 +146,10 @@ class CaptureJobManager(PersistentJobStateMixin):
             job["finished_at"] = iso_now()
             if error:
                 job["fatal_error"] = job["error_message"] = error
+            if failure:
+                job["error_code"] = failure["code"]
+                job["error_exception_type"] = failure["exception_type"]
+                job["http_status"] = failure["http_status"]
         self._persist_job(job_id)
         with self._lock:
             self._threads.pop(job_id, None)

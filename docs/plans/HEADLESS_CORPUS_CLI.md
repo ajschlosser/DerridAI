@@ -140,15 +140,18 @@ runtime capabilities is unavailable.
 ## YAML configuration contract
 
 The YAML document is a versioned application contract independent of the web form and REST request
-model. Version 1 remains a compatibility input. Version 2 is the preferred run envelope: it retains
-the same source/provider/review/publication settings while embedding the exact resolved Corpus
-Builder pipeline definitions, canonical hashes, and required strategy versions. `derridai config
-migrate` converts a v1 file using the current installed assignments.
+model. Version 2 is the only accepted run envelope (owner ruling D22 removed the v1
+compatibility bridge): it retains the source/provider/review/publication settings while embedding
+the exact resolved Corpus Builder pipeline definitions, canonical hashes, and required strategy
+versions. A file declaring version 1, an unknown format marker, or an unsupported version is
+rejected with a configuration error and is never migrated, relabeled, or deleted.
 
-Legacy v1 shape:
+Current v2 shape (section settings shown; each `pipelines.assignments` entry holds one resolved
+pipeline binding — definition, hash, required strategy versions, and optional overrides):
 
 ```yaml
-version: 1
+format: derridai-corpus-run
+version: 2
 
 source:
   ocr_mode: auto
@@ -200,12 +203,17 @@ review:
 publication:
   profile: research
   compression: zstd
+
+pipelines:
+  assignments:
+    corpus_document_manifest: { /* resolved binding */ }
+    # ... one binding per required headless feature
 ```
 
 Rules:
 
 - unknown keys fail validation;
-- the configuration version is mandatory;
+- the run-envelope format and version are mandatory and must match the current contract;
 - validation completes before source extraction;
 - relative paths resolve relative to the YAML file, not the current working
   directory;
@@ -278,7 +286,6 @@ Planned stable commands:
 ```text
 derridai --version
 derridai config validate --config FILE
-derridai config migrate --config FILE [--output FILE] [--json]
 derridai pipeline capabilities [--json]
 derridai pipeline export --pipeline-id ID --version N [--output FILE]
 derridai pipeline validate --config FILE [--json]
@@ -313,18 +320,18 @@ Initial exit-code categories:
 
 Status values are `DONE`, `IN PROGRESS`, `TODO`, and `BLOCKED`.
 
-| Phase                                | Status      | Work                                                                                                                                                                                   |
-| ------------------------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0. Architecture                      | DONE        | Establish native-binary/Nuitka direction, shared-engine boundary, output profiles, automatic-authority rules, and versioned YAML contract.                                             |
-| 1. CLI/config spine                  | IN PROGRESS | v1 validation/build wiring is implemented; v2 embeds pipeline definitions/hashes/strategy versions and v1 migration is implemented; direct embedded-definition execution remains.      |
-| 2. Headless runner                   | IN PROGRESS | Synchronous source-to-publication orchestration through the shared Corpus Builder is implemented; compiled-binary end-to-end acceptance remains.                                       |
-| 3. Automatic settlement              | IN PROGRESS | The headless runner uses shared autonomous settlement without granting human authority; broader end-to-end regression coverage remains.                                                |
-| 4. Research projection               | IN PROGRESS | Schema-driven allow-list research `.jsonl.zst` output and atomic replacement are implemented; a research reproducibility/integrity sidecar remains.                                    |
-| 5. cELF projection                   | IN PROGRESS | cELF output routes through canonical publication/conformance and copies the canonical integrity sidecar; compiled-binary acceptance remains.                                           |
-| 6. Runtime diagnostics               | IN PROGRESS | `derridai doctor` reports platform, writable paths, helpers, NLP resources, source-kind readiness and pipeline bindings; provider reachability is intentionally not probed by default. |
-| 7. Native packaging                  | IN PROGRESS | Add Nuitka build configuration and target-OS CI matrix; prove standalone artifacts first, then evaluate onefile.                                                                       |
-| 8. Cross-platform acceptance         | TODO        | Run the same deterministic fixture corpus on Ubuntu, Windows 11-compatible runner, macOS x86_64, and macOS arm64; compare semantic output/integrity expectations.                      |
-| 9. Documentation/release integration | TODO        | Update README, USER_GUIDE, ARCHITECTURE, CONTRIBUTING, release gates, artifact signing/checksums, and installation instructions.                                                       |
+| Phase                                | Status      | Work                                                                                                                                                                                    |
+| ------------------------------------ | ----------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0. Architecture                      | DONE        | Establish native-binary/Nuitka direction, shared-engine boundary, output profiles, automatic-authority rules, and versioned YAML contract.                                              |
+| 1. CLI/config spine                  | IN PROGRESS | v2 run-envelope validation/build wiring is implemented and is the only accepted contract (the v1 bridge was removed by owner ruling D22); direct embedded-definition execution remains. |
+| 2. Headless runner                   | IN PROGRESS | Synchronous source-to-publication orchestration through the shared Corpus Builder is implemented; compiled-binary end-to-end acceptance remains.                                        |
+| 3. Automatic settlement              | IN PROGRESS | The headless runner uses shared autonomous settlement without granting human authority; broader end-to-end regression coverage remains.                                                 |
+| 4. Research projection               | IN PROGRESS | Schema-driven allow-list research `.jsonl.zst` output and atomic replacement are implemented; a research reproducibility/integrity sidecar remains.                                     |
+| 5. cELF projection                   | IN PROGRESS | cELF output routes through canonical publication/conformance and copies the canonical integrity sidecar; compiled-binary acceptance remains.                                            |
+| 6. Runtime diagnostics               | IN PROGRESS | `derridai doctor` reports platform, writable paths, helpers, NLP resources, source-kind readiness and pipeline bindings; provider reachability is intentionally not probed by default.  |
+| 7. Native packaging                  | IN PROGRESS | Add Nuitka build configuration and target-OS CI matrix; prove standalone artifacts first, then evaluate onefile.                                                                        |
+| 8. Cross-platform acceptance         | TODO        | Run the same deterministic fixture corpus on Ubuntu, Windows 11-compatible runner, macOS x86_64, and macOS arm64; compare semantic output/integrity expectations.                       |
+| 9. Documentation/release integration | TODO        | Update README, USER_GUIDE, ARCHITECTURE, CONTRIBUTING, release gates, artifact signing/checksums, and installation instructions.                                                        |
 
 ## Acceptance criteria
 

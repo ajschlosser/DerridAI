@@ -25,7 +25,7 @@ WEIGHTS in api/app/main_text_start.py if it does not.
 
     python3 scripts/evaluate_main_text_start.py [corpus_root]
 
-The corpus root defaults to the repository's own (see api/app/corpus_builder.corpus_root).
+The corpus root defaults to the repository's own (see api/app/corpus/corpus_builder.corpus_root).
 """
 
 from __future__ import annotations

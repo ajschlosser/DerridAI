@@ -42,13 +42,10 @@ def test_rag_schema_rejects_blank_numeric_values():
     Why: an empty form field arrives as "" (or null). Accepting it would let a bogus
     value reach retrieval (k, fetch_k, lambda_mult) or concurrency limits.
     """
-    import sys
 
     import pytest
-    from pydantic import ValidationError
-    if str(ROOT / "api") not in sys.path:
-        sys.path.insert(0, str(ROOT / "api"))
     from app.models import RAGRunRequest
+    from pydantic import ValidationError
 
     with pytest.raises(ValidationError):
         RAGRunRequest.model_validate({
@@ -72,8 +69,6 @@ def test_custom_role_store_round_trip(tmp_path, monkeypatch):
     Key rule: even if "page.users" is requested, it is dropped, because system
     administration stays outside every non-admin role.
     """
-    import sys
-    sys.path.insert(0, str(ROOT / "api"))
     from app import auth
 
     monkeypatch.setattr(auth, "settings", SimpleNamespace(auth_db_path=str(tmp_path / "auth.sqlite3")))
@@ -104,8 +99,7 @@ def test_custom_role_store_round_trip(tmp_path, monkeypatch):
 def test_legacy_role_column_is_backfilled_then_removed(tmp_path, monkeypatch):
     """Opening a pre-assignment database preserves roles without retaining dual state."""
     import sqlite3
-    import sys
-    sys.path.insert(0, str(ROOT / "api"))
+
     from app import auth
 
     path = tmp_path / "legacy-auth.sqlite3"
@@ -134,8 +128,7 @@ def test_capability_catalog_has_locale_keys():
     ids. A catalog entry without those keys would stay English in French.
     """
     import ast
-    import sys
-    sys.path.insert(0, str(ROOT / "api"))
+
     from app.auth import CAPABILITY_CATALOG
 
     def locale_keys(path, name):
@@ -167,10 +160,7 @@ def test_capability_catalog_has_locale_keys():
 
 def test_rag_request_defaults_keep_both_locales_and_hybrid_search():
     """Default factories must stay typed lists of the closed vocabularies."""
-    import sys
 
-    if str(ROOT / "api") not in sys.path:
-        sys.path.insert(0, str(ROOT / "api"))
     from app.models import RAGRunRequest
 
     body = RAGRunRequest(prompt="What is a trace?")
@@ -181,10 +171,7 @@ def test_rag_request_defaults_keep_both_locales_and_hybrid_search():
 
 def test_language_metadata_accepts_a_tuple_of_codes():
     """Store language tags take a sequence, not only a mutable list."""
-    import sys
 
-    if str(ROOT / "api") not in sys.path:
-        sys.path.insert(0, str(ROOT / "api"))
     from app.chroma_store import ChromaStore
 
     codes, role = ChromaStore._infer_language_metadata("Works", ("en", "fr"), None)

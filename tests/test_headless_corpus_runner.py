@@ -21,8 +21,11 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from app.corpus.corpus_run_config import HEADLESS_CORPUS_PIPELINE_FEATURES
-from app.corpus_cli_config import CorpusProcessingConfig
+from app.corpus.corpus_run_config import (
+    HEADLESS_CORPUS_PIPELINE_FEATURES,
+    CorpusRunConfigV2,
+    default_run_envelope,
+)
 from app.headless_corpus_runner import HeadlessCorpusRunner
 from app.metadata.metadata_schema import default_schema
 
@@ -136,7 +139,7 @@ def test_headless_runner_uses_shared_build_then_emits_research_projection(tmp_pa
     source = tmp_path / "source.txt"
     source.write_text("A source-bound passage.", encoding="utf-8")
     output = tmp_path / "out.jsonl.zst"
-    config = CorpusProcessingConfig.model_validate({"version": 1})
+    config = default_run_envelope()
     runner, repository, manager = _runner(tmp_path)
 
     result = runner.run(source, config, output=output)
@@ -168,9 +171,9 @@ def test_headless_runner_celf_profile_copies_canonical_publication_and_sidecar(t
     source = tmp_path / "source.txt"
     source.write_text("A source-bound passage.", encoding="utf-8")
     output = tmp_path / "celf.jsonl.zst"
-    config = CorpusProcessingConfig.model_validate(
-        {"version": 1, "publication": {"profile": "celf"}}
-    )
+    payload = default_run_envelope().public_snapshot()
+    payload["publication"]["profile"] = "celf"
+    config = CorpusRunConfigV2.model_validate(payload)
     runner, _repository, _manager = _runner(tmp_path)
 
     result = runner.run(source, config, output=output)

@@ -153,3 +153,74 @@ describe("Document manifest editor origins", () => {
     expect(wrapper.findAll(".origin-alt").length).toBeGreaterThan(0);
   });
 });
+
+// The documentary translation method (Q27/D20) is declared beside the
+// translation flag with the same draft semantics: it follows the server until
+// the reviewer edits it, an undeclared method stays unknown, and the editor
+// only ever offers the contract's closed vocabulary.
+describe("Document manifest editor translation method", () => {
+  const methodSelect = (wrapper: any) =>
+    wrapper
+      .findAll("label")
+      .find((l: any) => /translation method/i.test(l.text()))!
+      .find("select");
+
+  it("saves a changed method as the only change", async () => {
+    const wrapper = mount(DocumentManifestEditor, {
+      props: { manifest: manifest({ translation_method: "human_translation" }) },
+    });
+    expect((methodSelect(wrapper).element as HTMLSelectElement).value).toBe("human_translation");
+    await methodSelect(wrapper).setValue("machine_translation");
+    expect(wrapper.text()).toContain("1 unsaved change");
+    await wrapper.get("form").trigger("submit");
+    expect(wrapper.emitted("save")![0][0]).toEqual({ translation_method: "machine_translation" });
+  });
+
+  it("clears the method when the reviewer returns it to unknown", async () => {
+    const wrapper = mount(DocumentManifestEditor, {
+      props: { manifest: manifest({ translation_method: "machine_translation" }) },
+    });
+    await methodSelect(wrapper).setValue("");
+    await wrapper.get("form").trigger("submit");
+    expect(wrapper.emitted("save")![0][0]).toEqual({ translation_method: null });
+  });
+
+  it("keeps an unsaved method edit when the same manifest is handed in again", async () => {
+    const wrapper = mount(DocumentManifestEditor, {
+      props: { manifest: manifest({ translation_method: "original" }) },
+    });
+    await methodSelect(wrapper).setValue("machine_translation");
+    await wrapper.setProps({
+      manifest: manifest({ translation_method: "original" }),
+    });
+    expect((methodSelect(wrapper).element as HTMLSelectElement).value).toBe("machine_translation");
+    expect(wrapper.text()).toContain("1 unsaved change");
+  });
+
+  it("follows a server method change until the reviewer edits the field", async () => {
+    const wrapper = mount(DocumentManifestEditor, {
+      props: { manifest: manifest({ translation_method: "original" }) },
+    });
+    await wrapper.setProps({
+      manifest: manifest({ translation_method: "machine_translation" }),
+    });
+    expect((methodSelect(wrapper).element as HTMLSelectElement).value).toBe("machine_translation");
+    expect(wrapper.text()).toContain("No unsaved changes");
+  });
+
+  it("never adopts an out-of-vocabulary server value as a declared method", async () => {
+    const wrapper = mount(DocumentManifestEditor, {
+      props: { manifest: manifest({ translation_method: "gpt-4o-mini" }) },
+    });
+    expect((methodSelect(wrapper).element as HTMLSelectElement).value).toBe("");
+    expect(wrapper.text()).toContain("No unsaved changes");
+  });
+
+  it("offers only the contract vocabulary plus unknown", () => {
+    const wrapper = mount(DocumentManifestEditor, { props: { manifest: manifest() } });
+    const options = methodSelect(wrapper)
+      .findAll("option")
+      .map((option: any) => option.attributes("value"));
+    expect(options).toEqual(["", "original", "human_translation", "machine_translation"]);
+  });
+});

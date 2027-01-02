@@ -25,15 +25,7 @@ prompt rendering used by segmentation execution.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
-from pydantic import ValidationError
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.corpus.corpus_models import (
     CORPUS_PROFILES,
     PROFILE_VERSION,
@@ -42,6 +34,7 @@ from app.corpus.corpus_models import (
     segmentation_dimensions_for_profile,
 )
 from app.corpus.corpus_segmentation_execution import _boundary_dimension_prompt_phrase
+from pydantic import ValidationError
 
 
 def test_default_profile_explicitly_owns_segmentation_dimensions():

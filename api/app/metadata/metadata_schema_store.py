@@ -47,6 +47,22 @@ class SchemaNotFound(KeyError):
     pass
 
 
+class SchemaInvalid(ValueError):
+    """A saved schema file exists but could not be read or validated.
+
+    Distinct from SchemaNotFound on purpose: a damaged or invalid saved
+    schema is a visible failure with a known location, not an absent
+    schema. Reporting it as "not found" hides the real state from the
+    reviewer who saved it (cELF remediation: a failure must not look
+    like a routine absence).
+    """
+
+    def __init__(self, schema_id: str, reason: str) -> None:
+        super().__init__(f"Metadata schema '{schema_id}' is unreadable or invalid: {reason}")
+        self.schema_id = schema_id
+        self.reason = reason
+
+
 class SchemaLocked(ValueError):
     pass
 
@@ -70,10 +86,19 @@ class SchemaStore:
         built_in = builtin_schema(schema_id)
         if built_in is not None:
             return built_in
+        path = self._path(schema_id)
         try:
-            return MetadataSchema.model_validate({**json.loads(self._path(schema_id).read_text(encoding="utf-8")), "id": schema_id})
-        except (OSError, ValueError) as exc:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except OSError as exc:
             raise SchemaNotFound(schema_id) from exc
+        except ValueError as exc:
+            raise SchemaInvalid(schema_id, f"the stored file is not valid JSON ({exc})") from exc
+        if not isinstance(raw, dict):
+            raise SchemaInvalid(schema_id, "the stored file is not a JSON object")
+        try:
+            return MetadataSchema.model_validate({**raw, "id": schema_id})
+        except ValueError as exc:
+            raise SchemaInvalid(schema_id, f"the stored schema does not meet the contract ({exc})") from exc
 
     def list(self) -> list[dict[str, Any]]:
         schemas = list(builtin_schemas())
@@ -82,8 +107,8 @@ class SchemaStore:
                 continue  # built-ins cannot be shadowed by stale or manually copied files
             try:
                 schemas.append(self.get(path.stem))
-            except SchemaNotFound:
-                continue  # a damaged file must not hide the others
+            except (SchemaNotFound, SchemaInvalid):
+                continue  # a missing, damaged or invalid file must not hide the others
         return [
             {
                 "id": s.id,

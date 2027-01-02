@@ -18,7 +18,7 @@ from app.autonomous import Policy, may_accept, settle_record
 
 
 def rec(**status):
-    return {"record_id": "r", "discourse_role": "assertion", "metadata_field_status": status}
+    return {"record_id": "r", "record_revision": 1, "discourse_role": "assertion", "metadata_field_status": status}
 
 
 def unresolved(conf, value="critique", code="low_confidence"):
@@ -110,10 +110,10 @@ def _setup(tmp_path: Path):
 
 def test_hands_free_settles_accepts_and_reports_what_it_could_not(tmp_path):
     m, repo, bid = _setup(tmp_path)
-    good = {"record_id": "good", "text": "t", "discourse_role": "assertion", "region_type": "main_text", "primary_text": True,
+    good = {"record_id": "good", "record_revision": 1, "text": "t", "discourse_role": "assertion", "region_type": "main_text", "primary_text": True,
             "metadata_field_status": {"stance": unresolved(0.9), "discourse_role": {"status": "model_inferred"}, "region_type": {"status": "deterministic"}, "primary_text": {"status": "deterministic"}}}
-    hopeless = {"record_id": "hopeless", "text": "t", "discourse_role": "assertion", "metadata_field_status": {"target": {"status": "unresolved", "method": "llm", "reason_code": "ambiguous"}}}
-    touched = {"record_id": "touched", "text": "t", "human_touched_fields": ["stance"], "metadata_field_status": {"stance": unresolved(0.9)}}
+    hopeless = {"record_id": "hopeless", "record_revision": 1, "text": "t", "discourse_role": "assertion", "metadata_field_status": {"target": {"status": "unresolved", "method": "llm", "reason_code": "ambiguous"}}}
+    touched = {"record_id": "touched", "record_revision": 1, "text": "t", "human_touched_fields": ["stance"], "metadata_field_status": {"stance": unresolved(0.9)}}
     repo.save_records(bid, [good, hopeless, touched])
     report = m.run_autonomous(bid, {"model": "", "autonomous": {"enabled": True, "passes": 0}})
     saved = {r["record_id"]: r for r in repo.load_records(bid)}
@@ -145,9 +145,9 @@ def test_settlement_writes_only_changed_rows_and_keeps_the_jsonl_projection_stal
     """
     m, repo, bid = _setup(tmp_path)
     repo.save_records(bid, [
-        {"record_id": "good", "text": "t", "discourse_role": "assertion", "region_type": "main_text", "primary_text": True,
+        {"record_id": "good", "record_revision": 1, "text": "t", "discourse_role": "assertion", "region_type": "main_text", "primary_text": True,
          "metadata_field_status": {"stance": unresolved(0.9), "discourse_role": {"status": "model_inferred"}, "region_type": {"status": "deterministic"}, "primary_text": {"status": "deterministic"}}},
-        {"record_id": "hopeless", "text": "t", "discourse_role": "assertion", "metadata_field_status": {"target": {"status": "unresolved", "method": "llm", "reason_code": "ambiguous"}}},
+        {"record_id": "hopeless", "record_revision": 1, "text": "t", "discourse_role": "assertion", "metadata_field_status": {"target": {"status": "unresolved", "method": "llm", "reason_code": "ambiguous"}}},
     ])
     jsonl_path = repo.build_records_path(bid)
     before_bytes = jsonl_path.read_bytes()
@@ -171,10 +171,10 @@ def test_settlement_summary_agrees_with_publication_time_recomputation(tmp_path)
     """
     m, repo, bid = _setup(tmp_path)
     repo.save_records(bid, [
-        {"record_id": "good", "text": "t", "discourse_role": "assertion", "region_type": "main_text", "primary_text": True,
+        {"record_id": "good", "record_revision": 1, "text": "t", "discourse_role": "assertion", "region_type": "main_text", "primary_text": True,
          "metadata_field_status": {"stance": unresolved(0.9), "discourse_role": {"status": "model_inferred"}, "region_type": {"status": "deterministic"}, "primary_text": {"status": "deterministic"}}},
-        {"record_id": "hopeless", "text": "t", "discourse_role": "assertion", "metadata_field_status": {"target": {"status": "unresolved", "method": "llm", "reason_code": "ambiguous"}}},
-        {"record_id": "stale_touched", "text": "t", "human_touched_fields": ["stance"],
+        {"record_id": "hopeless", "record_revision": 1, "text": "t", "discourse_role": "assertion", "metadata_field_status": {"target": {"status": "unresolved", "method": "llm", "reason_code": "ambiguous"}}},
+        {"record_id": "stale_touched", "record_revision": 1, "text": "t", "human_touched_fields": ["stance"],
          "metadata_field_status": {"stance": unresolved(0.9)}},
     ])
     report = m.run_autonomous(bid, {"model": "", "autonomous": {"enabled": True, "passes": 0}})

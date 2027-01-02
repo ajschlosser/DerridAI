@@ -38,6 +38,7 @@ from .field_assertions import (
     project_record_assertions,
     store_assertion,
 )
+from .record_revision import declared_record_revision
 
 # Why a field is waiting on a person, when a model proposed something for it.
 PROPOSAL_REASONS = {
@@ -145,7 +146,7 @@ def settle_record(record: dict[str, Any], policy: Policy) -> dict[str, Any]:
             "value": proposed,
             "legacy_metadata": {**assertion.legacy_metadata, "autonomous_decision": decision},
             "reason": assertion.reason or f"Selected by autonomous policy; reported confidence {pct}.",
-            "record_revision": int(record.get("record_revision") or assertion.record_revision or 1),
+            "record_revision": declared_record_revision(record, operation="the autonomous policy decision"),
             "supersedes_assertion_id": assertion.assertion_id,
             "created_at": decision["at"],
         })

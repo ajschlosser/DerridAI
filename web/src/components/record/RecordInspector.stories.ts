@@ -75,3 +75,38 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 export const Default: Story = {};
+
+// The documentary translation disclosure (Q27/D20): a known machine
+// translation is provenance, presented with its declared reference and never
+// an invented attribution.
+export const MachineTranslatedRecord: Story = {
+  args: {
+    snapshot: {
+      ...snapshot,
+      record_id: "grammatologie-00007",
+      record: {
+        ...snapshot.record,
+        work: "De la grammatologie",
+        translation_method: "machine_translation",
+        original_language: "fr",
+      },
+    },
+  },
+};
+
+// Contradictory declarations stay visible as a review issue instead of being
+// silently resolved by picking a winner.
+export const ContradictoryDeclarations: Story = {
+  args: {
+    snapshot: {
+      ...snapshot,
+      record_id: "grammatologie-00008",
+      record: {
+        ...snapshot.record,
+        work: "De la grammatologie",
+        translation_method: "original",
+        document_is_translation: true,
+      },
+    },
+  },
+};

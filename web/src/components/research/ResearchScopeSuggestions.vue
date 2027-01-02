@@ -231,6 +231,9 @@ function reason(item: { reason: string; phrase: string; params: Record<string, s
       >
         {{ i18n.t("research.scope.add") }}
       </button>
+      <p v-if="modelResult.expression" class="note">
+        {{ i18n.t("research.scope.model_coverage_note") }}
+      </p>
       <p v-for="(phrase, index) in modelResult.unresolved" :key="index">{{ phrase }}</p>
       <p v-if="!modelResult.expression">{{ i18n.t("research.scope.model_empty") }}</p>
     </div>

@@ -35,8 +35,6 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 from app.config import APP_VERSION
 from app.corpus import corpus_builder as cb
 
@@ -52,7 +50,7 @@ def make(tmp_path: Path, *, status: str = "awaiting_review", stage: str = "revie
     build.update(manifest_revision=1)
     repo.save_build(build)
     rows = [
-        {"record_id": f"r{i}", "text": f"text {i}", "accepted": True, "review_disposition": "accepted", "metadata_field_status": {}}
+        {"record_id": f"r{i}", "record_revision": 1, "text": f"text {i}", "accepted": True, "review_disposition": "accepted", "metadata_field_status": {}}
         for i in (1, 2)
     ]
     repo.save_records(build["build_id"], rows)

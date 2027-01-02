@@ -16,23 +16,85 @@
  * along with this program.  If not, see <https://www.gnu.org/licenses/>.
  */
 
-import type { CitationResult, EvidenceRef, PublicationRecord } from "./types";
+import type { CitationResult, EvidenceRef, PublicationRecord, SourceSpan } from "./types";
 
-function firstPrintedPage(record: PublicationRecord): string | number | undefined {
-  const direct = record.printed_page ?? record.page_start ?? record.page;
-  if (direct != null) return direct;
-  for (const span of record.source_spans ?? []) {
-    if (span.printed_page != null) return span.printed_page;
+type PageBound = string | number;
+
+function recorded(value: unknown): value is PageBound {
+  return value != null && value !== "";
+}
+
+function firstRecorded(values: unknown[]): PageBound | undefined {
+  for (const value of values) {
+    if (recorded(value)) return value;
   }
   return undefined;
+}
+
+function spanValue(span: SourceSpan, key: string): unknown {
+  return (span as Record<string, unknown>)[key];
+}
+
+function firstSpanValue(spans: SourceSpan[] | undefined, key: string): unknown {
+  for (const span of spans ?? []) {
+    const value = spanValue(span, key);
+    if (recorded(value)) return value;
+  }
+  return undefined;
+}
+
+/**
+ * The recorded locator axes of one publication record (cELF remediation R24).
+ *
+ * Printed page labels, physical/PDF pages and audio seconds are distinct
+ * coordinate systems; each axis is reported from the axes that recorded it
+ * and never substituted by another. A record that declares nothing declares
+ * no locator: the axes stay absent rather than being filled from a
+ * differently-named key.
+ */
+function locatorAxes(record: PublicationRecord) {
+  const spans = record.source_spans;
+  const printedStart = firstRecorded([
+    record.printed_page,
+    firstSpanValue(spans, "printed_page"),
+    firstSpanValue(spans, "printed_page_start"),
+    firstSpanValue(spans, "printed_page_label"),
+  ]);
+  const printedEnd = firstRecorded([
+    firstSpanValue(spans, "printed_page_end"),
+    firstSpanValue(spans, "printed_page_label"),
+  ]);
+  const physicalStart = firstRecorded([
+    record.page_start,
+    record.page,
+    firstSpanValue(spans, "physical_page"),
+    firstSpanValue(spans, "physical_page_start"),
+  ]);
+  const physicalEnd = firstRecorded([record.page_end, firstSpanValue(spans, "physical_page_end")]);
+  let timeStart: number | undefined;
+  let timeEnd: number | undefined;
+  for (const span of spans ?? []) {
+    const start = spanValue(span, "time_start");
+    const end = spanValue(span, "time_end");
+    if (typeof start === "number" && Number.isFinite(start)) {
+      timeStart = start;
+      timeEnd = typeof end === "number" && Number.isFinite(end) ? end : undefined;
+      break;
+    }
+  }
+  return { printedStart, printedEnd, physicalStart, physicalEnd, timeStart, timeEnd };
 }
 
 export function formatCitation(record: PublicationRecord): CitationResult {
   const base = String(
     record.full_citation || record.citation || record.work || record.record_id || "",
   ).trim();
-  const start = firstPrintedPage(record);
-  const end = record.page_end as string | number | undefined;
+  const axes = locatorAxes(record);
+  // The display citation renders the source's own pagination: printed page
+  // labels when the record declares them, otherwise physical pages. Bounds
+  // never cross axes — a printed label is never paired with a physical end.
+  const start = axes.printedStart ?? axes.physicalStart;
+  const end = axes.printedStart != null ? axes.printedEnd : axes.physicalEnd;
   let plain = base;
   if (start != null && !/\bp{1,2}\.\s*\d/i.test(base)) {
     plain =
@@ -40,12 +102,25 @@ export function formatCitation(record: PublicationRecord): CitationResult {
         ? `${base}, pp. ${start}–${end}`
         : `${base}, p. ${start}`;
   }
+  const kind =
+    axes.printedStart != null
+      ? "printed"
+      : axes.physicalStart != null
+        ? "physical"
+        : axes.timeStart != null
+          ? "time"
+          : undefined;
   return {
     plain,
     locator: {
       recordId: String(record.record_id),
-      printedPageStart: start,
-      printedPageEnd: end,
+      ...(kind ? { kind } : {}),
+      ...(axes.printedStart != null ? { printedPageStart: axes.printedStart } : {}),
+      ...(axes.printedEnd != null ? { printedPageEnd: axes.printedEnd } : {}),
+      ...(axes.physicalStart != null ? { physicalPageStart: axes.physicalStart } : {}),
+      ...(axes.physicalEnd != null ? { physicalPageEnd: axes.physicalEnd } : {}),
+      ...(axes.timeStart != null ? { timeStart: axes.timeStart } : {}),
+      ...(axes.timeEnd != null ? { timeEnd: axes.timeEnd } : {}),
     },
   };
 }

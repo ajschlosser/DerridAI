@@ -16,15 +16,16 @@
 
 """Version-2 run envelope for headless Corpus Builder execution.
 
-The v1 CorpusProcessingConfig remains a compatibility input. Version 2 separates
-run-envelope concerns from executable pipeline definitions and pins the pipeline
-identities/strategy versions that were current when the file was exported. The
-existing v1 adapter remains the temporary bridge into the Corpus Builder request
-model while more execution settings move onto registered pipeline strategies.
+Owner ruling D22 removed the v1 CorpusProcessingConfig compatibility bridge:
+the v2 run envelope is the only accepted corpus-run contract. It separates
+run-envelope concerns from executable pipeline definitions and pins the
+pipeline identities/strategy versions that were current when the file was
+exported.
 """
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -34,7 +35,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from ..corpus_cli_config import (
     AutomaticReviewConfig,
-    CorpusProcessingConfig,
     EnrichmentConfig,
     MetadataConfig,
     ProcessingConfig,
@@ -57,8 +57,8 @@ from ..pipelines.models import (
 from ..pipelines.overrides import resolve_pipeline_config
 from ..pipelines.service import pipeline_hash, pipeline_service
 
-RUN_ENVELOPE_FORMAT = "derridai-corpus-run"
-RUN_ENVELOPE_VERSION = 2
+RUN_ENVELOPE_FORMAT: Literal["derridai-corpus-run"] = "derridai-corpus-run"
+RUN_ENVELOPE_VERSION: Literal[2] = 2
 
 # Assignments the unattended Corpus Builder can exercise during a normal
 # source -> enrichment -> publication run. Reviewer-only actions are excluded.
@@ -256,28 +256,68 @@ class CorpusRunConfigV2(_StrictConfigModel):
                 )
         return self
 
-    def _v1_adapter(self) -> CorpusProcessingConfig:
-        """Project envelope-only settings through the existing request adapter."""
-
-        return CorpusProcessingConfig.model_validate(
-            {
-                "version": 1,
-                "source": self.source.model_dump(mode="json"),
-                "processing": self.processing.model_dump(mode="json"),
-                "metadata": self.metadata.model_dump(mode="json"),
-                "enrichment": self.enrichment.model_dump(mode="json"),
-                "provider": self.provider.model_dump(mode="json"),
-                "review": self.review.model_dump(mode="json"),
-                "publication": self.publication.model_dump(mode="json"),
-            }
-        )
-
     def build_request(
         self,
         *,
         environ: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        return self._v1_adapter().build_request(environ=environ)
+        """Project the run envelope into the shared Corpus Builder request vocabulary.
+
+        Source ingestion settings are intentionally not included here; the headless
+        runner applies them while registering the source, then adds asset_id.
+        """
+        environment = os.environ if environ is None else environ
+        segmentation = self.processing.segmentation
+        guidance = {
+            name: item.model_dump(mode="json")
+            for name, item in self.metadata.guidance.items()
+        }
+        request: dict[str, Any] = {
+            "profile_id": self.processing.profile_id,
+            "provider": self.provider.type,
+            "model": self.provider.model,
+            "base_url": self.provider.base_url,
+            "max_concurrent_requests": self.provider.concurrency,
+            "record_sizing": {
+                "preferred_record_chars": segmentation.preferred_record_chars,
+                "record_length_tolerance": segmentation.record_length_tolerance,
+                "long_record_chars": segmentation.long_record_chars,
+                "absolute_record_chars": segmentation.absolute_record_chars,
+            },
+            "topology_policy": {
+                "mode": segmentation.mode,
+                "source_units_per_record": segmentation.source_units_per_record,
+                "records_per_page": segmentation.records_per_page,
+            },
+            "schema_id": self.metadata.schema_id,
+            "run_guidance": guidance,
+            "auto_clean_text": self.processing.text.clean,
+            "llm_touchup_during_enrichment": self.processing.text.llm_touchup,
+            "enrichment_mode": self.enrichment.mode,
+            "semantic_indexing": self.enrichment.semantic_indexing,
+            "document_intelligence_profile": self.processing.document_intelligence.profile,
+            "document_nlp_provider": self.processing.document_intelligence.provider,
+            "document_nlp_include_events": self.processing.document_intelligence.include_events,
+            "work_metadata": dict(self.metadata.work),
+            "document_metadata": dict(self.metadata.document),
+            "autonomous": {
+                "enabled": True,
+                "passes": self.enrichment.passes,
+                "min_confidence": self.review.min_confidence,
+                "unresolved": self.review.unresolved,
+                "accept_records": True,
+                "publish": False,
+            },
+        }
+        if self.provider.api_key_env:
+            api_key = str(environment.get(self.provider.api_key_env) or "").strip()
+            if not api_key:
+                raise ValueError(
+                    f"Provider credential environment variable "
+                    f"{self.provider.api_key_env!r} is not set"
+                )
+            request["api_key"] = api_key
+        return {key: value for key, value in request.items() if value is not None}
 
     def public_snapshot(self) -> dict[str, Any]:
         return self.model_dump(mode="json")
@@ -325,9 +365,6 @@ class CorpusRunConfigV2(_StrictConfigModel):
                 )
 
 
-CorpusRunConfig = CorpusProcessingConfig | CorpusRunConfigV2
-
-
 def _binding_for_feature(
     feature: str,
     *,
@@ -364,16 +401,16 @@ def _binding_for_feature(
     )
 
 
-def migrate_v1_config(
-    config: CorpusProcessingConfig,
+def default_run_envelope(
     *,
     use_system_assignments: bool = True,
 ) -> CorpusRunConfigV2:
-    """Wrap a v1 CLI config in the canonical v2 pipeline run envelope.
+    """Build the current v2 run envelope with default settings and bindings.
 
-    Server-side exports preserve current Pipeline Studio assignments. Native CLI
-    migration can instead bind the code-owned defaults compiled into the binary,
-    avoiding any dependency on server persistence.
+    Server-side exports (Pipeline Studio) and tests use this to obtain a valid
+    envelope directly, without a v1 input file. ``use_system_assignments=False``
+    binds the code-owned defaults compiled into the binary instead of consulting
+    server persistence.
     """
 
     bindings: dict[str, CorpusPipelineBinding] = {}
@@ -385,24 +422,26 @@ def migrate_v1_config(
             )
         except KeyError as exc:
             raise ValueError(
-                f"Cannot migrate v1 configuration: required pipeline feature "
-                f"{feature!r} is unavailable."
+                f"Cannot build the default run envelope: required pipeline "
+                f"feature {feature!r} is unavailable."
             ) from exc
 
-    payload = config.public_snapshot()
-    payload.pop("version", None)
-    return CorpusRunConfigV2.model_validate(
-        {
-            "format": RUN_ENVELOPE_FORMAT,
-            "version": RUN_ENVELOPE_VERSION,
-            **payload,
-            "pipelines": {"assignments": bindings},
-        }
+    return CorpusRunConfigV2(
+        format=RUN_ENVELOPE_FORMAT,
+        version=RUN_ENVELOPE_VERSION,
+        pipelines=CorpusPipelineBundle(assignments=bindings),
     )
 
 
-def load_run_config(path: str | Path) -> CorpusRunConfig:
-    """Load either legacy v1 YAML or the v2 run envelope."""
+def load_run_config(path: str | Path) -> CorpusRunConfigV2:
+    """Load the current v2 corpus-run envelope.
+
+    Owner ruling D22 removed the v1 CorpusProcessingConfig bridge: only the
+    current v2 run envelope is accepted. A legacy ``version: 1`` file, an
+    unsupported format/version marker, or any other document is rejected
+    clearly; the file on disk is never modified or deleted (finding R18: never
+    silently relabel unsupported data as current).
+    """
 
     config_path = Path(path)
     try:
@@ -413,11 +452,22 @@ def load_run_config(path: str | Path) -> CorpusRunConfig:
         raise ValueError(f"Invalid YAML in {config_path}: {exc}") from exc
 
     if not isinstance(payload, dict):
-        raise ValueError("Corpus processing configuration must be a YAML mapping")
+        raise ValueError("Corpus run configuration must be a YAML mapping")
 
-    if payload.get("format") == RUN_ENVELOPE_FORMAT or payload.get("version") == 2:
-        return CorpusRunConfigV2.model_validate(payload)
-    return CorpusProcessingConfig.model_validate(payload)
+    declared_format = payload.get("format")
+    declared_version = payload.get("version")
+    if declared_version == 1 or (
+        declared_format == RUN_ENVELOPE_FORMAT
+        and declared_version != RUN_ENVELOPE_VERSION
+    ):
+        raise ValueError(
+            f"{config_path.name} declares an unsupported run-contract version "
+            f"(version {declared_version!r}). DerridAI accepts only the current "
+            f"v{RUN_ENVELOPE_VERSION} run envelope (format "
+            f"{RUN_ENVELOPE_FORMAT!r}); the v1 compatibility bridge has been "
+            "removed. The file has been left untouched."
+        )
+    return CorpusRunConfigV2.model_validate(payload)
 
 
 def dump_run_config(config: CorpusRunConfigV2) -> str:

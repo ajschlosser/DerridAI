@@ -25,17 +25,10 @@ the real code path; small fake classes stand in for storage.
 
 from __future__ import annotations
 
-import sys
 import threading
-import types
 from pathlib import Path
 
 import pytest
-
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app import chroma_store as cs
 from app import jobs
 from app.corpus import corpus_builder as cb

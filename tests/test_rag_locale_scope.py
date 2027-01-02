@@ -15,10 +15,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """Locale scoping of RAG candidates must not drop records with no language."""
-import sys
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app.research.research_scope_resolution import _scope_rag_candidates  # noqa: E402
 

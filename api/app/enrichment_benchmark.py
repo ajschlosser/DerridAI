@@ -116,6 +116,9 @@ def _source_binding(record: dict[str, Any]) -> dict[str, Any]:
 def _record_identity(record: dict[str, Any]) -> EnrichmentBenchmarkRecordIdentity:
     return EnrichmentBenchmarkRecordIdentity(
         record_id=str(record.get("record_id") or ""),
+        # The benchmark identity is a declared-absence seam: the model's floor is 0
+        # and the fixture discloses every record without a positive revision as a
+        # limitation, so absence flows through here honestly (owner ruling D26).
         record_revision=max(0, int(record.get("record_revision") or 0)),
         text_sha256=_text_hash(record.get("text")),
         source_binding_sha256=_canonical_hash(_source_binding(record)),

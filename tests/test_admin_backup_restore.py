@@ -46,8 +46,6 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 
 from app import main  # noqa: E402
 from app.auth import SESSION_COOKIE, auth_store  # noqa: E402

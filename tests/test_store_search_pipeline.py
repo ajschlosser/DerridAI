@@ -227,7 +227,10 @@ def test_configured_fallback_edge_is_traced(monkeypatch, traces) -> None:
     assert result["results"], "the lexical leg still answers"
     stages = {stage.stage_id: stage for stage in traces[0].stages}
     assert stages["dense"].status == "unavailable"
-    assert "no query embedding function" in stages["dense"].fallback_reason
+    # R34: the trace reason is a bounded coded diagnostic. The raw exception
+    # message can quote failed-payload content, so the exception type is the
+    # contract now; the message drives routing only, never a persisted surface.
+    assert stages["dense"].fallback_reason == "stage_unavailable:ValueError"
 
 
 def test_assigned_mode_runs_the_assignment(monkeypatch, traces) -> None:

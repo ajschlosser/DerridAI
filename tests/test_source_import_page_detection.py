@@ -26,14 +26,7 @@ chooser receives.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.models import GutenbergImport, PdfSourceUrlImport  # noqa: E402
 from app.routers import corpus_setup as routes  # noqa: E402
 from fastapi import HTTPException  # noqa: E402

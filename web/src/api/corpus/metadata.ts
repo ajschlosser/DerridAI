@@ -135,6 +135,26 @@ export interface RecordResearchClaim {
   citation: { inline?: string; full?: string };
   /** "stale": bound to an earlier revision or source; never applied to the current text. */
   binding_status: "current" | "stale" | "unresolved";
+  /**
+   * Whether the claim's quoted words match the bound source (cELF remediation
+   * R25) — a separate question from whether the locator resolves. Absent when
+   * the check did not run: an unchecked quotation is never a match.
+   */
+  quotation_status?: "unchecked" | "matched" | "failed" | "indeterminate";
+  /**
+   * Backend English prose for a revision contradiction (W8b). The UI renders
+   * its own locale text from ``revision_warning_kind`` and the revisions
+   * instead of quoting this string.
+   */
+  revision_warning?: string | null;
+  /**
+   * Structured half of the revision warning: ``"moved"`` when the cited
+   * Record was revised after validation, ``"undeclared"`` when it declares
+   * no current revision (D26: a visible failure, never a silent pass).
+   */
+  revision_warning_kind?: "moved" | "undeclared" | null;
+  /** The cited Record's parsed current revision, or null when undeclared. */
+  current_record_revision?: number | null;
 }
 
 const recordUrl = (buildId: string, recordId: string) =>

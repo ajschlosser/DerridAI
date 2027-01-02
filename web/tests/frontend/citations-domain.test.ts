@@ -65,4 +65,15 @@ describe("citations", () => {
     expect(fullCitation({ work: "X", page_start: 2 }, { includePages: false })).toBe("X.");
     expect(fullCitation({ record_id: "r9" })).toBe("r9");
   });
+  it("never fabricates an author from a speaker identity (R24)", () => {
+    // Speaker is who is heard in a record, never who wrote it: a record
+    // with a declared speaker but no recorded author cites without an
+    // author, and the work is still cited.
+    const record = { record_id: "r-dialogue", work: "Phaedrus", speaker: "Socrates" };
+    expect(inlineCitation(record)).not.toContain("Socrates");
+    expect(fullCitation(record)).not.toContain("Socrates");
+    expect(fullCitation(record)).toContain("Phaedrus");
+    // The control: a recorded author is still cited.
+    expect(inlineCitation({ ...record, document_author: "Plato" })).toContain("Plato");
+  });
 });

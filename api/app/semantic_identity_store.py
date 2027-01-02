@@ -30,6 +30,14 @@ two similar names belong to different people.
 
 The registry assembled here is derived and rebuildable from these sets, the build's
 reviewed metadata, and its Document Intelligence analysis.
+
+Read failures stay visible (R31): an unreadable or malformed alias file raises rather
+than reading like "no alias sets", and the derived registries (``build_registry``,
+``registry_factory``, ``review_registry``) propagate that failure instead of
+proceeding alias-less. The advisory surfaces keep their documented tolerance:
+``reviewed_value_relation`` (precedent analogy), ``alias_digest`` (projection
+freshness) and ``alias_sources`` (the cross-build import scan) degrade in ways
+their callers already account for.
 """
 
 from __future__ import annotations
@@ -121,8 +129,19 @@ def _read(path: Path | None) -> list[dict[str, Any]]:
     except (OSError, ValueError) as exc:
         # Canonical reviewer state that cannot be read is an error, not an empty list.
         raise RuntimeError(f"The reviewed alias file for this build cannot be read: {exc}") from exc
-    items = payload.get("alias_sets") if isinstance(payload, dict) else None
-    rows = [item for item in items or [] if isinstance(item, dict)]
+    # A readable file with a malformed structure is the same failure wearing a
+    # different hat: silently reading it as "no alias sets" would reduce merges
+    # without telling anyone.
+    if not isinstance(payload, dict):
+        raise RuntimeError("The reviewed alias file must contain a JSON object with an 'alias_sets' list.")
+    items = payload.get("alias_sets")
+    if not isinstance(items, list):
+        raise RuntimeError("The reviewed alias file's 'alias_sets' must be a list.")
+    rows: list[dict[str, Any]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise RuntimeError("Every reviewed alias set in the file must be a JSON object.")
+        rows.append(item)
     _remember_aliases(str(path), stamp, rows)
     return rows
 
@@ -301,12 +320,14 @@ def build_registry(
     records: list[dict[str, Any]] | None = None,
     analysis: dict[str, Any] | None = None,
 ) -> SemanticIdentityRegistry:
-    """The build's registry: reviewed aliases, reviewed metadata, then advisory Document Intelligence."""
+    """The build's registry: reviewed aliases, reviewed metadata, then advisory Document Intelligence.
+
+    An unknown build or an unreadable alias file propagates: the registry is
+    derived from reviewed state, and a registry assembled without it must never
+    look like a complete one (R31).
+    """
     registry = SemanticIdentityRegistry()
-    try:
-        register_alias_sets(registry, list_alias_sets(repo, build_id), schema)
-    except KeyError:
-        pass
+    register_alias_sets(registry, list_alias_sets(repo, build_id), schema)
     if records:
         project_reviewed_metadata(registry, [json.loads(json.dumps(row, default=str)) for row in records], schema)
     if analysis:
@@ -327,12 +348,13 @@ def registry_factory(
     a cache context key from the same rows. Re-reading mid-flow can observe alias
     writes the registry never used, and any structure cached against that key
     would then outlive the mismatch.
+
+    Without an explicit ``alias_sets``, the build's alias file is read here and an
+    unknown build or unreadable file propagates: proceeding alias-less would
+    quietly reduce merges while looking like success (R31).
     """
     if alias_sets is None:
-        try:
-            alias_sets = list_alias_sets(repo, build_id)
-        except (KeyError, RuntimeError):
-            alias_sets = []
+        alias_sets = list_alias_sets(repo, build_id)
 
     base = SemanticIdentityRegistry()
     register_alias_sets(base, alias_sets, schema)
@@ -350,14 +372,14 @@ def review_registry(repo: Any, build_id: str, record: dict[str, Any], schema: An
 
     Reviewed metadata values are not included: they never add equivalence beyond the
     field's normalization, and a review must not depend on every other record.
+
+    An unknown build or unreadable alias file propagates rather than comparing
+    under a silently alias-less registry (R31).
     """
     from .semantic_identity_registry import registry_for_record
 
     registry = registry_for_record(record)
-    try:
-        register_alias_sets(registry, list_alias_sets(repo, build_id), schema)
-    except KeyError:
-        pass
+    register_alias_sets(registry, list_alias_sets(repo, build_id), schema)
     return registry
 
 

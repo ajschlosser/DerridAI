@@ -39,7 +39,6 @@ hyphens from their corpus - they are covered by the characterization test.
 import re
 import sys
 import types
-from pathlib import Path
 
 import pytest
 
@@ -48,8 +47,6 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 
 from app.corpus import corpus_builder as cb  # noqa: E402
 
@@ -85,11 +82,13 @@ def _records() -> list[dict]:
     return [
         {
             "record_id": "r1",
+            "record_revision": 1,
             "text": f"ON COSMOPOLITANISM\n12\n{_PROSE_BODY}Downloaded from JSTOR.org",
             "text_length": 0,
         },
         {
             "record_id": "r2",
+            "record_revision": 1,
             "text": "ON COSMOPOLITANISM\n13\nAnother clause continues\nover a layout line.\nON COSMOPOLITANISM",
             "text_length": 0,
         },

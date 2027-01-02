@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +38,55 @@ ACTIVE_STATUSES = frozenset({"queued", "running"})
 TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 TURN_STATUSES = ACTIVE_STATUSES | TERMINAL_STATUSES
 TITLE_MAX_CHARS = 80
+
+
+@dataclass(frozen=True)
+class TurnFence:
+    """The attempt identity a terminal turn update must match to apply.
+
+    ``job_id`` names the job the update delivers for (``None`` names the
+    absence of a bound job); ``attempt`` is the turn attempt the update
+    belongs to. A fenced update applies only while the turn is still active
+    and still carries exactly this identity, so a late callback from a
+    superseded attempt ends nothing instead of rewriting a newer run.
+    """
+
+    job_id: str | None
+    attempt: int
+
+
+def job_matches_turn(
+    job: dict[str, Any], turn: dict[str, Any], *, owner: str | None = None
+) -> bool:
+    """Whether a job payload is the one this turn row currently names.
+
+    This is the single identity check shared by terminal delivery, advisory
+    context selection and saved-response recovery: the job's own id, owner
+    and turn binding must agree, and — when the job carries its immutable
+    thread audit — so must the audit's thread and attempt. A job from a
+    superseded attempt never matches, even when its turn binding agrees, so
+    one attempt's identities can never be merged into another's.
+    """
+    if not job or not turn:
+        return False
+    if str(job.get("id") or "") != str(turn.get("job_id") or ""):
+        return False
+    if owner is not None and str(job.get("owner") or "") != str(owner or ""):
+        return False
+    if str(job.get("turn_id") or "") != str(turn.get("turn_id") or ""):
+        return False
+    audit = job.get("research_thread")
+    if isinstance(audit, dict):
+        if str(audit.get("thread_id") or "") != str(turn.get("thread_id") or ""):
+            return False
+        attempt = audit.get("attempt")
+        if (
+            not isinstance(attempt, int)
+            or isinstance(attempt, bool)
+            or attempt != turn.get("attempt")
+        ):
+            return False
+    return True
 
 
 class ThreadNotFound(LookupError):
@@ -423,20 +473,32 @@ class ResearchThreadStore(PipelineDatabase):
         research_run_id: str | None = None,
         contextualized_query: str | None = None,
         context_selection: dict[str, Any] | None = None,
+        expected_attempt: int | None = None,
     ) -> dict[str, Any]:
-        """Attach a Research job to a queued turn; also used for retry attempts."""
+        """Attach a Research job to a queued turn; also used for retry attempts.
+
+        Binding is one durable operation: the turn must still be queued and
+        unbound (or bound to this same job), and ``expected_attempt`` — when
+        the caller knows the attempt it prepared — must still match. A bind
+        that arrives after the turn moved on is refused, never merged.
+        """
         with self.lock, self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             turn = self._owned_turn(conn, turn_id, owner)
+            if expected_attempt is not None and turn["attempt"] != expected_attempt:
+                raise ThreadBusy(turn_id)
             if turn["status"] in ("completed", "running") or (
                 turn["status"] == "queued" and turn["job_id"] and turn["job_id"] != job_id
             ):
                 raise ThreadBusy(turn_id)
             now = _iso_now()
-            conn.execute(
+            cursor = conn.execute(
                 """UPDATE research_turns SET job_id=?, research_run_id=COALESCE(?, research_run_id),
                    contextualized_query=COALESCE(?, contextualized_query),
                    context_selection_json=COALESCE(?, context_selection_json),
-                   status='running', error=NULL, updated_at=? WHERE turn_id=?""",
+                   status='running', error=NULL, updated_at=?
+                   WHERE turn_id=? AND status='queued'
+                     AND (job_id IS NULL OR job_id=?) AND attempt=?""",
                 (
                     job_id,
                     research_run_id,
@@ -444,8 +506,12 @@ class ResearchThreadStore(PipelineDatabase):
                     dump_json(context_selection) if context_selection is not None else None,
                     now,
                     turn_id,
+                    job_id,
+                    turn["attempt"],
                 ),
             )
+            if cursor.rowcount != 1:
+                raise ThreadBusy(turn_id)
             self._touch(conn, turn["thread_id"], now)
             return _turn_row(self._owned_turn(conn, turn_id, owner))
 
@@ -457,39 +523,105 @@ class ResearchThreadStore(PipelineDatabase):
         research_run_id: str | None,
         response_record_id: str | None,
         contextualized_query: str | None = None,
-    ) -> dict[str, Any]:
+        fence: TurnFence | None = None,
+    ) -> dict[str, Any] | None:
+        """Complete a turn with the identities of the run that produced it.
+
+        With ``fence`` the completion is one conditional durable operation:
+        it applies only while the turn is still active and still bound to the
+        fence's job and attempt. A delivery that arrives after the turn moved
+        on — superseded by a retry, or an identical delivery already landed —
+        applies to nothing and returns ``None``, so a stale callback can never
+        rewrite the identities of a newer attempt.
+        """
         with self.lock, self.connect() as conn:
+            if fence is not None:
+                conn.execute("BEGIN IMMEDIATE")
             turn = self._owned_turn(conn, turn_id, owner)
             now = _iso_now()
-            conn.execute(
-                """UPDATE research_turns SET status='completed', error=NULL,
-                   research_run_id=COALESCE(?, research_run_id), response_record_id=?, updated_at=?, contextualized_query=COALESCE(?, contextualized_query)
-                   WHERE turn_id=?""",
-                (research_run_id, response_record_id, now, contextualized_query, turn_id),
-            )
+            if fence is None:
+                conn.execute(
+                    """UPDATE research_turns SET status='completed', error=NULL,
+                       research_run_id=COALESCE(?, research_run_id), response_record_id=?, updated_at=?, contextualized_query=COALESCE(?, contextualized_query)
+                       WHERE turn_id=?""",
+                    (research_run_id, response_record_id, now, contextualized_query, turn_id),
+                )
+            else:
+                cursor = conn.execute(
+                    """UPDATE research_turns SET status='completed', error=NULL,
+                       research_run_id=COALESCE(?, research_run_id), response_record_id=?, updated_at=?, contextualized_query=COALESCE(?, contextualized_query)
+                       WHERE turn_id=? AND status IN ('queued','running')
+                         AND job_id IS ? AND attempt=?""",
+                    (
+                        research_run_id,
+                        response_record_id,
+                        now,
+                        contextualized_query,
+                        turn_id,
+                        fence.job_id,
+                        fence.attempt,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    return None
             self._touch(conn, turn["thread_id"], now)
             return _turn_row(self._owned_turn(conn, turn_id, owner))
 
     def end_turn(
-        self, turn_id: str, owner: str, *, status: str, error: str | None = None
-    ) -> dict[str, Any]:
-        """Mark a turn failed/cancelled, keeping the question and sequence intact."""
+        self, turn_id: str, owner: str, *, status: str, error: str | None = None,
+        fence: TurnFence | None = None,
+    ) -> dict[str, Any] | None:
+        """Mark a turn failed/cancelled, keeping the question and sequence intact.
+
+        With ``fence`` the terminal update is one conditional durable
+        operation: it applies only while the turn is still active and still
+        owned by the fence's job and attempt. A late callback from a
+        superseded attempt ends nothing and returns ``None``; an identical
+        duplicate delivery is a no-op rather than a rewrite.
+        """
         if status not in ("failed", "cancelled"):
             raise ValueError("status must be failed or cancelled")
         with self.lock, self.connect() as conn:
+            if fence is not None:
+                conn.execute("BEGIN IMMEDIATE")
             turn = self._owned_turn(conn, turn_id, owner)
-            if turn["status"] == "completed":
-                raise ThreadBusy(turn_id)
             now = _iso_now()
-            conn.execute(
-                "UPDATE research_turns SET status=?, error=?, updated_at=? WHERE turn_id=?",
-                (status, (error or "")[:1000] or None, now, turn_id),
-            )
+            if fence is None:
+                if turn["status"] == "completed":
+                    raise ThreadBusy(turn_id)
+                conn.execute(
+                    "UPDATE research_turns SET status=?, error=?, updated_at=? WHERE turn_id=?",
+                    (status, (error or "")[:1000] or None, now, turn_id),
+                )
+            else:
+                cursor = conn.execute(
+                    "UPDATE research_turns SET status=?, error=?, updated_at=? "
+                    "WHERE turn_id=? AND status IN ('queued','running') "
+                    "AND job_id IS ? AND attempt=?",
+                    (
+                        status,
+                        (error or "")[:1000] or None,
+                        now,
+                        turn_id,
+                        fence.job_id,
+                        fence.attempt,
+                    ),
+                )
+                if cursor.rowcount != 1:
+                    return None
             self._touch(conn, turn["thread_id"], now)
             return _turn_row(self._owned_turn(conn, turn_id, owner))
 
     def retry_turn(self, turn_id: str, owner: str) -> dict[str, Any]:
-        """Re-queue a failed/cancelled turn in place: same visible question, new attempt."""
+        """Re-queue a failed/cancelled turn in place: same visible question, new attempt.
+
+        The new attempt starts without answer identities: the previous
+        attempt's run and response record belong to that attempt, and its
+        artifacts keep their own audit lineage independently of this row. The
+        frozen context snapshot deliberately survives until the new attempt
+        saves its own, so an audit of the stale snapshot stays visible rather
+        than disappearing silently.
+        """
         with self.lock, self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             turn = self._owned_turn(conn, turn_id, owner)
@@ -503,6 +635,7 @@ class ResearchThreadStore(PipelineDatabase):
             now = _iso_now()
             conn.execute(
                 """UPDATE research_turns SET status='queued', error=NULL, job_id=NULL,
+                   research_run_id=NULL, response_record_id=NULL,
                    attempt=attempt+1, updated_at=? WHERE turn_id=?""",
                 (now, turn_id),
             )

@@ -23,12 +23,6 @@ language dictionary, and an LLM may only raise the deterministic score.
 
 from __future__ import annotations
 
-import sys
-from pathlib import Path
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.models import PdfCorpusBuildCreate
 from app.raster_quality import noise_from_effective_dpi
 from app.source.source_quality import assess_extracted_source

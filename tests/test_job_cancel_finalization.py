@@ -29,7 +29,6 @@ from __future__ import annotations
 import sys
 import threading
 import types
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -39,8 +38,6 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 from app.concurrency import CapacityCancelled, capacity_coordinator
 from app.jobs.job_llm import LLMJobManager
 from app.jobs.job_rag import RAGJobManager

@@ -34,7 +34,13 @@ from .research_context import (
     rank_cached_thread_context,
     select_thread_context,
 )
-from .research_thread_store import ResearchThreadStore, ThreadNotFound, get_thread_store
+from .research_thread_store import (
+    ResearchThreadStore,
+    ThreadNotFound,
+    TurnFence,
+    get_thread_store,
+    job_matches_turn,
+)
 from .research_turn_results import saved_turn_result
 
 logger = logging.getLogger(__name__)
@@ -122,7 +128,21 @@ def start_run(
         store.save_context_selection(turn["turn_id"], owner, context.snapshot())
         job = jobs.create(body, owner=owner, turn_id=turn["turn_id"])
     except Exception as exc:
-        store.end_turn(turn["turn_id"], owner, status="failed", error=str(exc))
+        # The failure must land on the turn this request owns, whatever state
+        # the row reached before the exception: fence to the turn's current
+        # job and attempt so a concurrently progressing attempt is not ended.
+        try:
+            current = store.get_turn(turn["turn_id"], owner)
+        except ThreadNotFound:
+            current = None
+        if current is not None:
+            store.end_turn(
+                current["turn_id"],
+                owner,
+                status="failed",
+                error=str(exc),
+                fence=TurnFence(job_id=current["job_id"], attempt=int(current["attempt"])),
+            )
         notify_changed()
         raise
     notify_changed()
@@ -153,44 +173,86 @@ def run_thread_audit(turn_id: str, owner: str) -> dict[str, Any]:
     }
 
 
-def bind_job(turn_id: str, owner: str, job_id: str) -> None:
-    thread_store().bind_job(turn_id, owner, job_id=job_id, research_run_id=job_id)
+def bind_job(turn_id: str, owner: str, job_id: str, *, attempt: int | None = None) -> None:
+    thread_store().bind_job(
+        turn_id, owner, job_id=job_id, research_run_id=job_id, expected_attempt=attempt
+    )
 
 
-def sync_turn_from_job(job: dict[str, Any]) -> None:
-    """Mirror a finished job's outcome onto its turn. Never raises into the job."""
+def sync_turn_from_job(job: dict[str, Any], *, contextualized_query: str | None = None) -> bool:
+    """Mirror a finished job's outcome onto its turn. Never raises into the job.
+
+    The delivery is fenced to one attempt: it applies only while the job
+    payload is still the turn's current run — same job id, owner, turn
+    binding and, when the job carries its immutable thread audit, the same
+    attempt — and the turn is still active. A terminal event from a
+    superseded attempt changes nothing, and an identical duplicate delivery
+    is a no-op rather than a rewrite of identities a newer attempt may own.
+
+    ``contextualized_query`` carries the run's standalone retrieval query
+    when the delivered payload excludes the job result — the worker's
+    terminal delivery is a bounded copy without it. The reconcile path
+    delivers the full job and needs no override: the result-derived value
+    wins whenever it is present.
+
+    Returns whether the turn was actually updated, so reconciliation can tell
+    a settled turn from a delivery it correctly ignored.
+    """
     turn_id = job.get("turn_id")
     owner = str(job.get("owner") or "")
-    if not turn_id or not owner:
-        return
+    job_id = str(job.get("id") or "")
+    if not turn_id or not owner or not job_id:
+        return False
     status = job.get("status")
+    if status not in ("completed", "failed", "cancelled"):
+        return False
     store = thread_store()
+    try:
+        turn = store.get_turn(turn_id, owner)
+    except ThreadNotFound:
+        return False  # thread deleted while the run was in flight; the run is unaffected
+    if not job_matches_turn(job, turn, owner=owner):
+        logger.info(
+            "Ignoring terminal delivery for job %s: turn %s is owned by job %s (attempt %s)",
+            job_id, turn_id, turn.get("job_id"), turn.get("attempt"),
+        )
+        return False
+    fence = TurnFence(job_id=job_id, attempt=int(turn["attempt"]))
     try:
         if status == "completed":
             cache = job.get("response_cache")
             record_id = cache.get("record_id") if isinstance(cache, dict) else None
-            store.complete_turn(
+            derived_query = ((job.get("result") or {}).get("query_metadata") or {}).get("prompt_query")
+            applied = store.complete_turn(
                 turn_id,
                 owner,
-                research_run_id=job["id"],
-                response_record_id=str(record_id or job["id"]),
-                contextualized_query=((job.get("result") or {}).get("query_metadata") or {}).get("prompt_query"),
+                research_run_id=job_id,
+                response_record_id=str(record_id or job_id),
+                contextualized_query=derived_query if derived_query is not None else contextualized_query,
+                fence=fence,
             )
-        elif status in ("failed", "cancelled"):
-            store.end_turn(
+        else:
+            applied = store.end_turn(
                 turn_id,
                 owner,
                 status=status,
                 error=job.get("error_message") or job.get("stage_detail"),
+                fence=fence,
             )
-        else:
-            return
     except ThreadNotFound:
-        pass  # thread deleted while the run was in flight; the run itself is unaffected
+        return False  # thread deleted while the run was in flight; the run is unaffected
     except Exception:  # noqa: BLE001 - linkage must never break a finished run
-        logger.exception("Could not link Research job %s to turn %s", job.get("id"), turn_id)
-        return
+        logger.exception("Could not link Research job %s to turn %s", job_id, turn_id)
+        return False
+    if applied is None:
+        # The turn moved on between the identity check and the durable
+        # update, or an identical delivery already landed. Nothing to mirror.
+        logger.info(
+            "Terminal delivery for job %s no longer applies to turn %s", job_id, turn_id
+        )
+        return False
     notify_changed()
+    return True
 
 
 RUN_UNAVAILABLE_ERROR = (
@@ -220,8 +282,8 @@ def reconcile_active_turns(jobs: Any, *, thread_id: str | None = None, startup: 
                 job = None
             if job is not None:
                 if job.get("status") in ("completed", "failed", "cancelled"):
-                    sync_turn_from_job({**job, "turn_id": turn["turn_id"], "owner": owner})
-                    changed += 1
+                    if sync_turn_from_job({**job, "turn_id": turn["turn_id"], "owner": owner}):
+                        changed += 1
                 continue
             error = RUN_UNAVAILABLE_ERROR
         else:
@@ -229,9 +291,19 @@ def reconcile_active_turns(jobs: Any, *, thread_id: str | None = None, startup: 
         if not startup:
             continue
         try:
-            store.end_turn(turn["turn_id"], owner, status="failed", error=error)
+            settled = store.end_turn(
+                turn["turn_id"],
+                owner,
+                status="failed",
+                error=error,
+                fence=TurnFence(job_id=turn["job_id"], attempt=int(turn["attempt"])),
+            )
         except Exception:  # noqa: BLE001 - one bad row must not stop start-up
             logger.exception("Could not settle interrupted Research turn %s", turn["turn_id"])
+            continue
+        if settled is None:
+            # The turn moved on while this reconciliation read it; a later
+            # pass settles it against its current identity.
             continue
         changed += 1
     if changed and startup:

@@ -229,8 +229,8 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: api/requirements.txt
-      - name: Install mypy (plus Strawberry, whose decorators define GraphQL type signatures)
-        run: pip install mypy==2.3.1 "strawberry-graphql>=0.327,<0.328"
+      - name: Install mypy (plus Strawberry and pydantic, whose decorators define GraphQL type signatures)
+        run: pip install mypy==2.3.1 "strawberry-graphql>=0.327,<0.328" "pydantic>=2.10,<3"
       - run: mypy
 
   frontend-lint:

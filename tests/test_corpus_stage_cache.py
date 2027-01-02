@@ -34,7 +34,7 @@ import hashlib
 import sqlite3
 import sys
 import types
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -45,8 +45,6 @@ try:
 except ModuleNotFoundError:
     sys.modules["chromadb"] = types.SimpleNamespace()
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
 
 from app.corpus import stage_cache as sc
 from app.data_retention import RetentionPolicy, RetentionRule, RetentionService
@@ -797,10 +795,14 @@ def test_the_size_cap_evicts_least_recently_accessed_first(stage_world):
     store = stage_world.store
     payload = b"x" * 400_000
     store.publish_batch([_entry("k1", payload=payload), _entry("k2", payload=payload), _entry("k3", payload=payload)])
-    # k3 is never accessed (publish time is the oldest); k2 and k1 are accessed
-    # in that order through the batched ledger.
-    store.record_access("build-x", "k2", accessed_at="2027-01-02T00:00:00+00:00")
-    store.record_access("build-x", "k1", accessed_at="2027-01-03T00:00:00+00:00")
+    # k3 is never accessed, so its last-accessed time stays at the publish
+    # time. k2 and k1 are accessed in that order through the batched ledger.
+    # The access times are derived from k3's actual creation time so the
+    # never-accessed layer is the LRU victim at any wall clock — hardcoded
+    # access dates rot once the real clock passes them (found 2027-01-02).
+    base = datetime.fromisoformat(store.read("k3").row.created_at)
+    store.record_access("build-x", "k2", accessed_at=(base + timedelta(minutes=1)).isoformat())
+    store.record_access("build-x", "k1", accessed_at=(base + timedelta(minutes=2)).isoformat())
     assert store.flush_access("build-x") == 2
 
     stage_world.service.save_policy(RetentionPolicy(

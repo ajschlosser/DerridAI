@@ -24,12 +24,9 @@ How: calls the pure helpers on small hand-written blocks and citation dicts.
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from app.bibliography import _mla_citation
 from app.corpus import corpus_builder as cb
 
-ROOT = Path(__file__).resolve().parents[1]
 
 def test_semantic_atom_reconstruction_preserves_real_boundary_anchor():
     """Merged visual lines still anchor to a real source block.

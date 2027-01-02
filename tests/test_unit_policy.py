@@ -14,13 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-import sys
-from pathlib import Path
-
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
-
 from app import unit_policy as up  # noqa: E402
 
 TEXT = "Dr. Derrida wrote Of Grammatology in 1967. It was not, however, the first. Was it? Yes! See p. 32 and fig. 3.5 for details."

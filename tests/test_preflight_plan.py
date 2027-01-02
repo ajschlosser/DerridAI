@@ -131,13 +131,14 @@ def test_publication_export_browser_test_does_not_force_general_app_e2e():
     assert not plan.e2e
 
 
-def test_related_unit_selector_change_runs_full_frontend_units_only():
+def test_related_unit_selector_change_does_not_run_frontend_tests_without_web_changes():
+    # Frontend test gates are selected by web/ changes only; a change to the
+    # dispatcher script itself must not pay for them.
     plan = build_plan(["scripts/run_frontend_related_tests.sh"])
 
     assert plan.backend
-    assert plan.frontend
-    assert plan.frontend_unit
-    assert plan.unit_full
+    assert not plan.frontend
+    assert not plan.frontend_unit
     assert not plan.e2e
 
 def test_preflight_script_change_tests_automation_without_every_frontend_gate():
@@ -150,20 +151,21 @@ def test_preflight_script_change_tests_automation_without_every_frontend_gate():
     assert not plan.e2e
 
 
-def test_workflow_change_exercises_all_quality_gate_shapes():
+def test_workflow_change_exercises_backend_policy_without_frontend_test_gates():
+    # Frontend test gates are selected by web/ changes only; a workflow-only
+    # edit exercises the backend policy suite, contracts, formatting, and
+    # publication notes, but no frontend suites.
     plan = build_plan([".github/workflows/frontend.yml"])
 
     assert plan.backend
-    assert plan.frontend
     assert plan.contract
-    assert plan.frontend_unit
-    assert plan.unit_full
-    assert plan.frontend_build
-    assert plan.storybook
-    assert plan.e2e
-    assert plan.a11y_full
-    assert plan.legacy
-    assert plan.sdk
+    assert plan.format
+    assert plan.publication
+    assert not plan.frontend
+    assert not plan.frontend_unit
+    assert not plan.e2e
+    assert not plan.a11y
+    assert not plan.legacy
 
 
 def test_other_workflow_changes_run_the_backend_policy_suite():
@@ -243,7 +245,6 @@ def test_selected_browser_suit_always_have_a_current_artifact_plan():
         "web/.storybook/main.ts",
         "web/site/PublishedResearchResult.vue",
         "web/package.json",
-        ".github/workflows/frontend.yml",
     ]
     for path in paths:
         plan = build_plan([path])
@@ -251,3 +252,30 @@ def test_selected_browser_suit_always_have_a_current_artifact_plan():
             assert plan.storybook or plan.prereq_storybook, path
         if plan.e2e or plan.legacy:
             assert plan.frontend_build or plan.prereq_app, path
+
+
+def test_non_web_paths_never_select_frontend_test_gates():
+    # Owner policy: frontend test gates run only when files under web/ change.
+    for path in [
+        ".github/workflows/frontend.yml",
+        "scripts/run_frontend_related_tests.sh",
+        "scripts/preflight.sh",
+        "api/app/site_assets/derridai-sdk.js",
+        "tests/test_preflight_plan.py",
+    ]:
+        plan = build_plan([path])
+        assert not plan.frontend, path
+        assert not plan.frontend_unit, path
+        assert not plan.storybook, path
+        assert not plan.e2e, path
+        assert not plan.a11y, path
+        assert not plan.legacy, path
+
+
+def test_sdk_asset_change_keeps_distribution_check_without_frontend_tests():
+    plan = build_plan(["api/app/site_assets/derridai-sdk.js"])
+
+    assert plan.sdk
+    assert plan.publication
+    assert not plan.frontend
+    assert not plan.frontend_unit

@@ -145,7 +145,7 @@ def test_projection_skips_malformed_annotation_offsets():
 
 
 def test_document_intelligence_hints_are_advisory_and_go_stale_after_text_edit():
-    record = {"record_id": "r1", "text": "Derrida quotes Levinas."}
+    record = {"record_id": "r1", "record_revision": 1, "text": "Derrida quotes Levinas."}
     digest = hashlib.sha256(record["text"].encode("utf-8")).hexdigest()
     record["document_intelligence"] = {
         "status": "ok",
@@ -210,7 +210,7 @@ def test_normalization_keeps_provider_clusters_replaceable():
 
 def test_none_profile_is_explicitly_skipped():
     analysis = di.analyze_document(
-        [{"record_id": "r1", "text": "Text."}],
+        [{"record_id": "r1", "record_revision": 1, "text": "Text."}],
         source_document_id="doc",
         language="English",
         request={"document_intelligence_profile": "none"},
@@ -236,7 +236,7 @@ def test_document_intelligence_stays_out_of_canonical_publication_records():
 def test_explicit_booknlp_request_without_worker_is_unavailable_not_spacy(monkeypatch):
     monkeypatch.delenv("DOCUMENT_NLP_BASE_URL", raising=False)
     monkeypatch.setattr(di, "_spacy_document_annotations", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("spaCy ran")))
-    records = [{"record_id": "r1", "text": "Derrida wrote this."}]
+    records = [{"record_id": "r1", "record_revision": 1, "text": "Derrida wrote this."}]
     analysis = di.analyze_document(
         records, source_document_id="doc", language="English",
         request={"document_nlp_provider": "booknlp"},
@@ -266,7 +266,7 @@ def test_booknlp_requests_route_each_language_to_its_own_worker(monkeypatch):
     monkeypatch.setattr(di, "_spacy_document_annotations", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("spaCy ran")))
     monkeypatch.setenv("DOCUMENT_NLP_BASE_URL", "http://document-nlp:8090")
     monkeypatch.setenv("DOCUMENT_NLP_BASE_URL_FR", "http://document-nlp-fr:8090")
-    records = [{"record_id": "r1", "text": "Derrida wrote this."}]
+    records = [{"record_id": "r1", "record_revision": 1, "text": "Derrida wrote this."}]
 
     booknlp = {"document_nlp_provider": "booknlp"}
     english = di.analyze_document(records, source_document_id="doc", language="English", request=booknlp)
@@ -305,7 +305,7 @@ def test_automatic_is_the_default_and_uses_spacy_where_booknlp_has_no_worker(mon
     )
 
     italian = di.analyze_document(
-        [{"record_id": "r1", "text": "Machiavelli scrisse questo."}],
+        [{"record_id": "r1", "record_revision": 1, "text": "Machiavelli scrisse questo."}],
         source_document_id="doc", language="Italian", request={},
     )
 

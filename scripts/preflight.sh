@@ -166,10 +166,14 @@ if [ "$FRONTEND" = true ]; then
     if [ "$FRONTEND_BUILD" = true ]; then
       web_gate "production app build" npm run build:app:ci
     fi
-    if [ "$SDK" = true ]; then
-      web_gate "SDK distribution and package checks" npm run build:sdk:ci
-    fi
   fi
+fi
+
+# The SDK distribution check validates the shipped SDK asset, which lives on
+# the API side. It runs whenever the plan selects it, independent of the
+# frontend test gates that web/ changes select.
+if [ "$SDK" = true ]; then
+  web_gate "SDK distribution and package checks" npm run build:sdk:ci
 fi
 
 # 8. Storybook build and the Playwright browser suites run locally when the plan flags them,

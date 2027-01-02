@@ -25,15 +25,10 @@ ChromaStore against fake PersistentClient / HttpClient objects.
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "api"))
-
 from app.chroma_connection import (
     connection_identity,
     http_client_kwargs,
@@ -118,7 +113,6 @@ class FakeClient:
 
 
 def _store(tmp_path: Path, monkeypatch, *, mode: str = "embedded"):
-    sys.modules.setdefault("chromadb", SimpleNamespace())
     from app import chroma_store as cs
 
     persistent_calls: list[dict] = []
@@ -340,3 +334,72 @@ def test_http_nuke_fails_visibly_when_the_server_is_unreachable(tmp_path: Path, 
     with pytest.raises(RuntimeError, match="connection refused"):
         store.nuke()
     assert (root / "chroma.sqlite3").exists()
+
+
+def _populate_backend_derived_caches(store) -> None:
+    """R32: the caches describe collections on the target they were built from."""
+    store._research_filter_cache = {(("corpus", 3),): (0.0, {"fields": []})}
+    store._research_scope_cache = {(0, ("corpus",)): [{"scope_label": "A"}]}
+    store._record_size_cache = {
+        ("corpus", 3, 3): {"count": 3, "sample_count": 3, "median_record_chars": 100}
+    }
+    store._research_filter_epoch = 5
+
+
+def test_committed_backend_switch_invalidates_corpus_derived_caches(tmp_path: Path, monkeypatch):
+    """R32/T32: switching targets mid-session must not carry the old target's derivations.
+
+    The new target can legitimately hold same-named collections with different
+    content, and the record-size cache key carries no target identity, so a
+    committed switch drops all three corpus-derived caches and advances the
+    research-filter epoch exactly like a collection mutation.
+    """
+    store, _, _, _ = _store(tmp_path, monkeypatch, mode="embedded")
+    (tmp_path / "chroma").mkdir()
+    _populate_backend_derived_caches(store)
+
+    health = store.set_connection(mode="embedded", path=str(tmp_path / "other"))
+
+    assert health["available"] is True
+    assert store._research_filter_cache == {}
+    assert store._research_scope_cache == {}
+    assert store._record_size_cache == {}
+    assert store._research_filter_epoch == 6
+
+
+def test_committed_switch_to_http_invalidates_corpus_derived_caches(tmp_path: Path, monkeypatch):
+    """The same rule applies when the committed target changes family."""
+    store, _, _, _ = _store(tmp_path, monkeypatch, mode="embedded")
+    (tmp_path / "chroma").mkdir()
+    _populate_backend_derived_caches(store)
+
+    health = store.set_connection(mode="http", url="http://chroma:9000")
+
+    assert health["available"] is True
+    assert health["mode"] == "http"
+    assert store._research_filter_cache == {}
+    assert store._research_scope_cache == {}
+    assert store._record_size_cache == {}
+    assert store._research_filter_epoch == 6
+
+
+def test_dry_run_probe_and_failed_commit_keep_the_live_caches(tmp_path: Path, monkeypatch):
+    """A probe and a failed switch never adopt a target, so caches stay live."""
+    store, _, _, cs = _store(tmp_path, monkeypatch, mode="embedded")
+    (tmp_path / "chroma").mkdir()
+    _populate_backend_derived_caches(store)
+
+    store.probe_connection(mode="embedded", path=str(tmp_path / "probe-target"))
+    assert store._research_filter_epoch == 5
+    assert store._record_size_cache
+
+    def exploding_persistent(**kwargs):
+        raise RuntimeError("unreachable backend")
+
+    monkeypatch.setattr(cs.chromadb, "PersistentClient", exploding_persistent)
+    with pytest.raises(RuntimeError, match="unreachable backend"):
+        store.set_connection(mode="embedded", path=str(tmp_path / "other"))
+    assert store._research_filter_epoch == 5
+    assert store._research_filter_cache
+    assert store._research_scope_cache
+    assert store._record_size_cache

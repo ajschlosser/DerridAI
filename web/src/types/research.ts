@@ -197,6 +197,11 @@ export type ResearchJob = {
   total?: number;
   cancel_requested?: boolean;
   fatal_error?: string | null;
+  error_message?: string | null;
+  /** Bounded coded diagnostics for a failed job (the raw failure text stays server-side). */
+  error_code?: string | null;
+  error_exception_type?: string | null;
+  http_status?: number | null;
   request?: Record<string, unknown> | null;
   result?: ResearchResult | null;
   events?: Array<Record<string, unknown>>;

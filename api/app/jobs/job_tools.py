@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import threading
 import uuid
 from typing import Any
@@ -39,7 +40,15 @@ from ..llm_tools import run_pdf_llm, run_rag_grade, run_work_metadata_batch
 from ..models import LLMToolJobCreate, RAGGradeRequest
 from ..persistence import job_repository
 from ..system_store import normalize_locale_code, system_store
-from .job_state import JobPayloadList, PersistentJobStateMixin, iso_now, store_job_error
+from .job_state import (
+    RAW_ERROR_LOG_LIMIT,
+    JobPayloadList,
+    PersistentJobStateMixin,
+    iso_now,
+    store_job_error,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class LLMToolJobManager(PersistentJobStateMixin):
@@ -206,12 +215,22 @@ class LLMToolJobManager(PersistentJobStateMixin):
             except Exception as exc:
                 failed += 1
                 # Error samples are diagnostic, not the canonical failure ledger.
-                # Keep them bounded even if every cached response fails.
+                # A grading-provider error can quote the grading prompt, answer,
+                # and evidence, so the sample carries a bounded code; the raw
+                # exception is logged server-side only (shared job-failure
+                # contract). Keep them bounded even if every cached response fails.
+                error_code = f"rag_grade_failed:{type(exc).__name__}"
+                logger.warning(
+                    "Batch grading failed for record %s [%s]: %s",
+                    str(record.get("record_id") or ""),
+                    error_code,
+                    str(exc)[:RAW_ERROR_LOG_LIMIT],
+                )
                 if len(errors) < 100:
                     errors.append({
                         "record_id": str(record.get("record_id") or ""),
                         "question": str(record.get("question") or "")[:240],
-                        "error": str(exc),
+                        "error": error_code,
                     })
             finally:
                 with self._lock:

@@ -35,6 +35,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 from .metadata.metadata_values import is_placeholder
+from .record_revision import declared_record_revision_or_none
 
 logger = logging.getLogger(__name__)
 
@@ -84,7 +85,7 @@ _NON_ASSERTION_FIELDS = {
     "metadata_prompt_version", "record_sizing_policy", "topology_quality",
     "topology_index", "topology_count", "queue_state_version", "boundary_review", "boundary_suspicion",
     "corpus_build_details", "schema", "schema_id", "schema_hash", "schema_name",
-    "human_touched_revision", "accepted_by", "autonomous_decision",
+    "human_touched_revision", "accepted_by", "reviewed_by", "autonomous_decision",
     "editorial_memory_used", "metadata_precedents_cache", "metadata_adjudication_prefills", "llm_rejections",
     "metadata_enrichment_finished", "metadata_requeue_requested",
     "metadata_requeue_reason", "metadata_reviewed_at", "review_issue_codes",
@@ -114,6 +115,46 @@ def _operational_key(key: str) -> bool:
     return key in _OPERATIONAL_KEYS or key.startswith(_OPERATIONAL_PREFIXES)
 
 
+# The reserved-name registry (cELF remediation R06): every Record key DerridAI's own
+# machinery owns — record identity, source binding and locators, contract/run
+# provenance, revision and audit state, and assertion bookkeeping. A custom metadata
+# field must never claim one of these names: its projected value would silently
+# replace machine state. Audit finding R06 (probes P13-P15) showed a field named
+# ``source_document_id`` re-origin'ing a Record while its spans still named the
+# original document, and a field named ``field_assertions`` overwriting the
+# assertion store itself.
+#
+# The set is this codebase's own "not scholarly metadata" classification
+# (_NON_ASSERTION_FIELDS) plus the assertion bookkeeping keys, so one registry can
+# govern schema creation, rename, configuration import and projection alike. It is
+# imported by the schema layer (metadata_schema.RESERVED_NAMES) and enforced here at
+# the assertion-creation and projection seams.
+RESERVED_RECORD_KEYS = frozenset(
+    _NON_ASSERTION_FIELDS
+    | {
+        "field_assertions",
+        "current_field_assertions",
+        "field_assertion_errors",
+        "metadata_field_status",
+        "metadata_evidence",
+    }
+)
+
+
+def is_reserved_field_name(name: Any) -> bool:
+    """True when ``name`` is a Record key DerridAI reserves for its own machinery."""
+    return str(name or "") in RESERVED_RECORD_KEYS
+
+
+def _reject_reserved_field_name(name: Any, *, kind: str) -> None:
+    """Refuse a reserved Record key before any mutation; the message names the key only."""
+    if is_reserved_field_name(name):
+        raise ValueError(
+            f"'{name}' is a Record key DerridAI reserves for its own identity, source, "
+            f"provenance, revision, audit or assertion state; it cannot be {kind}."
+        )
+
+
 def _now() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -135,6 +176,14 @@ def field_identity(field_name: str, schema: Any | None = None) -> str:
     if name in {"region_type", "primary_text", "discourse_role"}:
         return f"derridai.{name}"
     return f"legacy.{uuid.uuid5(uuid.NAMESPACE_URL, 'derridai:field:' + name)}"
+
+
+# The actor recorded on a scholarly assertion is a ROLE TYPE, never a person
+# (owner ruling D08). Assertion containers are declared provenance that
+# publications carry through, so an identity here would leak a reviewer's
+# name into public JSONL. Identities belong in internal stores (audit ledgers,
+# review history) where they are not published.
+HUMAN_ACTOR_TYPE = "human"
 
 
 class FieldAssertion(BaseModel):
@@ -321,6 +370,9 @@ def _same_assertion(existing: FieldAssertion, candidate: FieldAssertion) -> bool
 
 def store_assertion(record: dict[str, Any], assertion: FieldAssertion, *, select: bool = True) -> FieldAssertion:
     """Persist one assertion idempotently and optionally select it as current."""
+    # R06: an assertion may never target a Record key DerridAI's machinery owns.
+    # Reject before any mutation so no partial bucket or selection is written.
+    _reject_reserved_field_name(assertion.field_name, kind="an asserted field name")
     buckets = _assertions(record)
     values = buckets.setdefault(assertion.field_id, [])
     existing = [assertion_from_dict(item) for item in values if isinstance(item, dict)]
@@ -354,7 +406,7 @@ def _new_assertion(
         record,
         FieldAssertion(
             record_id=str(record.get("record_id") or ""),
-            record_revision=int(record.get("record_revision") or 1),
+            record_revision=declared_record_revision_or_none(record, operation="building the field assertion"),
             field_id=field_id_override or field_identity(field_name, schema),
             field_name=field_name,
             value=value,
@@ -494,7 +546,13 @@ def _store_repeatable_member_assertions(
                 )
 
 
-def create_deterministic_assertion(record: dict[str, Any], field_name: str, value: Any, *, schema: Any | None = None, method: str, reason: str = "", confidence: float | None = 1.0) -> FieldAssertion:
+def create_deterministic_assertion(record: dict[str, Any], field_name: str, value: Any, *, schema: Any | None = None, method: str, reason: str = "", confidence: float | None = None) -> FieldAssertion:
+    """A value established by an exact, repeatable rule.
+
+    ``confidence`` stays unreported unless the rule itself supplies a documented
+    numerical basis: a deterministic derivation without one is evaluated but
+    unscored (null), never a synthetic 1.0 (cELF remediation R10, D07).
+    """
     present = value not in (None, "", [])
     return _new_assertion(
         record,
@@ -599,18 +657,26 @@ def create_memory_assertion(
     value: Any,
     *,
     schema: Any | None = None,
-    confidence: float,
+    confidence: float | None = None,
     reason: str,
     evidence: list[dict[str, Any]],
     model: str | None = None,
+    legacy_metadata: dict[str, Any] | None = None,
     select: bool = True,
 ) -> FieldAssertion:
-    """A value suggested by reviewed precedents whose evidence matched this record's source span."""
+    """A value suggested by reviewed precedents whose evidence matched this record's source span.
+
+    Exemplar similarity is a retrieval diagnostic, not calibrated confidence: the
+    prefill pipeline reports it through ``legacy_metadata`` and keeps ``confidence``
+    unreported unless an independently defined and approved confidence method
+    supplies it (cELF remediation R30, ruling A5).
+    """
     return _new_assertion(
         record, field_name=field_name, schema=schema, value=value,
         derivation_method="derridai:memory", evaluation_status="value_supported",
         method="metadata_memory", confidence=confidence, reason=reason,
         evidence=evidence, model=model, select=select,
+        legacy_metadata=copy.deepcopy(legacy_metadata or {}),
     )
 
 
@@ -626,7 +692,7 @@ def confirm_assertion(record: dict[str, Any], assertion: FieldAssertion, *, acto
             "actor": actor,
             "reason": reason or assertion.reason,
             "legacy_status": None,
-            "record_revision": int(record.get("record_revision") or assertion.record_revision or 1),
+            "record_revision": declared_record_revision_or_none(record, operation="the human-confirmation supersession"),
             "supersedes_assertion_id": assertion.assertion_id,
             "created_at": _now(),
         }),
@@ -765,6 +831,93 @@ def create_unresolved_assertion(
     )
 
 
+def record_evaluation_failure(
+    record: dict[str, Any],
+    field_name: str,
+    *,
+    family: str,
+    reason: str,
+    failure_code: str = "",
+    failure_class: str = "",
+    method: str = "llm",
+    schema: Any | None = None,
+) -> FieldAssertion | None:
+    """Record that one field's evaluation attempt failed operationally.
+
+    A timeout, a crash, or a malformed answer must never be readable as a
+    completed evaluation — neither a supported value nor a supported absence.
+    The marker states ``evaluation_failed`` and carries the original failure,
+    so no consumer can mistake the field for a settled scholarly result
+    (cELF remediation R09). A completed evaluation later supersedes the marker
+    through the ordinary assertion history.
+
+    Values a reviewer owns, or that were established deterministically or
+    inherited, are never marked: a failed model family cannot replace
+    authority. An assertion that already carries a value is left untouched
+    too — a failure marker carries no value, and projecting it would erase
+    the value the reviewer is looking at. Returns ``None`` when nothing
+    changed: an authoritative or valued assertion is in place, or the
+    identical failure is already recorded.
+    """
+    current = current_assertion_by_name(record, field_name)
+    if current is not None:
+        if current.authority_status in {"human_confirmed", "human_override"}:
+            return None
+        if current.derivation_method in {"deterministic", "inherited"}:
+            return None
+        if current.value_status == "present" or current.value not in (None, "", []):
+            return None
+        prior = current.legacy_metadata or {}
+        if (
+            current.evaluation_status == "evaluation_failed"
+            and str(prior.get("failure_family") or "") == str(family)
+            and str(prior.get("failure_code") or "") == str(failure_code)
+            and str(prior.get("failure_class") or "") == str(failure_class)
+            and current.reason == reason
+        ):
+            # The same failure is already visible on this field; do not stack duplicates.
+            return None
+    return _new_assertion(
+        record,
+        field_name=field_name,
+        schema=schema,
+        value=None,
+        derivation_method="model",
+        evaluation_status="evaluation_failed",
+        authority_status="unreviewed",
+        value_status="unresolved",
+        method=method,
+        reason=reason,
+        supersedes_assertion_id=current.assertion_id if current is not None else None,
+        legacy_metadata={
+            "failure_family": str(family),
+            "failure_code": str(failure_code),
+            "failure_class": str(failure_class),
+        },
+    )
+
+
+def conclusion_from_status(
+    record: dict[str, Any],
+    field_name: str,
+    status: dict[str, Any],
+    *,
+    schema: Any | None = None,
+    evidence: Any = None,
+) -> FieldAssertion | None:
+    """The canonical assertion a freshly computed compatibility status describes.
+
+    A completed evaluation uses this when it supersedes an earlier operational
+    failure marker: the new conclusion — with its reason, evidence and
+    evaluation axis — enters the assertion history instead of the stale marker
+    remaining current (cELF remediation R09). The caller links the history with
+    ``supersedes_assertion_id`` before storing.
+    """
+    return _legacy_assertion(
+        record, field_name, record.get(field_name), status, schema=schema, evidence=evidence,
+    )
+
+
 def replace_assertion_evidence(
     record: dict[str, Any],
     assertion: FieldAssertion,
@@ -778,7 +931,7 @@ def replace_assertion_evidence(
         record,
         assertion.model_copy(update={
             "assertion_id": f"assertion-{uuid.uuid4().hex}",
-            "record_revision": int(record.get("record_revision") or assertion.record_revision or 1),
+            "record_revision": declared_record_revision_or_none(record, operation="the evidence-binding supersession"),
             "evidence": copy.deepcopy(evidence),
             "actor": actor or assertion.actor,
             "reason": reason or assertion.reason,
@@ -803,6 +956,13 @@ def reset_fields_for_evaluation(
     preserve history and select a new unresolved assertion until evaluation writes
     a replacement.
     """
+    # R06: reject reserved keys before any mutation, so a reset can never pop or
+    # re-assert a Record key DerridAI's machinery owns.
+    reserved = sorted(str(item) for item in fields if is_reserved_field_name(item))
+    if reserved:
+        raise ValueError(
+            "Reserved Record keys cannot be reset as metadata fields: " + ", ".join(reserved)
+        )
 
     migrate_record_assertions(record, schema)
     wanted = {str(field) for field in fields if str(field)}
@@ -934,6 +1094,30 @@ def _compatibility_status(assertion: FieldAssertion) -> str:
     return "unresolved"
 
 
+def _note_reserved_projection(record: dict[str, Any], assertion: FieldAssertion) -> None:
+    """A current assertion claims a reserved Record key: never project it, stay visible.
+
+    The schema layer rejects reserved names at creation, import and rename, so this
+    guard only fires for hand-crafted or pre-remediation records (audit R06/P13).
+    The anomaly is recorded where reviewers already look — ``field_assertion_errors``
+    — and the message names the record and field only; assertion values can carry
+    source text and are never echoed.
+    """
+    name = str(assertion.field_name)
+    record_id = str(record.get("record_id") or "")
+    logger.warning(
+        "Assertion %s on record %r targets reserved Record key %r; not projected",
+        assertion.assertion_id, record_id, name,
+    )
+    message = (
+        f"assertion {assertion.assertion_id!r} for record {record_id!r} targets reserved "
+        f"Record key {name!r} and was not projected"
+    )
+    errors = record.setdefault("field_assertion_errors", [])
+    if isinstance(errors, list) and message not in errors:
+        errors.append(message)
+
+
 def project_record_assertions(record: dict[str, Any]) -> dict[str, Any]:
     """Materialize current values and compatibility views from assertions."""
     status_map: dict[str, Any] = {}
@@ -948,6 +1132,11 @@ def project_record_assertions(record: dict[str, Any]) -> dict[str, Any]:
             and assertion.member_name
         ):
             continue
+        if is_reserved_field_name(assertion.field_name):
+            # The container key is a Record key DerridAI owns; member rows may
+            # never materialize over it (R06).
+            _note_reserved_projection(record, assertion)
+            continue
         rows = repeatable_rows.setdefault(assertion.field_name, {})
         row = rows.setdefault(
             assertion.instance_id,
@@ -958,6 +1147,9 @@ def project_record_assertions(record: dict[str, Any]) -> dict[str, Any]:
         elif assertion.value_status == "confirmed_absent":
             row[assertion.member_name] = None
     for container_name, rows in repeatable_rows.items():
+        if is_reserved_field_name(container_name):
+            # Defensive: assembly above already skips reserved containers.
+            continue
         prior = record.get(container_name)
         prior_ids = [
             str(row.get("instance_id"))
@@ -984,6 +1176,12 @@ def project_record_assertions(record: dict[str, Any]) -> dict[str, Any]:
         # Repeatable member assertions are authoritative provenance for the
         # structured container, not additional top-level Record fields.
         if current.container_field_id is not None:
+            continue
+        if is_reserved_field_name(current.field_name):
+            # R06: a reserved Record key (identity, source, provenance, revision
+            # or assertion state) is never materialized from an assertion, and no
+            # compatibility status or evidence entry is created under its name.
+            _note_reserved_projection(record, current)
             continue
         selected_for_name = current_assertion_by_name(record, current.field_name)
         if selected_for_name is None or selected_for_name.assertion_id != current.assertion_id:
@@ -1097,10 +1295,11 @@ def _legacy_assertion(
     if value_status == "confirmed_absent":
         value = None
     raw_evidence = evidence if isinstance(evidence, list) else [evidence] if isinstance(evidence, dict) else []
+    declared_revision = declared_record_revision_or_none(record, operation="the legacy-status assertion")
     candidate = FieldAssertion(
-        assertion_id=f"assertion-{uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([record.get('record_id'), record.get('record_revision'), field_identity(field_name, schema), legacy_status_name, value, status, raw_evidence], default=str, sort_keys=True)).hex}",
+        assertion_id=f"assertion-{uuid.uuid5(uuid.NAMESPACE_URL, json.dumps([record.get('record_id'), declared_revision, field_identity(field_name, schema), legacy_status_name, value, status, raw_evidence], default=str, sort_keys=True)).hex}",
         record_id=str(record.get("record_id") or ""),
-        record_revision=int(record.get("record_revision") or 1),
+        record_revision=declared_revision,
         field_id=field_identity(field_name, schema),
         field_name=field_name,
         value=value,
@@ -1142,8 +1341,12 @@ def migrate_record_assertions(record: dict[str, Any], schema: Any | None = None)
         # Normalize any hand-written assertion dictionaries and ensure a
         # current selector exists; do not duplicate already migrated state.
         normalized: dict[str, list[dict[str, Any]]] = {}
+        raw_selection_ids: dict[str, set[str]] = {}
         for field_id, values in assertions.items():
+            raw_ids: set[str] = set()
             for value in values if isinstance(values, list) else []:
+                if isinstance(value, dict) and value.get("assertion_id"):
+                    raw_ids.add(str(value["assertion_id"]))
                 try:
                     item = assertion_from_dict(value)
                 except ValueError as exc:
@@ -1152,6 +1355,7 @@ def migrate_record_assertions(record: dict[str, Any], schema: Any | None = None)
                         errors.append(str(exc))
                     continue
                 normalized.setdefault(field_id, []).append(item.model_dump(mode="json"))
+            raw_selection_ids[str(field_id)] = raw_ids
         record["field_assertions"] = normalized
         current = record.setdefault("current_field_assertions", {})
         selected_names: set[str] = set()
@@ -1166,6 +1370,21 @@ def migrate_record_assertions(record: dict[str, Any], schema: Any | None = None)
                     ),
                     None,
                 )
+                if selected_item is None and str(selected_id) in raw_selection_ids.get(str(selected_field_id), set()):
+                    # The selected entry was present in the raw bucket but did
+                    # not survive normalization: it is malformed, and the
+                    # repair below would silently substitute another
+                    # assertion for the choice that was made. Record it so
+                    # no verdict can be clean (cELF remediation R13, P40).
+                    # A selection whose ID never existed in this bucket is a
+                    # legacy-identity rotation and stays the documented
+                    # silent-repair case.
+                    errors = record.setdefault("field_assertion_errors", [])
+                    if isinstance(errors, list):
+                        errors.append(
+                            f"current selection {selected_id!r} for field {selected_field_id!r} "
+                            "is malformed and cannot carry the selection"
+                        )
                 if selected_item and selected_item.get("field_name"):
                     selected_names.add(str(selected_item["field_name"]))
                 elif selected_field_id not in normalized:
@@ -1211,62 +1430,42 @@ def migrate_record_assertions(record: dict[str, Any], schema: Any | None = None)
         except AttributeError:
             pass
     for name in sorted(str(item) for item in names):
-        if not name or name in _NON_ASSERTION_FIELDS:
+        if not name or is_reserved_field_name(name):
+            # The registry is the authoritative "not scholarly metadata" set; it
+            # covers _NON_ASSERTION_FIELDS plus the assertion bookkeeping keys, so
+            # legacy state (root values, status-map entries) can never mint an
+            # assertion over a Record key DerridAI owns (R06).
             continue
         existing_current = current_assertion_by_name(record, name)
         status = statuses.get(name) if isinstance(statuses.get(name), dict) else {}
-        if existing_current is not None:
-            status_assertion_id = str(status.get("assertion_id") or "")
-            if status_assertion_id:
-                continue
         field_id = existing_current.field_id if existing_current is not None else field_identity(name, schema)
         value = record.get(name)
         assertion = _legacy_assertion(record, name, value, status, schema=schema, evidence=evidence_map.get(name))
-        if assertion is not None and assertion.field_id != field_id:
+        if assertion is None:
+            continue
+        if assertion.field_id != field_id:
             assertion = assertion.model_copy(update={"field_id": field_id})
         current = current_assertion(record, field_id)
-        if assertion is not None and (
-            current is None
-            or (
-                current.record_revision != int(record.get("record_revision") or 1)
-                or
-                str(status.get("status") or "") not in {"", _compatibility_status(current)}
-                or current.value != value
-                or (assertion.evidence != current.evidence)
-            )
+        if current is None:
+            # A genuinely unmigrated field: carry the legacy root value into
+            # assertion form.
+            store_assertion(record, assertion)
+        elif (
+            current.value in (None, "", [])
+            and value not in (None, "", [])
+            and current.value_status != "confirmed_absent"
         ):
-            if current is not None and (
-                current.record_revision != int(record.get("record_revision") or 1)
-                or str(status.get("status") or "") in {
-                "human_confirmed", "human_override", "confirmed_absent", "human_confirmed_absent",
-                }
-            ):
-                assertion = assertion.model_copy(update={"supersedes_assertion_id": current.assertion_id})
+            # Value recovery, not authority replacement: the selected
+            # assertion carries no value while the root does, so the root
+            # value would otherwise be lost. A selection that DOES carry a
+            # value is authoritative and is never replaced here — a later
+            # Record revision, differing projected evidence or a legacy
+            # status map must not demote it (cELF remediation R11). A
+            # confirmed absence is a deliberate decision, so a root value
+            # conflicting with it is never silently recovered into the
+            # selection either.
             store_assertion(record, assertion)
     return project_record_assertions(record)
-
-
-def confirm_model_assertions(
-    record: dict[str, Any],
-    schema: Any | None = None,
-    *,
-    actor: str | None = None,
-    fields: set[str] | list[str] | tuple[str, ...] | None = None,
-) -> int:
-    """Confirm selected current model candidates without changing derivation."""
-    migrate_record_assertions(record, schema)
-    allowed = {str(field) for field in fields} if fields is not None else None
-    changed = 0
-    for assertion in current_assertions(record):
-        if not assertion.field_name:
-            continue
-        if allowed is not None and assertion.field_name not in allowed:
-            continue
-        if assertion.derivation_method == "model" and assertion.authority_status == "unreviewed":
-            confirm_assertion(record, assertion, actor=actor, reason="Confirmed when the reviewer accepted the record.")
-            changed += 1
-    project_record_assertions(record)
-    return changed
 
 
 def accept_unreviewed_suggestions(record: dict[str, Any]) -> int:
@@ -1307,7 +1506,7 @@ def accept_unreviewed_suggestions(record: dict[str, Any]) -> int:
             "assertion_id": f"assertion-{uuid.uuid4().hex}",
             "legacy_metadata": {**candidate.legacy_metadata, "autonomous_decision": decision},
             "reason": candidate.reason or "Selected by autonomous policy without human confirmation.",
-            "record_revision": int(record.get("record_revision") or candidate.record_revision or 1),
+            "record_revision": declared_record_revision_or_none(record, operation="the autonomous selection supersession"),
             "supersedes_assertion_id": current.assertion_id,
             "created_at": decision["at"],
         }))
@@ -1322,6 +1521,15 @@ def validate_projection(record: dict[str, Any]) -> list[str]:
     for field_id in _assertions(record):
         assertion = current_assertion(record, field_id)
         if assertion is None or not assertion.field_name:
+            continue
+        if is_reserved_field_name(assertion.field_name):
+            # R06: the projection guard skips reserved keys entirely, so a drift
+            # comparison against the real Record key would be meaningless. The
+            # collision itself is the failure; report it visibly. This also
+            # covers repeatable members, whose field_name is the container key.
+            errors.append(
+                f"{assertion.field_name}: reserved Record key cannot be asserted or projected"
+            )
             continue
         if assertion.container_field_id is not None:
             # Repeatable member assertions are authoritative provenance for the
