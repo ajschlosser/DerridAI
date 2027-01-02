@@ -335,6 +335,11 @@ def select_prior_responses(
     items = [
         {
             "response_id": str(row.get("response_id") or ""),
+            # The producing run's identity travels with the saved response so
+            # advisory consumers can recognise one answer under either of its
+            # two representations (R29). Older rows predate the field and
+            # honestly carry none.
+            "run_id": str(row.get("run_id") or "") or None,
             "question": str(row.get("question") or ""),
             "answer": str(row.get("answer") or ""),
             "similarity": similarity,
@@ -740,10 +745,32 @@ def memory_guidance(
         claims = off
 
     excluded = set(excluded_response_ids)
-    responses["items"] = [item for item in responses["items"] if item["response_id"] not in excluded]
+    # One answer is one advisory item. The same response can reach the prompt
+    # through two channels — the thread history (whose items carry the
+    # producing RUN's id) and response memory (whose rows carry the saved
+    # RESPONSE's record id) — and through more than one retrieval route in a
+    # single selection. Deduplicate by either representation of the answer's
+    # stable identity, independently of the evidence packet: two genuinely
+    # distinct answers keep both items even when their text is equal.
+    eligible_items: list[dict[str, Any]] = []
+    seen_identities: set[str] = set()
+    skipped_duplicates = 0
+    for item in responses["items"]:
+        identities = {
+            value
+            for value in (str(item.get("response_id") or ""), str(item.get("run_id") or ""))
+            if value
+        }
+        if identities & excluded or identities & seen_identities:
+            skipped_duplicates += 1
+            continue
+        seen_identities |= identities
+        eligible_items.append(item)
+    responses["items"] = eligible_items
     detail = {
         "owner_scope": owner,
         "thread_response_ids_excluded": list(excluded_response_ids),
+        "duplicate_advisory_items_skipped": skipped_duplicates,
         # Response eligibility remains an application quality rule, not a tunable
         # retrieval-pipeline parameter.
         "min_grade": settings.research_memory_min_grade,

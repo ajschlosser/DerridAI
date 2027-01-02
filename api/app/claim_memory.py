@@ -537,6 +537,40 @@ def apply_claim_validation(
     return {"claim": claim, "projection": projection}
 
 
+def _revision_warning(bound_revision: Any, record: dict[str, Any]) -> str | None:
+    """Whether the cited Record's current revision contradicts the bound pin.
+
+    Record Review shows validated claims next to the Record they cite. A
+    claim bound to an earlier revision must say so here as explicitly as the
+    resolver status does, and a Record that declares no current revision is
+    a visible failure (D26), never a silent pass. A binding that recorded no
+    pin at all gets no revision warning: its currency is the resolver's
+    separate ``unresolved`` question, and this note must not blur the two.
+    """
+    try:
+        bound = int(bound_revision) if bound_revision is not None else None
+    except (TypeError, ValueError):
+        bound = None
+    if bound is None:
+        return None
+    raw_current = record.get("record_revision")
+    try:
+        current = int(raw_current) if raw_current is not None else None
+    except (TypeError, ValueError):
+        current = None
+    if current is None:
+        return (
+            f"The cited Record declares no current revision; the pinned "
+            f"revision {bound} cannot be confirmed current."
+        )
+    if current != bound:
+        return (
+            f"The cited Record was revised after this claim was validated "
+            f"(pinned revision {bound}, current revision {current})."
+        )
+    return None
+
+
 def validated_claims_citing(system_store: Any, record: dict[str, Any], *, limit: int = 50) -> list[dict[str, Any]]:
     """Reviewer-validated Research claims whose support cites ``record``.
 
@@ -546,7 +580,9 @@ def validated_claims_citing(system_store: Any, record: dict[str, Any], *, limit:
     The quotation check runs alongside the re-resolution (R22/R25), keeping the
     two questions distinct in the display: whether the locator resolves
     (``binding_status``) and whether the quoted words match the bound source
-    (``quotation_status``). Neither label overwrites the reviewer decision.
+    (``quotation_status``). The revision warning (R29) states the revision
+    contradiction itself wherever related claims are shown. None of these
+    labels overwrite the reviewer decision.
     """
     record_id = str(record.get("record_id") or "")
     if not record_id:
@@ -582,6 +618,7 @@ def validated_claims_citing(system_store: Any, record: dict[str, Any], *, limit:
             "citation": {key: citation.get(key) for key in ("inline", "full") if citation.get(key)},
             "binding_status": "current" if status == "validated" else status,
             "quotation_status": quotation_status,
+            "revision_warning": _revision_warning(raw.get("record_revision"), resolver_record),
         })
         if len(out) >= limit:
             break

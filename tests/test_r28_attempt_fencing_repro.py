@@ -39,32 +39,20 @@ below isolate the store contract with a lifecycle every remediation can reach:
 each attempt ends through its own fenced callback, and the stale delivery is a
 replayed terminal event for a superseded attempt — the synthetic-event method
 the audit's own probe used.
-
-These tests assert the post-remediation contract and therefore FAIL at the
-remediation baseline; they are marked ``xfail(strict=True)`` so that the
-remediation turning one green is noticed (an unexpected pass fails the run).
-When W8 lands the fence, remove these markers — do not weaken the assertions.
 """
 from __future__ import annotations
 
 import sys
-import types
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
 from app.research import research_threads  # noqa: E402
 from app.research.research_context import select_thread_context  # noqa: E402
 from app.research.research_thread_store import ResearchThreadStore  # noqa: E402
-
-pytestmark = pytest.mark.xfail(
-    reason="R28/R31 remediation pending — see .local/DerridAI_cELF_Remediation_Task.md",
-    strict=True,
-)
 
 OWNER = "alice"
 QUESTION = "Synthetic question one?"

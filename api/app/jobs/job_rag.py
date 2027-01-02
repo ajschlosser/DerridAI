@@ -138,8 +138,15 @@ class RAGJobManager(PersistentJobStateMixin):
         ):
             raise ValueError("Research request does not match its owned turn")
         if turn_id:
-            # Bind before the worker can finish so completion always finds the turn.
-            research_threads.bind_job(turn_id, str(owner or ""), job_id)
+            # Bind before the worker can finish so completion always finds the
+            # turn. The audited attempt fences the bind: a job prepared for a
+            # superseded attempt can never take ownership of the turn.
+            research_threads.bind_job(
+                turn_id,
+                str(owner or ""),
+                job_id,
+                attempt=thread_audit["attempt"] if thread_audit else None,
+            )
         request_summary = body.model_dump(
             exclude={"api_key", "auto_grade_api_key", "selected_evidence"}
         )
@@ -821,12 +828,17 @@ class RAGJobManager(PersistentJobStateMixin):
                         )
 
                     # Durable Research memory is independent of the
-                    # rebuildable response-cache projection.
+                    # rebuildable response-cache projection. The row carries
+                    # both representations of one answer: the response's
+                    # stable record identity and the run that produced it, so
+                    # advisory consumers can deduplicate the same answer no
+                    # matter which representation a channel holds (R29).
                     response_id = str((cache_info or {}).get("record_id") or job_id)
                     try:
                         from ..system_store import system_store
                         system_store.put_response_memory({
                             "response_id": response_id,
+                            "run_id": job_id,
                             "owner": str(self._jobs[job_id].get("owner") or "") or None,
                             "question": str(result.get("prompt") or body.prompt),
                             "answer": str(result.get("answer") or ""),

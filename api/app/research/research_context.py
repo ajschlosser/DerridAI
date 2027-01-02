@@ -27,7 +27,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
-from .research_thread_store import ResearchThreadStore, ThreadNotFound
+from .research_thread_store import ResearchThreadStore, ThreadNotFound, job_matches_turn
 
 
 class ContextBudgetExceeded(ValueError):
@@ -61,7 +61,17 @@ class ThreadContextItem:
     role: Literal["user", "assistant"]
     text: str
     source: Literal["immediate_previous", "recent_fallback", "semantic", "explicit"]
+    # The producing run's identity (the turn's research run id) and the saved
+    # answer's stable record identity (the response cache / response memory
+    # key). Both representations of one answer travel with it, so no advisory
+    # consumer can serve one attempt's text under another's identity or fail
+    # to recognise the same answer under its other representation (R29).
     response_id: str | None = None
+    record_id: str | None = None
+    # Relevance rank within a ranked selection (1 = most relevant). None for
+    # items that were never ranked: the pinned preceding turn, recent
+    # fallback, and explicit reviewer choices keep their declared route.
+    rank: int | None = None
 
 
 @dataclass(frozen=True)
@@ -76,7 +86,7 @@ class ThreadContextPacket:
 
     def snapshot(self) -> dict[str, Any]:
         return {
-            "version": "research-thread-context-v3",
+            "version": "research-thread-context-v4",
             "strategy": self.strategy,
             "ranking_model": self.ranking_model,
             "prior_turn_count": self.prior_turn_count,
@@ -160,7 +170,8 @@ def select_thread_context(
                     continue
                 items.append(
                     ThreadContextItem(
-                        turn["turn_id"], turn["ordinal"], "assistant", answer, source, turn.get("research_run_id")
+                        turn["turn_id"], turn["ordinal"], "assistant", answer, source,
+                        turn.get("research_run_id"), turn.get("response_record_id"),
                     )
                 )
             else:
@@ -182,10 +193,17 @@ def select_thread_context(
                 warnings.append("semantic_selection_invalid_scores_using_recent_turns")
             else:
                 ordered = sorted(zip(candidates[1:], scores), key=lambda row: (-row[1], -row[0][0].ordinal))
+                # Reranking replaces the route of every ranked candidate but
+                # must not replace its identity: run id, record id and the
+                # turn's own coordinates travel through unchanged, and the
+                # relevance rank becomes part of the acquired history.
                 candidates = [candidates[0]] + [[
-                    ThreadContextItem(item.turn_id, item.ordinal, item.role, item.text, "semantic")
+                    ThreadContextItem(
+                        item.turn_id, item.ordinal, item.role, item.text, "semantic",
+                        item.response_id, item.record_id, rank,
+                    )
                     for item in items
-                ] for items, _ in ordered]
+                ] for rank, (items, _score) in enumerate(ordered, start=1)]
                 strategy = "previous_and_semantic"
                 warnings.remove("semantic_selection_unavailable_using_recent_turns")
     for items in candidates:
@@ -217,12 +235,14 @@ def _turn_answer(
             job = read_job(turn["job_id"])
         except KeyError:
             pass
+    # The same identity check fences terminal delivery and saved-response
+    # recovery: the job must be the one this turn names, owned by this
+    # owner, and — when it carries its thread audit — from this attempt. An
+    # unrelated or superseded run's answer never enters the packet.
     valid = (
         isinstance(job, dict)
-        and job.get("id") == turn["job_id"]
-        and job.get("owner") == owner
-        and job.get("turn_id") == turn["turn_id"]
         and job.get("status") == "completed"
+        and job_matches_turn(job, turn, owner=owner)
     )
     result = job.get("result") if valid else None
     answer = result.get("answer") if isinstance(result, dict) else None
@@ -268,7 +288,8 @@ def _explicit_context(
             raise ContextBudgetExceeded("A chosen context answer exceeds the context answer budget")
         selected.append(
             ThreadContextItem(
-                turn["turn_id"], turn["ordinal"], "assistant", answer, "explicit", turn.get("research_run_id")
+                turn["turn_id"], turn["ordinal"], "assistant", answer, "explicit",
+                turn.get("research_run_id"), turn.get("response_record_id"),
             )
         )
     if sum(len(item.text) for item in selected) > policy.max_characters:
