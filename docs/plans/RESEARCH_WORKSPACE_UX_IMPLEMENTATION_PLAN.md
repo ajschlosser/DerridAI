@@ -19,7 +19,7 @@ along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # Research Workspace UX Implementation Plan
 
 **Scope:** Research (`/rag`), persisted Research threads and turns, Research Library entry points, evidence/claim inspection, and follow-up composition.  
-**Status (reviewed 2027-01-02):** Phases 0–5 are implemented and merged (PRs #605–#613 and the Phase 0 baseline in §14); the follow-up layout/UX refinements from the #618 mockup review merged as #614–#622 (recorded per-item in §15). One item remains: §15 item 6 (manual screen-reader, keyboard-only, 200–400% zoom and reduced-motion review). §15 item 4 (evidence warnings — rules decided 2026-10-16) was implemented on 2027-01-02; see the evidence-warnings section at the end of §15. Phases 1–2 merged into `master` in PR #605 with a passing quality gate; Phase 3 merged in PR #606 with a passing quality gate.
+**Status (reviewed 2027-01-02):** Phases 0–5 are implemented and merged (PRs #605–#613 and the Phase 0 baseline in §14); the follow-up layout/UX refinements from the #618 mockup review merged as #614–#622 (recorded per-item in §15). One item remains: §15 item 6 (manual screen-reader review; its zoom and reduced-motion halves were automated on 2027-01-02 in `web/tests/e2e/zoom-reduced-motion.spec.ts`, and the keyboard-only half is covered by the 2.4.11 traversal harness). §15 item 4 (evidence warnings — rules decided 2026-10-16) was implemented on 2027-01-02; see the evidence-warnings section at the end of §15. Phases 1–2 merged into `master` in PR #605 with a passing quality gate; Phase 3 merged in PR #606 with a passing quality gate.
 **Design input:** October 2026 Research / Research Threads UX assessment; treat illustrative mockups as proposals, not live screenshots.  
 **Normative authority:** [cELF 1.0](../../SPECIFICATION.md), [research requirements](../requirements/RESEARCH_RETRIEVAL_AND_EVIDENCE.md), [architecture](../ARCHITECTURE.md), [current user guide](../USER_GUIDE.md), and [contributor instructions](../../AGENTS.md).
 
@@ -335,7 +335,7 @@ Items 2, 4 and 5 of the earlier list are done (see above); item 3 is partly done
    - **Named author or work not matched:** detect names in the question and instructions only with the existing deterministic corpus matcher (`_mentioned_work_groups` / `_explicitly_named_works` / `_mentioned_scope_authors` in `rag.py`). A named work is matched when a cited Record belongs to it. A named author is matched when a cited Record has that author as source author, speaker, quoted speaker or position holder, reviewed or not. A name the corpus does not know is not detected, and the User Guide says so; no heuristic title detection.
    - **When:** computed by the backend when the answer is generated and stored with the run under a versioned contract, so it is reproducible and exported. Earlier saved answers show no flag and make no "checked" claim; nothing is recomputed on read.
 5. ~~Thread list: a continuously scrolling list grouped by date.~~ Done (see above).
-6. Manual review is still needed: screen reader, keyboard-only, 200–400% zoom and reduced motion.
+6. Manual review is still needed for the screen reader. The 200–400% zoom and reduced-motion reviews are now automated in `web/tests/e2e/zoom-reduced-motion.spec.ts` (zoom equivalence via viewport reflow at 1280/z CSS px; reduced motion via a running-animation check on the full route list); the keyboard-only review is covered by the 2.4.11 focus-traversal harness rather than duplicated here.
 
 ### Evidence warnings (2027-01-02)
 
