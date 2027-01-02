@@ -1862,6 +1862,10 @@ def run_rag_pipeline(
     raw_results: list[dict[str, Any]] = []
     total_units = len(collections) * max(1, len(effective_search_types))
     unit = 0
+    # Semantic-route failures that the lexical route absorbed. Each record keeps
+    # the requested versus effective routes and the cause, so a fallback never
+    # looks like successful similarity inference in the saved result (R31).
+    semantic_route_fallbacks: list[dict[str, Any]] = []
 
     if request.skip_retrieval:
         update("retrieval", 1, 1, f"Retrieval skipped · {len(selected_candidates)} selected evidence records")
@@ -1924,14 +1928,32 @@ def run_rag_pipeline(
                 )
             except ValueError as exc:
                 # Precomputed-vector collections remain useful through the lexical
-                # route even though they cannot embed a new query.
+                # route even though they cannot embed a new query. The fallback
+                # must be disclosed persistently, not only as a progress event:
+                # the saved result records the requested versus effective routes
+                # and the cause, and a true semantic failure never appears as
+                # successful similarity inference (R31).
                 if "lexical" not in effective_search_types:
                     raise
+                semantic_route_fallbacks.append({
+                    "collection": collection["name"],
+                    "status": "failed",
+                    "requested_routes": sorted({"similarity", "mmr"} & set(effective_search_types)),
+                    "effective_routes": ["lexical"],
+                    "error_type": type(exc).__name__,
+                    "reason": str(exc)[:300],
+                })
                 update(
                     "retrieval",
                     unit,
                     total_units,
                     f"Semantic route unavailable for {collection['name']}: {exc}",
+                )
+                warnings.append(
+                    f"Semantic retrieval route failed for collection {collection['name']!r} "
+                    f"({type(exc).__name__}: {str(exc)[:200]}); the lexical route served "
+                    "retrieval instead, so no similarity candidates were produced for "
+                    "this run."
                 )
 
         if "similarity" in effective_search_types:
@@ -2183,6 +2205,9 @@ def run_rag_pipeline(
             "retrieval_skipped": bool(request.skip_retrieval),
             "selected_evidence_count": len(selected_candidates),
             "filter_plan": filter_detail,
+            "requested_search_types": list(request.search_types),
+            "effective_search_types": list(effective_search_types),
+            "semantic_route_fallbacks": semantic_route_fallbacks,
             "routes": [
                 {
                     "collection": item["name"],
@@ -2588,6 +2613,10 @@ def run_rag_pipeline(
         "search_types": list(effective_search_types),
         "requested_search_types": list(request.search_types),
         "available_search_types": sorted(available_search_types),
+        # Requested versus effective retrieval routes: a semantic route that
+        # failed over to lexical is recorded here, never presented as having
+        # run (R31).
+        "semantic_route_fallbacks": semantic_route_fallbacks,
         "post_rerank_diversity": pipeline_plan.post_rerank_diversity,
         "k": request.k,
         "effective_k": effective_retrieve_k,

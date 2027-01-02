@@ -18,26 +18,28 @@
 
 Why: T31 requires distinct empty, failed, degraded and completed outcomes to
 survive counting, sealed lookup, CSV, UI, API and retained run records. At the
-remediation baseline several production paths collapse failures into success:
-an unreadable enrichment ledger reads exactly like an empty one (counts, sealed
-lookup, audit CSV), torn rows vanish without a loss signal, alias-registration
-failures are swallowed by every derived registry consumer, a review target that
-disappears during promotion is skipped without a report, a corrupt NLP pack
-catalogue silently falls back to defaults (and is silently overwritten), the
-lexical fallback after a semantic-route failure leaves no persistent disclosure
-while the saved result still claims the requested route, and a trace-write
-failure is a bare log line with no structured record.
+remediation baseline several production paths collapsed failures into success:
+an unreadable enrichment ledger read exactly like an empty one (counts, sealed
+lookup, audit CSV), torn rows vanished without a loss signal, alias-registration
+failures were swallowed by every derived registry consumer, a review target that
+disappeared during promotion was skipped without a report, a corrupt NLP pack
+catalogue silently fell back to defaults (and was silently overwritten), the
+lexical fallback after a semantic-route failure left no persistent disclosure
+while the saved result still claimed the requested route, and a trace-write
+failure was a bare log line with no structured record.
 
 How: real production calls on real temporary files. Only storage failures are
 simulated (chmod, corrupt files, a raising trace store) plus the documented
 boundaries: a fake job store for the retrieval dry run and a spy around the
 decision writer for the review-promotion case.
 
-These tests assert the post-remediation contract and therefore FAIL at the
-remediation baseline; they are marked ``xfail(strict=True)`` so that the
-remediation turning one green is noticed (an unexpected pass fails the run).
-When W9 lands the distinction, remove these markers — do not weaken the
-assertions.
+W9b-R31 remediated the scenarios inside its owned files (enrichment ledger,
+semantic identity store, RAG retrieval, NLP pack catalogues); those tests now
+assert the contract directly. The two remaining ``xfail(strict=True)`` markers
+cover scenarios whose fixes live in files outside that wave's ownership
+(``api/app/corpus/corpus_review_actions.py`` and
+``api/app/pipelines/structured_llm_stage.py``); they flip when the owning wave
+lands. Do not weaken any assertion here.
 """
 from __future__ import annotations
 
@@ -45,19 +47,17 @@ import json
 import os
 import re
 import sys
-import types
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-sys.modules.setdefault("chromadb", types.SimpleNamespace())
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "api"))
 
-pytestmark = pytest.mark.xfail(
-    reason="R28/R31 remediation pending — see .local/DerridAI_cELF_Remediation_Task.md",
-    strict=True,
-)
+# Scenarios whose production fix lives outside the W9b-R31 ownership set. They
+# keep failing (strictly) until the owning wave changes the file named in each
+# reason; the remediation for those scenarios is tracked in the wave report.
+_OUTSIDE_OWNERSHIP = "fix pending in a file outside the W9b-R31 ownership set"
 
 _FAILURE_TOKENS = (
     "unreadable", "torn", "corrupt", "skipped", "lost", "degraded", "failed",
@@ -303,6 +303,13 @@ def test_unreadable_alias_file_is_not_silently_swallowed_by_derived_consumers(
 
 # --- S4: disappearing review target ----------------------------------------
 
+@pytest.mark.xfail(
+    reason=(
+        f"{_OUTSIDE_OWNERSHIP}: the skip lives in "
+        "_persist_review_audit_bindings in api/app/corpus/corpus_review_actions.py"
+    ),
+    strict=True,
+)
 def test_disappearing_review_target_is_reported_not_skipped(
     tmp_path: Path, monkeypatch, isolated_metadata_projection
 ) -> None:
@@ -485,6 +492,13 @@ def test_semantic_route_fallback_is_disclosed_in_the_saved_result() -> None:
 
 # --- S7: trace-write failure ------------------------------------------------
 
+@pytest.mark.xfail(
+    reason=(
+        f"{_OUTSIDE_OWNERSHIP}: the bare log line lives in StructuredStageSession.finish "
+        "in api/app/pipelines/structured_llm_stage.py"
+    ),
+    strict=True,
+)
 def test_trace_write_failure_leaves_a_structured_signal(monkeypatch) -> None:
     """T31/I7: a trace-write failure must be countable and distinct.
 

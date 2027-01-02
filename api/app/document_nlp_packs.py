@@ -28,6 +28,14 @@ its read-only mount and never downloads anything itself.
 Catalog entries are data. The built-in list contains only models DerridAI can
 actually run: administrator-installable packs plus model packages bundled with the
 API image. Administrators may add their own compatible entries without a code change.
+
+Catalogue reads keep their outcomes distinct (R31): a missing catalogue file is
+genuinely empty, but a file that exists and cannot be read or parsed raises
+``CatalogReadError`` instead of silently falling back to the built-in defaults.
+The custom catalogue is written as a versioned object; when an administrative
+write meets unreadable previous content, that content is quarantined verbatim
+inside the new file rather than silently destroyed, and the record carries
+forward until it is explicitly replaced.
 """
 from __future__ import annotations
 
@@ -59,6 +67,11 @@ SPACY_CATALOG_FILE = Path(__file__).with_name("document_nlp_spacy_packs.json")
 CHUNK_BYTES = 1024 * 1024
 ACTIVE_MANIFEST = "active.json"
 CUSTOM_CATALOG = "catalog.custom.json"
+# The custom catalogue's writer format. Version 1 was a bare list of entries;
+# version 2 carries the entries plus any quarantined unreadable content.
+CUSTOM_CATALOG_VERSION = 2
+# Bound what a quarantine record may preserve from unreadable content.
+MAX_QUARANTINED_CHARS = 100_000
 _PACK_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{1,63}$")
 _LANGUAGE = re.compile(r"^[a-z]{2,3}$")
 _FILENAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
@@ -139,8 +152,8 @@ def _spacy_entry(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _spacy_catalog() -> list[dict[str, Any]]:
-    rows = _read_json(SPACY_CATALOG_FILE)
-    return [_spacy_entry(row) for row in rows] if isinstance(rows, list) else []
+    rows = _read_catalog_rows(SPACY_CATALOG_FILE, "bundled spaCy pack catalogue")
+    return [_spacy_entry(row) for row in rows]
 
 
 def models_root() -> Path:
@@ -170,6 +183,94 @@ def _write_json(path: Path, value: Any) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
     os.replace(tmp, path)
+
+
+class CatalogReadError(RuntimeError):
+    """A catalogue file exists but cannot be read or parsed.
+
+    A catalogue that cannot be read is never replaced by the built-in defaults
+    in silence: callers either surface the cause or quarantine it (R31).
+    """
+
+
+def _read_catalog_rows(path: Path, description: str) -> list[Any]:
+    """Strictly read a catalogue file that must hold a JSON list of objects."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return []  # no file yet is a genuinely empty catalogue
+    except OSError as exc:
+        raise CatalogReadError(f"The {description} at {path} cannot be read: {exc}") from exc
+    try:
+        rows = json.loads(text)
+    except ValueError as exc:
+        raise CatalogReadError(f"The {description} at {path} is corrupt: {exc}") from exc
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise CatalogReadError(f"The {description} at {path} must be a list of JSON objects.")
+    return rows
+
+
+def _read_custom_catalog() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """(entries, quarantined records) held by the custom catalogue file.
+
+    A missing file is genuinely empty. A file that exists but cannot be read or
+    parsed raises :class:`CatalogReadError` — the built-in defaults never stand
+    in for it silently. Version-2 files may carry quarantined records of earlier
+    unreadable content; those come back as the second element.
+    """
+    path = _custom_path()
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return [], []
+    except OSError as exc:
+        raise CatalogReadError(f"The custom pack catalogue at {path} cannot be read: {exc}") from exc
+    try:
+        payload = json.loads(text)
+    except ValueError as exc:
+        raise CatalogReadError(f"The custom pack catalogue at {path} is corrupt: {exc}") from exc
+    if isinstance(payload, list):
+        # The original administrator-written format: a bare list of entries.
+        if any(not isinstance(item, dict) for item in payload):
+            raise CatalogReadError("Every custom catalogue entry must be a JSON object.")
+        return [dict(item) for item in payload], []
+    if (
+        isinstance(payload, dict)
+        and payload.get("version") == CUSTOM_CATALOG_VERSION
+        and isinstance(payload.get("packs"), list)
+    ):
+        entries = payload["packs"]
+        if any(not isinstance(item, dict) for item in entries):
+            raise CatalogReadError("Every custom catalogue entry must be a JSON object.")
+        quarantine = payload.get("unreadable_previous") or []
+        if not isinstance(quarantine, list) or any(not isinstance(item, dict) for item in quarantine):
+            raise CatalogReadError("The custom catalogue's 'unreadable_previous' record must be a list of objects.")
+        return [dict(item) for item in entries], [dict(item) for item in quarantine]
+    raise CatalogReadError(
+        "The custom pack catalogue must be a list of entries or a version-"
+        f"{CUSTOM_CATALOG_VERSION} object with a 'packs' list."
+    )
+
+
+def _write_custom_catalog(
+    entries: list[dict[str, Any]],
+    quarantine: list[dict[str, Any]],
+) -> None:
+    payload: dict[str, Any] = {"version": CUSTOM_CATALOG_VERSION, "packs": entries}
+    if quarantine:
+        payload["unreadable_previous"] = quarantine
+    _write_json(_custom_path(), payload)
+
+
+def _bounded_raw_text(path: Path) -> tuple[str, bool] | None:
+    """Bounded copy of a file's text for quarantine, or None when unreadable."""
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read(MAX_QUARANTINED_CHARS + 1)
+    except OSError:
+        return None
+    truncated = len(text) > MAX_QUARANTINED_CHARS
+    return text[:MAX_QUARANTINED_CHARS], truncated
 
 
 def _https(url: str) -> bool:
@@ -233,13 +334,32 @@ def validate_entry(entry: dict[str, Any]) -> dict[str, Any]:
 
 
 def catalog() -> list[dict[str, Any]]:
-    custom = _read_json(_custom_path())
+    """Every pack this build offers: bundled models first, then custom entries.
+
+    An unreadable custom or spaCy catalogue raises :class:`CatalogReadError`;
+    it never falls back to the built-ins in silence. Quarantined records of
+    earlier unreadable custom content are reported by ``catalog_diagnostics``.
+    """
+    custom, _quarantine = _read_custom_catalog()
     entries = [dict(entry, origin="builtin") for entry in (*_spacy_catalog(), *BUILTIN_CATALOG)]
     builtin_ids = {entry["pack_id"] for entry in entries}
-    for entry in custom if isinstance(custom, list) else []:
-        if isinstance(entry, dict) and entry.get("pack_id") not in builtin_ids:
+    for entry in custom:
+        if entry.get("pack_id") not in builtin_ids:
             entries.append(dict(entry, origin="custom"))
     return entries
+
+
+def catalog_diagnostics() -> dict[str, Any]:
+    """Read state of the catalogues: quarantined unreadable content and any live read error.
+
+    Bounded by the quarantine cap. An empty result means both catalogues read
+    cleanly; ``read_error`` means the custom catalogue cannot be read right now.
+    """
+    try:
+        _entries, quarantine = _read_custom_catalog()
+    except CatalogReadError as exc:
+        return {"unreadable_previous": [], "read_error": str(exc)}
+    return {"unreadable_previous": quarantine}
 
 
 def get_pack(pack_id: str) -> dict[str, Any]:
@@ -250,26 +370,59 @@ def get_pack(pack_id: str) -> dict[str, Any]:
 
 
 def add_custom_pack(entry: dict[str, Any]) -> dict[str, Any]:
+    """Add or replace one administrator catalogue entry.
+
+    An unreadable existing catalogue never blocks the administrative decision
+    silently, and it is never overwritten silently either: the unreadable
+    content is quarantined verbatim (bounded) inside the new file, and any
+    quarantine record carried by a readable file carries forward. When even
+    the quarantine copy cannot be read, the write is refused rather than
+    destroying content it cannot preserve.
+    """
     clean = validate_entry(entry)
     with _lock:
-        if any(item["pack_id"] == clean["pack_id"] and item["origin"] == "builtin" for item in catalog()):
+        builtin_ids = {item["pack_id"] for item in (*_spacy_catalog(), *BUILTIN_CATALOG)}
+        if clean["pack_id"] in builtin_ids:
             raise ValueError("A built-in pack already uses this ID.")
-        current = _read_json(_custom_path())
-        current = [item for item in (current if isinstance(current, list) else []) if item.get("pack_id") != clean["pack_id"]]
-        _write_json(_custom_path(), [*current, clean])
+        try:
+            entries, quarantine = _read_custom_catalog()
+        except CatalogReadError as exc:
+            raw = _bounded_raw_text(_custom_path())
+            if raw is None:
+                raise CatalogReadError(
+                    f"The custom pack catalogue cannot be read and cannot be preserved; "
+                    f"refusing to overwrite it: {exc}"
+                ) from exc
+            text, truncated = raw
+            quarantine = [
+                {
+                    "quarantined_at": _now(),
+                    "reason": str(exc),
+                    "raw_content": text,
+                    "truncated": truncated,
+                },
+            ]
+            entries = []  # the unreadable file's entries are unknown; only the raw record stands in for them
+        current = [item for item in entries if item.get("pack_id") != clean["pack_id"]]
+        _write_custom_catalog([*current, clean], quarantine)
     return dict(clean, origin="custom")
 
 
 def remove_custom_pack(pack_id: str) -> None:
+    """Remove one administrator catalogue entry.
+
+    An unreadable catalogue raises instead of being overwritten: the entry to
+    remove cannot be identified, so its absence cannot be established either.
+    """
     with _lock:
-        if any(item["pack_id"] == pack_id and item["origin"] == "builtin" for item in catalog()):
+        builtin_ids = {item["pack_id"] for item in (*_spacy_catalog(), *BUILTIN_CATALOG)}
+        if pack_id in builtin_ids:
             raise ValueError("Built-in packs cannot be removed from the catalog.")
-        current = _read_json(_custom_path())
-        current = current if isinstance(current, list) else []
-        remaining = [item for item in current if item.get("pack_id") != pack_id]
-        if len(remaining) == len(current):
+        entries, quarantine = _read_custom_catalog()
+        remaining = [item for item in entries if item.get("pack_id") != pack_id]
+        if len(remaining) == len(entries):
             raise KeyError(pack_id)
-        _write_json(_custom_path(), remaining)
+        _write_custom_catalog(remaining, quarantine)
 
 
 def active_manifest(language: str, engine: str = "booknlp") -> dict[str, Any] | None:
