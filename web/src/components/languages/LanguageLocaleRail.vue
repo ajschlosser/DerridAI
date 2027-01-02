@@ -209,9 +209,9 @@ const filteredLanguages = computed(() => {
 }
 .language-locale-copy b {
   font-size: 0.8125rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* The name wraps inside its column instead of clipping: a nowrap +
+     ellipsis line loses the end of long locale names under narrow viewports
+     and WCAG text spacing (1.4.10/1.4.12). */
 }
 .language-locale-copy small {
   font-size: 0.8125rem;
