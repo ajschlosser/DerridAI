@@ -19,6 +19,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import re
 import unicodedata
 from collections.abc import Callable
@@ -50,6 +51,15 @@ from .work_metadata_sources import (
     is_catalogue_supported,
     web_page_candidate,
 )
+
+logger = logging.getLogger(__name__)
+
+# The grade-cache failure code returned to callers. The raw exception can
+# quote the grading question, answer, and evidence, so it is logged bounded
+# server-side only (the shared job-failure contract's raw-text destination)
+# and never rides the tool's return value.
+GRADE_CACHE_WRITE_FAILED = "grade_cache_write_failed"
+_RAW_LOG_LIMIT = 2000
 
 
 def _model_for(provider: str, model: str | None) -> str:
@@ -1093,8 +1103,15 @@ def run_rag_grade(
         except Exception as exc:
             # The grade itself is valuable even if cache persistence fails. Do
             # not turn an otherwise successful background grading operation into
-            # an unviewable failed job. Surface persistence failure separately.
-            cache_error = str(exc)
+            # an unviewable failed job. Surface persistence failure separately
+            # as a bounded code; the raw exception can quote the grading
+            # question, answer, and evidence, so it is logged server-side only.
+            logger.warning(
+                "RAG grade response-cache write failed [%s]: %s",
+                GRADE_CACHE_WRITE_FAILED,
+                str(exc)[:_RAW_LOG_LIMIT],
+            )
+            cache_error = GRADE_CACHE_WRITE_FAILED
     return {
         "grade": grade,
         "grading_packet": packet,

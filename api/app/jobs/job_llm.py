@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import copy
+import logging
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -33,7 +34,15 @@ from ..config import settings
 from ..llm import TouchupFailure, propose_touchup
 from ..models import LLMJobCreate
 from ..persistence import job_repository
-from .job_state import JobPayloadList, PersistentJobStateMixin, iso_now, store_job_error
+from .job_state import (
+    RAW_ERROR_LOG_LIMIT,
+    JobPayloadList,
+    PersistentJobStateMixin,
+    iso_now,
+    store_job_error,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class LLMJobManager(PersistentJobStateMixin):
@@ -308,16 +317,31 @@ class LLMJobManager(PersistentJobStateMixin):
                         })
                     break
                 except TouchupFailure as exc:
+                    # The model-response excerpt can echo record content, so it
+                    # is logged bounded server-side only; the persisted
+                    # diagnostic stays a bounded code (shared job-failure
+                    # contract). The message itself is controlled copy.
+                    diagnostic_code = f"touchup_response_{exc.kind or 'invalid'}"
+                    logger.warning(
+                        "LLM review record failed [%s]: %s",
+                        diagnostic_code,
+                        str(exc.diagnostic or "")[:RAW_ERROR_LOG_LIMIT],
+                    )
                     result["error"] = {
                         "status_code": exc.status_code,
                         "message": exc.message,
-                        "diagnostic": exc.diagnostic,
+                        "diagnostic": diagnostic_code,
                     }
                 except Exception as exc:
+                    logger.warning(
+                        "LLM review record failed [%s]: %s",
+                        type(exc).__name__,
+                        str(exc)[:RAW_ERROR_LOG_LIMIT],
+                    )
                     result["error"] = {
                         "status_code": 500,
                         "message": "Unexpected LLM job failure.",
-                        "diagnostic": str(exc),
+                        "diagnostic": f"job_error:{type(exc).__name__}",
                     }
 
                 result["completed_at"] = iso_now()

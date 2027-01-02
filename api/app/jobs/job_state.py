@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import json
+import logging
 import re
 import threading
 import time
@@ -30,18 +31,78 @@ from ..persistence import job_repository
 JobPayload = dict[str, Any]
 JobPayloadList = list[JobPayload]
 
+# The shared job-failure contract (cELF remediation R34 residual). A failed
+# job's persisted surfaces — the job record, its events, exports, and every
+# UI projection — carry a bounded coded diagnostic: a stable code, the
+# exception type, and the resolved HTTP status. An exception's own text and a
+# provider's response body can quote the prompts, source material, evidence,
+# or credentials carried by the failed payload, so they never ride those
+# surfaces. They are logged bounded, server-side only (this module is the
+# single logging point), and they keep driving in-process control flow such
+# as retry classification.
+_JOB_ERROR_CODE_FAMILY = "job_error"
+_STRUCTURED_ERROR_TYPE = "structured_error"
+# Code fields are identifiers the UI and operators key on. A caller-supplied
+# token must stay a bounded, safe identifier so a payload can never smuggle
+# content through the coded shape.
+_CODE_TOKEN_LIMIT = 96
+_CODE_TOKEN_RE = re.compile(r"[A-Za-z0-9_.:-]+")
+# The bound on raw exception text in the server-side log line.
+RAW_ERROR_LOG_LIMIT = 2000
+
+logger = logging.getLogger(__name__)
+
 
 def iso_now() -> str:
     """Return the current UTC timestamp in ISO 8601 form."""
     return datetime.now(UTC).isoformat()
 
 
+def _bounded_code_token(value: object) -> str | None:
+    """Return ``value`` as a bounded, code-safe identifier token, else ``None``."""
+    token = str(value or "").strip()
+    if not token or len(token) > _CODE_TOKEN_LIMIT or not _CODE_TOKEN_RE.fullmatch(token):
+        return None
+    return token
+
+
+def raw_error_text(exc: BaseException) -> str:
+    """Return the raw exception text, bounded, for server-side use only.
+
+    The text can quote prompts, source material, or credentials carried by
+    the failed payload. It feeds the bounded server-side log line and
+    in-process decisions such as retry classification; it must never be
+    written to a job payload, event, export, or UI surface.
+    """
+    text = str(getattr(exc, "message", None) or str(exc) or exc.__class__.__name__)
+    return text[:RAW_ERROR_LOG_LIMIT]
+
+
 def error_details(exc: Exception | dict[str, Any]) -> dict[str, Any]:
-    """Normalize upstream and local exceptions into durable job error metadata."""
+    """Normalize upstream and local failures into bounded, coded job-error metadata.
+
+    The returned shape carries the stable code, the exception type, the
+    resolved HTTP status, and a summary derived only from those three. Raw
+    exception text and provider response bodies never enter it: this function
+    logs them bounded, server-side only, while the embedded-status resolution
+    below keeps using them in-process exactly as before.
+
+    A dict input may supply ``code`` and ``exception_type`` tokens; anything
+    unsafe or oversized falls back to the shared code family. Its raw
+    ``message``/``error``/``diagnostic`` content stays server-side like every
+    other raw fragment.
+    """
     if isinstance(exc, dict):
-        message = str(exc.get("message") or exc.get("error") or exc)
+        raw_message = str(exc.get("message") or exc.get("error") or "")
         status = exc.get("status_code") or exc.get("http_status")
         diagnostic = exc.get("diagnostic")
+        exception_type = (
+            _bounded_code_token(exc.get("exception_type")) or _STRUCTURED_ERROR_TYPE
+        )
+        code = (
+            _bounded_code_token(exc.get("code"))
+            or f"{_JOB_ERROR_CODE_FAMILY}:{exception_type}"
+        )
     else:
         response = getattr(exc, "response", None)
         status = (
@@ -49,24 +110,19 @@ def error_details(exc: Exception | dict[str, Any]) -> dict[str, Any]:
             or getattr(exc, "status", None)
             or getattr(response, "status_code", None)
         )
-        message = str(
-            getattr(exc, "message", None)
-            or str(exc)
-            or exc.__class__.__name__
-        )
+        exception_type = type(exc).__name__
+        code = f"{_JOB_ERROR_CODE_FAMILY}:{exception_type}"
+        raw_message = str(getattr(exc, "message", None) or str(exc) or exception_type)
         diagnostic = getattr(exc, "diagnostic", None)
         if not diagnostic and response is not None:
             try:
-                diagnostic = (
-                    str(getattr(response, "text", "") or "").strip()[:2000]
-                    or None
-                )
+                diagnostic = str(getattr(response, "text", "") or "").strip() or None
             except Exception:
                 diagnostic = None
 
     match = re.search(
         r"(?:returned\s+HTTP|HTTP(?:Error)?\s*[: ]?|status(?:_code)?[=: ]+)([45]\d\d)",
-        message,
+        raw_message,
         re.I,
     )
     if match:
@@ -79,20 +135,41 @@ def error_details(exc: Exception | dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError):
         status = None
 
+    message = f"{code} (HTTP {status})" if status is not None else code
+
+    # The single raw-text destination: a bounded server-side log line. What
+    # it carries never reaches a job record, event, export, or UI surface.
+    excerpt = raw_message[:RAW_ERROR_LOG_LIMIT]
+    if diagnostic:
+        excerpt = f"{excerpt} | response excerpt: {str(diagnostic)[:RAW_ERROR_LOG_LIMIT]}"
+    logger.warning(
+        "Job failure coded %s; bounded raw content (server-side only): %s",
+        code,
+        excerpt,
+    )
+
     return {
-        "message": message,
+        "code": code,
+        "exception_type": exception_type,
         "http_status": status,
-        "diagnostic": str(diagnostic)[:12000] if diagnostic else None,
+        "message": message,
     }
 
 
 def store_job_error(job: JobPayload, exc: Exception) -> dict[str, Any]:
-    """Attach normalized fatal-error metadata to a live job payload."""
+    """Attach bounded, coded fatal-error metadata to a live job payload.
+
+    The persisted fields carry the coded contract only. A raw exception text
+    or provider response body is logged bounded by :func:`error_details` and
+    never written here, so the job record, its events, its exports, and the
+    UI cannot quote the failed payload.
+    """
     details = error_details(exc)
     job["fatal_error"] = details["message"]
     job["error_message"] = details["message"]
+    job["error_code"] = details["code"]
+    job["error_exception_type"] = details["exception_type"]
     job["http_status"] = details["http_status"]
-    job["error_diagnostic"] = details["diagnostic"]
     return details
 
 

@@ -45,6 +45,7 @@ from .job_state import (
     PersistentJobStateMixin,
     error_details,
     iso_now,
+    raw_error_text,
     store_job_error,
 )
 
@@ -955,7 +956,11 @@ class RAGJobManager(PersistentJobStateMixin):
                                 raise
                             except Exception as grade_exc:
                                 failure = error_details(grade_exc)
-                                message_lc = str(failure.get("message") or "").casefold()
+                                # Retry classification reads the raw provider
+                                # text in-process only; the coded failure shape
+                                # never carries it, and it never rides the job
+                                # record (R34).
+                                message_lc = raw_error_text(grade_exc).casefold()
                                 transient = (
                                     failure.get("http_status") in {408, 425, 429, 500, 502, 503, 504}
                                     or "provider_error" in message_lc

@@ -65,6 +65,13 @@ router = APIRouter(tags=["stores"])
 
 logger = logging.getLogger(__name__)
 
+# Bounds for the error-response contract. A ValueError escaping a deeper
+# layer can quote stored content, so the client-facing detail is bounded and
+# the raw exception is logged server-side only (the shared job-failure
+# contract's raw-text destination).
+_CLIENT_DETAIL_LIMIT = 400
+_RAW_LOG_DETAIL_LIMIT = 2000
+
 
 class SyncSuppressionRequest(BaseModel):
     record_id: str = Field(min_length=1, max_length=500)
@@ -129,7 +136,14 @@ def _store_error_response(
     if isinstance(exc, StoreRecordWriteError):
         return HTTPException(status_code=400, detail=str(exc))
     if isinstance(exc, ValueError):
-        return HTTPException(status_code=400, detail=str(exc))
+        # The store boundary's validation errors are client-safe by design,
+        # but a ValueError escaping a deeper layer can quote stored content.
+        # Bound what the client sees; the full exception stays in the server
+        # log (the shared job-failure contract's raw-text destination).
+        logger.warning(
+            "Store request validation failed: %s", str(exc)[:_RAW_LOG_DETAIL_LIMIT]
+        )
+        return HTTPException(status_code=400, detail=str(exc)[:_CLIENT_DETAIL_LIMIT])
     logger.exception("Store request failed", exc_info=exc)
     return HTTPException(status_code=500, detail="Internal server error.")
 

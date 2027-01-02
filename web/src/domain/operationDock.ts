@@ -519,7 +519,9 @@ export function createOperationDock(deps: Deps) {
         ? cancellationDetail
         : job.status === "failed"
           ? trf("operations.failed_help", {
-              detail: String(job.fatal_error || job.stage_detail || "Operation failed"),
+              detail: String(
+                job.fatal_error || job.stage_detail || tr("operations.failed_fallback"),
+              ),
             })
           : job.status === "completed"
             ? tr("operations.completed_help")
