@@ -17,7 +17,7 @@
 
 """Baseline the Corpus Builder's write-amplification paths with an instrumented stub provider.
 
-Why: the stage-cache and write-amplification plan (docs/CORPUS_BUILDER_CACHE_AND_WRITE_AMPLIFICATION_PLAN.md,
+Why: the stage-cache and write-amplification plan (docs/plans/CORPUS_BUILDER_CACHE_AND_WRITE_AMPLIFICATION_PLAN.md,
 increment I0) requires reproducible persistence baselines before any improvement is claimed: how
 often build.json, the boundary checkpoint, the LLM trace, and the record store are rewritten per
 phase, how many bytes each path serializes against what it finally contributes, and how much

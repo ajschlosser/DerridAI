@@ -24,7 +24,7 @@ strategy's declaration. Nothing is persisted or sent to a provider.
 This measures DerridAI's own scan/fusion code and Chroma's local index on
 synthetic text. It does NOT measure real embedding providers, so treat the dense
 exponent as a lower bound; the authoritative calibration still needs traces from
-a real deployment (docs/PIPELINE_STUDIO_BUILDER_HANDOFF.md section 4).
+a real deployment (docs/archive/PIPELINE_STUDIO_BUILDER_HANDOFF.md section 4).
 
 Usage:  SYSTEM_DB_PATH=/tmp/x/s.sqlite3 AUTH_DB_PATH=/tmp/x/a.sqlite3 CHROMA_PATH=/tmp/x/c CHROMA_DATA_ROOT=/tmp/x PYTHONPATH=api python scripts/calibrate_store_search_complexity.py [--sizes 500,2000,8000,20000,40000] [--repeats 5]
 """
