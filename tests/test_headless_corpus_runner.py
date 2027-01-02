@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -165,6 +166,13 @@ def test_headless_runner_uses_shared_build_then_emits_research_projection(tmp_pa
     assert manifest["configuration"]["version"] == 2
     assert set(manifest["pipelines"]) == set(HEADLESS_CORPUS_PIPELINE_FEATURES)
     assert manifest["output"]["archive_sha256"] == result.sha256
+
+    # The research projection carries the same coreutils-format integrity
+    # sidecar as the cELF path; the digest is verified independently.
+    sidecar = output.with_name("out.jsonl.zst.sha512")
+    assert sidecar.is_file()
+    expected_sha512 = hashlib.sha512(output.read_bytes()).hexdigest()
+    assert sidecar.read_text(encoding="utf-8") == f"{expected_sha512}  out.jsonl.zst\n"
 
 
 def test_headless_runner_celf_profile_copies_canonical_publication_and_sidecar(tmp_path):

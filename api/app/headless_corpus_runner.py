@@ -393,6 +393,14 @@ class HeadlessCorpusRunner:
                 content_sha256 = written.content_sha256
                 record_count = written.record_count
                 celf_conformant = None
+                # The research projection gets the same integrity-sidecar
+                # contract as the cELF path: a coreutils-format sha512 file
+                # beside the output. Reproducibility stays the run manifest's
+                # job (frozen pipeline bindings and configuration digests).
+                target.with_name(f"{target.name}.sha512").write_text(
+                    f"{written.archive_sha512}  {target.name}\n",
+                    encoding="utf-8",
+                )
 
             write_run_manifest(
                 manifest_path,
