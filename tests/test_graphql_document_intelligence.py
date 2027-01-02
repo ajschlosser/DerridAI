@@ -312,6 +312,33 @@ def test_source_unit_rest_and_graphql_share_paging_semantics(source_repo):
     assert graph_page["items"][0]["text"] == rest_page["items"][0]["text"]
 
 
+def test_source_unit_projection_preserves_fractional_audio_seconds():
+    """Time locators carry fractional seconds; the projection must not truncate them.
+
+    Only the audio path writes start/end on extraction blocks, and it writes
+    fractional seconds under locator_kind "time". The projection used to coerce
+    those keys through an integer parser, silently turning a 12.5-19.25 second
+    range into positions 12-19 — the exact coordinate loss the locator
+    contract forbids (R08 family): seconds stay fractional, and the coordinate
+    system is never guessed.
+    """
+    from app.graphql.types.documents import SourceUnitProjection
+
+    projected = SourceUnitProjection.from_payload(
+        {
+            "block_id": "a00001",
+            "text": "transcribed segment",
+            "locator_kind": "time",
+            "start": 12.5,
+            "end": 19.25,
+            "speaker": "SPEAKER_1",
+        }
+    )
+    assert projected.start == 12.5
+    assert projected.end == 19.25
+    assert projected.locator_kind == "time"
+
+
 def test_document_intelligence_is_admin_only(source_repo):
     _repo, asset = source_repo
     response = gql(SOURCE_QUERY, {"id": asset["asset_id"]}, cookie="researcher-cookie")

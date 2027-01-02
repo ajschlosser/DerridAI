@@ -310,8 +310,11 @@ class SourceUnitProjection:
     extraction_method: str | None
     confidence: float | None
     bbox: list[float]
-    start: int | None
-    end: int | None
+    # Offsets as recorded, in the unit the locator declares: for time
+    # locators these are audio seconds and stay fractional (the locator
+    # contract forbids rounding; only the audio path writes these keys).
+    start: float | None
+    end: float | None
     locator_kind: str | None
     speaker: str | None
 
@@ -332,8 +335,8 @@ class SourceUnitProjection:
             extraction_method=opt_str(payload.get("extraction_method")),
             confidence=opt_float(payload.get("confidence")),
             bbox=bbox,
-            start=opt_int(payload.get("start")),
-            end=opt_int(payload.get("end")),
+            start=opt_float(payload.get("start")),
+            end=opt_float(payload.get("end")),
             locator_kind=opt_str(payload.get("locator_kind")),
             speaker=opt_str(payload.get("speaker")),
         )

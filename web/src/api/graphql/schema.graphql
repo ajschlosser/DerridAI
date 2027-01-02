@@ -579,8 +579,8 @@ type SourceUnitProjection {
   extraction_method: String
   confidence: Float
   bbox: [Float!]!
-  start: Int
-  end: Int
+  start: Float
+  end: Float
   locator_kind: String
   speaker: String
 }

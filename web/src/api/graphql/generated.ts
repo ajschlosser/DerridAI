@@ -613,14 +613,14 @@ export type SourceSpan = {
 export type SourceUnitProjection = {
   bbox: Array<Scalars['Float']['output']>;
   confidence?: Maybe<Scalars['Float']['output']>;
-  end?: Maybe<Scalars['Int']['output']>;
+  end?: Maybe<Scalars['Float']['output']>;
   extraction_method?: Maybe<Scalars['String']['output']>;
   locator_kind?: Maybe<Scalars['String']['output']>;
   page?: Maybe<Scalars['Int']['output']>;
   printed_page_label?: Maybe<Scalars['String']['output']>;
   source_unit_id: Scalars['String']['output'];
   speaker?: Maybe<Scalars['String']['output']>;
-  start?: Maybe<Scalars['Int']['output']>;
+  start?: Maybe<Scalars['Float']['output']>;
   text: Scalars['String']['output'];
   type?: Maybe<Scalars['String']['output']>;
 };
