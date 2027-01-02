@@ -739,7 +739,10 @@ class EnrichmentRerunsMixin:
                         "run_id": old_info.get("run_id"), "pass": existing_pass,
                         "created_at": old_info.get("updated_at") or old_info.get("created_at"),
                     }
-                    if isinstance(old_info.get("confidence"), (int, float)):
+                    if (
+                        isinstance(old_info.get("confidence"), (int, float))
+                        and not isinstance(old_info.get("confidence"), bool)
+                    ):
                         existing_candidate["confidence"] = old_info.get("confidence")
                     if old_info.get("verification_status"):
                         existing_candidate["verification_status"] = old_info.get("verification_status")
